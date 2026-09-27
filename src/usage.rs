@@ -270,6 +270,24 @@ impl Usage {
         self.protected_paths.push(path);
     }
 
+    pub fn protect_destination(&mut self, path: &Path) {
+        let path = self.cwd.join(path);
+        if path.symlink_metadata().is_ok() {
+            self.protect_path(&path);
+            return;
+        }
+        // New destinations have no inode yet. Retain both spellings so finish
+        // can also check the identity if publication creates the file.
+        match (
+            path.parent().and_then(|p| fs::canonicalize(p).ok()),
+            path.file_name(),
+        ) {
+            (Some(parent), Some(name)) => self.protected_paths.push(parent.join(name)),
+            _ => self.input_identities_known = false,
+        }
+        self.protected_paths.push(path);
+    }
+
     fn sink_aliases_input_or_output(&self, opened: Option<&fs::Metadata>) -> bool {
         let sink_path = resolved_path(&self.sink);
         if self

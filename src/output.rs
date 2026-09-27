@@ -23,6 +23,20 @@ impl Output {
         }
     }
 
+    pub fn protect_destination(&mut self, path: &std::path::Path) {
+        if let Some(usage) = &mut self.usage {
+            usage.protect_destination(path);
+        }
+    }
+
+    pub fn protect_input(&mut self, path: &std::path::Path) {
+        if path != std::path::Path::new("-") {
+            if let Some(usage) = &mut self.usage {
+                usage.protect_path(path);
+            }
+        }
+    }
+
     pub fn format(&mut self, format: &'static str) {
         if let Some(usage) = &mut self.usage {
             usage.format = format;

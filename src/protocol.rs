@@ -35,7 +35,7 @@ pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
     CliCommandMetadata {
         name: "read",
         summary: READ_SUMMARY,
-        input: "file (whole document by default); optional --section HEADING, TargetAddress (--address/--from), or TargetQuery (--query, exactly one match)",
+        input: "file (whole document by default); optional --section HEADING, TargetAddress (--address/--from), or TargetQuery (--query, exactly one match); --save-snapshot PATH saves evidence separately",
         output: "Markdown or FrontmatterFieldValue; --json: TargetRead",
         mutating: false,
     },
@@ -49,7 +49,7 @@ pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
     CliCommandMetadata {
         name: "patch",
         summary: PATCH_SUMMARY,
-        input: "Patch",
+        input: "Patch (--patch/--from), or an edit action using saved TargetSnapshot files",
         output: "PatchReceipt[], PatchPreview, or Markdown",
         mutating: true,
     },

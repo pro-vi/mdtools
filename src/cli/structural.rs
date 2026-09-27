@@ -34,6 +34,17 @@ pub struct ReadTargetArgs {
     /// Read one section by its exact visible heading text.
     #[arg(long, value_name = "HEADING")]
     pub section: Option<String>,
+    /// Save the selected TargetSnapshot to a new file without changing stdout.
+    #[arg(long, value_name = "PATH", value_parser = snapshot_destination)]
+    pub save_snapshot: Option<PathBuf>,
+}
+
+fn snapshot_destination(value: &str) -> Result<PathBuf, String> {
+    if value == "-" {
+        Err("--save-snapshot needs a new named file, not stdin/stdout".into())
+    } else {
+        Ok(PathBuf::from(value))
+    }
 }
 
 #[derive(Args)]
@@ -59,7 +70,7 @@ fn parse_target_kind(value: &str) -> Result<TargetKind, serde::de::value::Error>
 }
 
 #[derive(Args)]
-#[command(group = ArgGroup::new("patch_input").required(true).args(["patch", "from"]))]
+#[command(group = ArgGroup::new("patch_input").args(["patch", "from"]))]
 #[command(
     after_help = "Examples:\n  md patch README.md --from patch.json\n  md patch README.md --from patch.json --in-place"
 )]
@@ -72,8 +83,10 @@ pub struct ApplyPatchArgs {
     #[arg(long, value_name = "PATH")]
     pub from: Option<PathBuf>,
     /// Commit the verified result atomically instead of writing Markdown to stdout.
-    #[arg(long, short = 'i')]
+    #[arg(long, short = 'i', global = true)]
     pub in_place: bool,
+    #[command(subcommand)]
+    pub action: Option<super::patch_actions::PatchAction>,
 }
 
 pub fn run_map(
@@ -103,6 +116,9 @@ pub fn run_read(
     output: &mut output::Output,
 ) -> Result<(), CommandError> {
     output.protect_inputs(&arguments.file, arguments.from.as_deref());
+    if let Some(path) = &arguments.save_snapshot {
+        output.protect_destination(path);
+    }
     output.format(if json { "full_json" } else { "content" });
     let query: Option<TargetQuery> = match &arguments.section {
         Some(text) => Some(TargetQuery::Section {
@@ -153,11 +169,23 @@ pub fn run_read(
         _ => unreachable!("read selects either an address or a query"),
     };
     let read = resolved.read(loaded.document())?;
-    if json {
+    if let Some(path) = &arguments.save_snapshot {
+        mdtools::file::save_snapshot(path, read.snapshot()).map_err(output::persistence_error)?;
+    }
+    let result = if json {
         output.json(&read)
     } else {
         output.read(&read)
+    };
+    if result.is_err() {
+        if let Some(path) = &arguments.save_snapshot {
+            let _ = output.stderr(&format!(
+                "snapshot saved to '{}', but content output failed\n",
+                path.display()
+            ));
+        }
     }
+    result
 }
 
 fn read_query_error(error: CoreError, query: &TargetQuery, file: &Path) -> CommandError {
@@ -253,6 +281,9 @@ pub fn run_patch(
     output: &mut output::Output,
 ) -> Result<(), CommandError> {
     output.protect_inputs(&arguments.file, arguments.from.as_deref());
+    if let Some(action) = &arguments.action {
+        action.protect_inputs(output);
+    }
     output.format(if arguments.in_place {
         "receipts"
     } else if json {
@@ -260,11 +291,22 @@ pub fn run_patch(
     } else {
         "content"
     });
-    let patch: mdtools::patch::Patch = decode_json(
-        arguments.patch.as_deref(),
-        arguments.from.as_deref(),
-        "Patch",
-    )?;
+    let raw = arguments.patch.is_some() || arguments.from.is_some();
+    let patch = match (&arguments.action, raw) {
+        (Some(action), false) => action.patch()?,
+        (None, true) => decode_json(
+            arguments.patch.as_deref(),
+            arguments.from.as_deref(),
+            "Patch",
+        )?,
+        _ => {
+            return Err(CommandError::new(
+                DiagnosticCode::InvalidInput,
+                "choose one edit action or raw --patch/--from input",
+            )
+            .with_hint("md patch --help"))
+        }
+    };
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
     let prepared = loaded
         .prepare_patch(&patch)
