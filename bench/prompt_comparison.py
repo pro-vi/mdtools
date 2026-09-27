@@ -17,10 +17,13 @@ from bench.trial_records import (AttemptResult, RecordIntegrityError, ToolCall, 
 
 
 def comparison_configs(config: CampaignConfig) -> dict[str, CampaignConfig]:
+    profiles = ("full_help", "discovery")
+    if config.guidance not in profiles:
+        raise RecordIntegrityError("use a configured campaign for this guidance; paired comparison selects full_help and discovery")
     if set(config.task_ids) != {"T1", "T2", "T10"} or config.repetitions != 1 or config.retry_allowance != 0:
         raise RecordIntegrityError("comparison config requires T1/T2/T10 once with zero retries")
     return {profile: replace(config, guidance=profile, output_root=str(Path(config.output_root) / profile))
-            for profile in ("full_help", "discovery")}
+            for profile in profiles}
 
 
 def prepare_comparison(config: CampaignConfig) -> PromptComparisonSpec:

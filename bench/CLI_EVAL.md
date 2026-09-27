@@ -476,12 +476,49 @@ or use the pinned Claude executable with an explicit loopback scripted endpoint.
 Neither mode accepts live grants. The `cli-canary` task asks for a fixed file
 mutation and uses the same three tool conditions as public trials.
 
-`guidance` has two values. `full_help` remains the default and includes each
-producer's complete help. `discovery` retains the task, shared answer format, file
-references and ordinary toolkit but supplies only help-discovery instructions for
-md. The no-md prompt is identical in both profiles. Prompt hashes bind this
-choice without changing historical experiment or attempt record formats.
-Smaller initial prompts are not evidence of better model outcomes.
+`guidance` separates instruction policy from the CLI condition:
+
+- `full_help` remains the default, with complete producer help.
+- `discovery` retains the historical help-discovery sentence.
+- `reference` leaves tool choice free and explains structural md operations
+  versus ordinary text work. It provides command synopses from the pinned
+  producer's help, including available patch actions and observation capture.
+- `guided` uses the same reference but requires structural reads and edits
+  through md. This tests instructed usability, not voluntary tool choice.
+
+The no-md prompt is unchanged across profiles. Task descriptions, answer
+contracts, grading and ordinary tools also stay unchanged. Prompt hashes bind
+each reference; older experiments retain their original instructions and
+identities. Do not pool guided and free-choice outcomes or report guided use as
+adoption. Smaller prompts alone are not evidence of better model outcomes.
+
+Use `--prepare-config` and `--run-config` for `reference` or `guided` campaigns.
+The older paired-comparison commands compare only `full_help` and `discovery`;
+they reject either new guidance rather than silently replacing it.
+
+### Operation-use evidence
+
+Inspect the saved tool calls and their matching results independently of the
+correctness grade. A help/schema/version call is preparation, not evidence that
+md performed the task. For a structural read, require the relevant structure
+from the declared input. For an edit, require the intended md mutation of that
+input and its corresponding result, then check the independent final-file grade.
+Unrelated md calls and edits to scratch files do not establish target-operation
+use. A failed attempt to use md is distinct from a successful operation.
+
+Keep a per-trial audit with task, condition, guidance, target-operation evidence,
+correctness grade and all resource usage. The bounded diagnostic uses manual
+trace inspection, not a shell-string classifier or a count of md mentions.
+Preserve Unix-only outcomes in free-choice results. In guided results, report
+instruction compliance separately; never turn noncompliance into an
+infrastructure fault or exclude it from the denominator.
+
+Freeze each public diagnostic round before launching. An infrastructure canary
+proves execution and accounting, not voluntary md adoption. If the target
+operations remain unused, do not expand to a larger interface comparison.
+Any revised prompt starts a new experiment and retains the unsuccessful prior
+round. Confirmation uses the unchanged prompt; a tuned second round remains
+exploratory rather than becoming its own confirmation.
 
 For a different compact build, set the optional `compact_source_commit` to its
 full lowercase Git commit ID and supply matching receipts under `pin_root`.

@@ -24,7 +24,8 @@ def comparison_case(campaign_case: tuple) -> tuple:
     root, original, _, arguments = campaign_case
     tasks = [replace(original[0], id=name) for name in ("T1", "T2", "T10")]
     campaigns = {guidance.value: harness.freeze_campaign(tasks, results_dir=root / guidance.value,
-        repetitions=1, retry_allowance=0, guidance=guidance, **arguments) for guidance in ToolGuidance}
+        repetitions=1, retry_allowance=0, guidance=guidance, **arguments)
+        for guidance in (ToolGuidance.FULL_HELP, ToolGuidance.DISCOVERY)}
     spec = PromptComparisonSpec.create(campaigns, seed=1729)
     return root, tasks, arguments, spec
 
@@ -40,6 +41,14 @@ def test_paired_schedule_and_closed_roundtrip(comparison_case: tuple) -> None:
     for index in range(0, 18, 2):
         left, right = spec.schedule[index:index + 2]
         assert left[1:] == right[1:] and left[0] != right[0]
+
+
+@pytest.mark.parametrize("guidance", ["reference", "guided"])
+def test_paired_entrypoint_does_not_silently_replace_new_guidance(config, guidance: str) -> None:
+    from bench.prompt_comparison import comparison_configs
+    selected = replace(config, task_ids=("T1", "T2", "T10"), guidance=guidance)
+    with pytest.raises(RecordIntegrityError, match="configured campaign"):
+        comparison_configs(selected)
 
 
 @pytest.mark.parametrize("field,value", [("grader_sha256", "a" * 64),
@@ -100,7 +109,8 @@ def test_paired_report_detects_planted_outcomes(comparison_case: tuple, case: st
         "Path('input.md').write_bytes(b'after\\n')", f"Path('input.md').write_bytes(b'after\\n' if {predicate} else b'before\\n')")
     arguments = {**arguments, "command": (*arguments["command"][:-1], script)}
     campaigns = {guidance.value: harness.freeze_campaign(tasks, results_dir=root / guidance.value / "campaign",
-        repetitions=1, retry_allowance=0, guidance=guidance, **arguments) for guidance in ToolGuidance}
+        repetitions=1, retry_allowance=0, guidance=guidance, **arguments)
+        for guidance in (ToolGuidance.FULL_HELP, ToolGuidance.DISCOVERY)}
     spec = PromptComparisonSpec.create(campaigns, seed=1729)
     harness._write_private(root / "comparison.json", canonical_json(record_dict(spec)).encode())
     for profile, child in campaigns.items():

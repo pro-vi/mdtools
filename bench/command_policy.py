@@ -33,6 +33,8 @@ class CliCondition(str, Enum):
 class ToolGuidance(str, Enum):
     FULL_HELP = "full_help"
     DISCOVERY = "discovery"
+    REFERENCE = "reference"
+    GUIDED = "guided"
 
 
 # Keep the same ordinary utilities available in every condition.
@@ -254,11 +256,53 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
         return "\n".join([*lines, "md is unavailable; its stub exits 1. Use ordinary tools."])
     if guidance == ToolGuidance.DISCOVERY:
         return "\n".join([*lines, "md is available. Discover its commands with md --help and md <command> --help."])
-    lines.append(f"CLI condition: {pin.condition.value}; explicit --json is available.")
+    concise = guidance in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED)
+    if concise:
+        if guidance == ToolGuidance.REFERENCE:
+            lines.append("Choose the best tool for each step: md handles Markdown structure "
+                "(headings, sections, GFM tasks, tables, frontmatter, links); POSIX tools handle "
+                "plain line/text work, JSON projection, and payload files.")
+        else:
+            lines.append("Guided md exercise: read/select Markdown structure and perform requested Markdown edits through md. "
+                "POSIX tools may prepare payload files and project JSON, but must not replace md's structural operations. "
+                "If blocked, stop rather than silently substitute a text-editing command.")
+        lines.extend(["md selects structural objects rather than text lookalikes or guessed line numbers. "
+            "Its query results supply exact target addresses or locators for subsequent reads and edits.",
+            "Use md <command> --help for flags and examples before an unfamiliar operation; do not guess its arguments. "
+            "Explicit --json returns structured output. Follow the task's required final answer format.",
+            "Command reference (FILE is the input document):"])
+    if not concise:
+        lines.append(f"CLI condition: {pin.condition.value}; explicit --json is available.")
     for command in commands:
         help_output = subprocess.run([pin.executable, command.name, "--help"], capture_output=True,
             env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
-        lines.extend([f"md {command.name} ({command.kind}): {command.summary}", help_output.rstrip()])
+        if not concise:
+            lines.extend([f"md {command.name} ({command.kind}): {command.summary}", help_output.rstrip()])
+            continue
+        usage = next((line.removeprefix("Usage: ") for line in help_output.splitlines()
+            if line.startswith("Usage: ")), None)
+        if usage is None:
+            raise ValueError("producer help lacks a command synopsis")
+        lines.append(usage + (f" — {command.summary}" if command.summary else ""))
+        if command.name == "query":
+            examples = help_output.partition("\nExamples:\n")[2].split("\n\n", 1)[0]
+            if examples:
+                lines.extend(["Query examples:", examples.rstrip()])
+        if command.name == "read" and "--save-snapshot" in help_output:
+            lines.append("For edits, save the selected read's observation: "
+                "md read FILE --section HEADING --save-snapshot NEW_PATH. "
+                "The snapshot path must not already exist. Use --address JSON or --query JSON for other targets; "
+                "pass the saved snapshot to an edit action.")
+        if command.name == "patch":
+            actions = help_output.partition("\nCommands:\n")[2].split("\n\n", 1)[0]
+            if actions:
+                lines.extend(["Patch actions:", actions.rstrip(),
+                    "Read action arguments with md patch FILE ACTION --help. "
+                    "Actions consume saved observations; add --in-place to commit. "
+                    "Prefer a matching action over assembling raw Patch JSON."])
+            else:
+                lines.append("For edits, md read --json supplies current snapshot/guard evidence. "
+                    "md patch consumes Patch JSON; consult md patch --help and md schema for the exact format.")
     return "\n".join(lines)
 
 

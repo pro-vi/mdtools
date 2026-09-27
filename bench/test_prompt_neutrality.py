@@ -80,12 +80,79 @@ def test_discovery_guidance_preserves_contract_and_avoids_eager_help(cli_pins: d
     assert harness.build_prompt(task, condition=stub, guidance=command_policy.ToolGuidance.DISCOVERY) == harness.build_prompt(task, condition=stub)
 
 
+def test_historical_help_and_discovery_references_are_unchanged(cli_pins: dict) -> None:
+    from bench.command_policy import ToolGuidance, tool_reference
+    from bench.manifest import sha256_text
+    expected = {
+        ("legacy", "full_help"): "3d0b1d3ef29d522b4860ea76bac60785a2b45caa2bd99e42de10ad7e853a587d",
+        ("current-compact", "full_help"): "1a47d27724dfeecb5ef37773dd36a3e7cf767491b5a9a907bb9ae8c43651ac55",
+        ("legacy", "discovery"): "c203187983f450672c8ba8bfae91f11936478e1d53629935718bef800c5f0678",
+        ("current-compact", "discovery"): "c203187983f450672c8ba8bfae91f11936478e1d53629935718bef800c5f0678",
+    }
+    for pin in cli_pins.values():
+        for mode in (ToolGuidance.FULL_HELP, ToolGuidance.DISCOVERY):
+            assert sha256_text(tool_reference(pin, guidance=mode)) == expected[pin.condition.value, mode.value]
+
+
 def test_unknown_guidance_is_rejected_before_execution(tmp_path: Path) -> None:
     task, fixtures, expected = synthetic_task(tmp_path.resolve())
     with pytest.raises(ValueError):
         harness.prepare_agent(task, fixture_root=fixtures, expected_root=expected,
             command=python_command("raise SystemExit(99)"), results_dir=tmp_path / "receipt", guidance="unknown")
     assert not (tmp_path / "receipt").exists()
+
+
+def test_reference_and_guided_profiles_have_distinct_rules_and_same_task_contract(cli_pins: dict,
+        candidate_pin, tmp_path: Path) -> None:
+    from bench.command_policy import ToolGuidance, tool_reference
+    task = public_task("T10")
+    for pin in (*cli_pins.values(), candidate_pin):
+        options = {"condition": pin, "compact_source_commit": pin.source_commit}
+        free = harness.build_prompt(task, guidance=ToolGuidance.REFERENCE, **options)
+        guided = harness.build_prompt(task, guidance=ToolGuidance.GUIDED, **options)
+        assert free.split("\nTOOLS:\n")[0] == guided.split("\nTOOLS:\n")[0] == harness.build_prompt(task)
+        assert "Choose the best tool for each step" in free
+        assert "Guided md exercise" not in free
+        assert "Guided md exercise" in guided
+        assert "perform requested Markdown edits through md" in guided
+        assert "CLI condition:" not in free and "CLI condition:" not in guided
+        assert [line for line in free.splitlines() if not line.startswith("Choose the best tool")] == [
+            line for line in guided.splitlines() if not line.startswith("Guided md exercise")]
+        assert "Remove collation overrides" not in free.split("\nTOOLS:\n")[1]
+        for mode in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED):
+            reference = tool_reference(pin, guidance=mode, compact_source_commit=pin.source_commit)
+            assert "md <command> --help" in reference
+            if pin is candidate_pin:
+                assert "--save-snapshot" in reference and "set-task-status" in reference
+    stub = stage_condition(None, tmp_path.resolve() / "stub", toolkit=resolve_toolkit())
+    for mode in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED):
+        assert harness.build_prompt(task, condition=stub, guidance=mode) == harness.build_prompt(task, condition=stub)
+
+
+def test_concise_reference_refuses_missing_command_synopsis(cli_pins: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    import subprocess
+    original = command_policy.subprocess.run
+    def missing_usage(argv, *args, **kwargs):
+        if argv[-1] == "--help":
+            return subprocess.CompletedProcess(argv, 0, b"Unexpected help format\n", b"")
+        return original(argv, *args, **kwargs)
+    monkeypatch.setattr(command_policy.subprocess, "run", missing_usage)
+    with pytest.raises(ValueError, match="command synopsis"):
+        command_policy.tool_reference(next(iter(cli_pins.values())), guidance=command_policy.ToolGuidance.REFERENCE)
+
+
+@pytest.mark.parametrize("guidance", ["reference", "guided"])
+def test_new_guidance_changes_only_the_prompt_identity(cli_pins: dict, tmp_path: Path, guidance: str) -> None:
+    from bench.command_policy import ToolGuidance
+    task, fixtures, expected = synthetic_task(tmp_path.resolve())
+    pin = next(iter(cli_pins.values()))
+    arguments = dict(fixture_root=fixtures, expected_root=expected,
+        command=python_command("raise SystemExit(99)"), condition=pin, results_dir=tmp_path / "receipt")
+    old = harness.prepare_agent(task, guidance=ToolGuidance.DISCOVERY, **arguments).spec
+    new = harness.prepare_agent(task, guidance=ToolGuidance(guidance), **arguments).spec
+    assert old.prompt_sha256 != new.prompt_sha256
+    assert replace(old, prompt_sha256=new.prompt_sha256).identity == new.identity
 
 
 def test_guidance_is_bound_by_prompt_identity(cli_pins: dict, tmp_path: Path) -> None:
