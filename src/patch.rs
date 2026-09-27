@@ -52,6 +52,11 @@ pub enum PatchOp {
         target: SectionInsertionTarget,
         fragment: SectionFragment,
     },
+    InsertSectionSibling {
+        anchor: HeadingPatchTarget,
+        position: RelativePosition,
+        fragment: SectionFragment,
+    },
     /// Replace the preamble with the supplied literal Markdown bytes.
     ReplacePreamble {
         target: PreamblePatchTarget,
@@ -358,6 +363,9 @@ pub enum PatchReceipt {
     InsertSection {
         outcome: InsertSectionOutcome,
     },
+    InsertSectionSibling {
+        outcome: InsertSectionSiblingOutcome,
+    },
     ReplacePreamble {
         outcome: ReplacePreambleOutcome,
     },
@@ -457,6 +465,16 @@ pub enum ReplaceSectionOutcome {
 pub enum InsertSectionOutcome {
     Inserted {
         parent_before: HeadingSectionIdentity,
+        after: HeadingSectionIdentity,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "disposition", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InsertSectionSiblingOutcome {
+    Inserted {
+        anchor_before: HeadingSectionIdentity,
+        position: RelativePosition,
         after: HeadingSectionIdentity,
     },
 }
@@ -1050,6 +1068,7 @@ impl PatchReceipt {
             Self::MoveBlock { outcome, .. } => outcome.disposition(),
             Self::ReplaceSection { outcome } => outcome.disposition(),
             Self::InsertSection { outcome } => outcome.disposition(),
+            Self::InsertSectionSibling { .. } => MutationDisposition::Inserted,
             Self::ReplacePreamble { outcome } => outcome.disposition(),
             Self::MoveSection { outcome, .. } => outcome.disposition(),
             Self::SetTaskStatus { outcome } => outcome.disposition(),
@@ -1225,6 +1244,7 @@ fn preflight_operation_evidence(document: &Document, operation: &PatchOp) -> Res
         }
         PatchOp::ReplaceSection { target, .. } => verify_heading_target(document, target),
         PatchOp::InsertSection { target, .. } => verify_heading_target(document, &target.parent),
+        PatchOp::InsertSectionSibling { anchor, .. } => verify_heading_target(document, anchor),
         PatchOp::ReplacePreamble { target, .. } => verify_preamble_target(document, target),
         PatchOp::DeleteSection { target } => verify_section_target(document, target),
         PatchOp::MoveSection {

@@ -104,6 +104,7 @@ fn patch_and_receipt_variants_appear_exactly_once() {
         "move_block",
         "replace_section",
         "insert_section",
+        "insert_section_sibling",
         "replace_preamble",
         "delete_section",
         "move_section",

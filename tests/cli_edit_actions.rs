@@ -432,3 +432,110 @@ fn task_action_accepts_stdin_and_rejects_invalid_inputs() {
     success(&help);
     assert!(String::from_utf8_lossy(&help.stdout).contains("Example:"));
 }
+
+#[test]
+fn section_action_uses_explicit_placement_and_saved_evidence() {
+    for (placement, expected) in [
+        (
+            "--before",
+            "# Parent\n\n## New\n\n## Old\n\nbody\n\n# Last\n",
+        ),
+        (
+            "--after",
+            "# Parent\n\n## Old\n\nbody\n\n## New\n\n# Last\n",
+        ),
+        (
+            "--into",
+            "# Parent\n\n## Old\n\nbody\n\n### New\n\n# Last\n",
+        ),
+    ] {
+        let root = directory();
+        std::fs::write(
+            root.join("doc.md"),
+            "# Parent\n\n## Old\n\nbody\n\n# Last\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("new.md"), "# New").unwrap();
+        success(&md(
+            &root,
+            &[
+                "read",
+                "doc.md",
+                "--section",
+                "Old",
+                "--save-snapshot",
+                "anchor.json",
+            ],
+        ));
+        let output = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "insert-section",
+                placement,
+                "anchor.json",
+                "--from",
+                "new.md",
+                "-i",
+            ],
+        );
+        success(&output);
+        assert_eq!(
+            std::fs::read_to_string(root.join("doc.md")).unwrap(),
+            expected
+        );
+        let receipts: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(receipts[0]["outcome"]["disposition"], "inserted");
+        let stale = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "insert-section",
+                placement,
+                "anchor.json",
+                "--from",
+                "new.md",
+                "-i",
+            ],
+        );
+        assert_eq!(stale.status.code(), Some(4));
+    }
+}
+
+#[test]
+fn section_action_rejects_missing_conflicting_and_multiple_stdin_inputs() {
+    let root = directory();
+    for args in [
+        vec!["patch", "missing.md", "insert-section", "--from", "-"],
+        vec![
+            "patch",
+            "missing.md",
+            "insert-section",
+            "--before",
+            "a.json",
+            "--into",
+            "b.json",
+            "--from",
+            "-",
+        ],
+    ] {
+        let output = md(&root, &args);
+        assert_eq!(output.status.code(), Some(2));
+    }
+    let output = md(
+        &root,
+        &[
+            "patch",
+            "missing.md",
+            "insert-section",
+            "--before",
+            "-",
+            "--from",
+            "-",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("only one"));
+}
