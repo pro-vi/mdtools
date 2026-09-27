@@ -1,8 +1,6 @@
-"""CLI condition names recovered from policy source P, c8e0813.
+"""Controller-owned producer identities, executable staging and native containment.
 
-The old eager inventory load and shell-syntax guard are deliberately omitted.
-Pinned producer schemas and executable staging are controller-owned. Native
-containment belongs to U5; PATH staging alone is not containment.
+PATH staging alone is not containment; the native boundary restricts execution.
 """
 
 from __future__ import annotations
@@ -37,9 +35,9 @@ class ToolGuidance(str, Enum):
     DISCOVERY = "discovery"
 
 
-# P's complete ordinary toolkit, with jq equalized across future conditions.
+# Keep the same ordinary utilities available in every condition.
 UNIX_TOOLS = ("cat", "grep", "sed", "awk", "head", "tail", "wc", "tee", "mv", "cp", "mktemp")
-# Claude's initialization runs `env`; freeze this runtime requirement in all arms.
+# Claude Code 2.1.272 initializes with `env`; include it in every condition.
 ORDINARY_TOOLS = (*UNIX_TOOLS, "jq", "env")
 
 SOURCE_PINS = {

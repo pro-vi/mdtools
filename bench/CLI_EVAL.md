@@ -32,7 +32,7 @@ H is `c93352002e3855527980dbdba0941c8099143e45`; P is
 
 - `harness.py` retains H task fields, staging/subprocess mechanics, capture and
   artifact-writing intent (H lines 1227, 1398, 1683). Relative paths retain the
-  complete path below the supplied root. U2 captures explicit final submissions
+  complete path below the supplied root. It captures explicit final submissions
   and dispatches independent grading only after normal completion.
 - `neutral_scorer.py` owns `StructuralDiffPolicy`, independent comparisons
   and shared answer contracts. It adapts H scoring intent (lines 485, 668 and
@@ -48,15 +48,16 @@ H is `c93352002e3855527980dbdba0941c8099143e45`; P is
   forbid grading, retries and subsequent admission.
 - `command_policy.py` retains P's complete ordinary toolkit plus jq and env, exact
   planned condition names and explicit trusted synthetic argv admission.
-  U3 decodes each pinned producer's schema, resolves toolkit targets, and stages
+  It decodes each pinned producer's schema, resolves toolkit targets, and stages
   the exact binary/stub. It also renders and verifies the native Bash boundary.
 - `claude_shell.py` is the standalone standard-library launcher. It records
   process-start identities before entering a separate session and the native
   sandbox. Controller cleanup owns those sessions, including job-control groups.
 
-No Pi/OAI/multifile imports, real-provider launch branches, competing correctness
-booleans, quarantine, task generation, historical report policy or saved-run
-dependency remains. Corpus files are retained except for the corrected public
+No Pi/OAI/multifile imports, competing correctness booleans, quarantine, task
+generation, historical report policy or saved-run dependency remains.
+Real-provider execution uses the separately granted configured route;
+preparation never supplies launch permission. Corpus files are retained except for the corrected public
 section-insertion expectation described below.
 
 ## Task and filesystem contract

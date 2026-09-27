@@ -17,16 +17,22 @@ import subprocess
 from typing import TypedDict
 
 
+class TokenEstimate(TypedDict):
+    tokens: int | None
+    encoding: str | None
+    implementation: str | None
+    unavailable: str | None
+
+
 class StreamMeasurement(TypedDict):
     bytes: int
-    estimated_tokens: int | None
+    token_estimate: TokenEstimate
 
 
 class InteractionSummary(TypedDict):
     scripted_calls: int
     failed_calls: int
     streams: dict[str, StreamMeasurement]
-    tokenizer: str
     measurement: str
 
 
@@ -34,6 +40,7 @@ class DiagnosticReport(TypedDict):
     scope: str
     complete: bool
     binaries: dict[str, str]
+    script_sha256: str
     cases: dict[str, dict[str, InteractionSummary]]
 
 
@@ -42,7 +49,8 @@ class Interaction:
     command: str
     stdout: str
     stderr: str
-    exit_code: int
+    exit_code: int | None
+    timed_out: bool = False
 
 
 class Transcript:
@@ -52,15 +60,23 @@ class Transcript:
         self.interactions: list[Interaction] = []
 
     def shell(self, command: str) -> subprocess.CompletedProcess[str]:
-        completed = subprocess.run(
-            ["/bin/sh", "-c", command], cwd=self.root, text=True,
-            capture_output=True, timeout=30,
-            env={"PATH": "/opt/homebrew/bin:/usr/bin:/bin", "TMPDIR": str(self.root)},
-        )
         # Normalize only the executable spelling, as in a harness-provided `md`.
         visible = command.replace(shlex.quote(str(self.executable)), "md")
-        self.interactions.append(Interaction(visible, completed.stdout, completed.stderr, completed.returncode))
-        (self.root / "transcript.json").write_text(json.dumps([asdict(item) for item in self.interactions], indent=2))
+        try:
+            completed = subprocess.run(
+                ["/bin/sh", "-c", command], cwd=self.root, text=True,
+                capture_output=True, timeout=30,
+                env={"PATH": "/opt/homebrew/bin:/usr/bin:/bin", "TMPDIR": str(self.root)},
+            )
+        except subprocess.TimeoutExpired as error:
+            def observed_text(stream: bytes | str | None) -> str:
+                return stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+            self.interactions.append(Interaction(visible, observed_text(error.stdout), observed_text(error.stderr), None, True))
+            raise
+        else:
+            self.interactions.append(Interaction(visible, completed.stdout, completed.stderr, completed.returncode))
+        finally:
+            (self.root / "transcript.json").write_text(json.dumps([asdict(item) for item in self.interactions], indent=2))
         return completed
 
     def md(self, *arguments: str) -> str:
@@ -103,6 +119,7 @@ def exercise(executable: Path, root: Path, case: str, candidate: bool) -> Transc
     else:
         raise ValueError("unknown synthetic exercise")
     (root / "doc.md").write_text(source)
+    (root / "initial.md").write_text(source)
     if case == "task_status":
         selector = ["--query", '{"type":"task","contains":"Ship"}']
         action = "set-task-status"
@@ -137,8 +154,8 @@ def exercise(executable: Path, root: Path, case: str, candidate: bool) -> Transc
     return transcript
 
 
-def estimate_tokens(executable: Path, root: Path, text: str) -> int | None:
-    """Reuse the installed Rust tokenizer through whole-content read measurement.
+def estimate_tokens(executable: Path, root: Path, text: str) -> TokenEstimate:
+    """Reuse the selected CLI's tokenizer through whole-content read measurement.
 
     These counting calls are not exercise interactions. They are kept in their
     own directory and never added to the measured command transcript.
@@ -146,13 +163,28 @@ def estimate_tokens(executable: Path, root: Path, text: str) -> int | None:
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     content, log = root / "stream.md", root / "usage.jsonl"
     content.write_text(text)
-    completed = subprocess.run([str(executable.resolve()), "read", str(content)],
-        capture_output=True, text=True, timeout=30,
-        env={"PATH": "/usr/bin:/bin", "MD_USAGE_LOG": str(log)})
-    if completed.returncode != 0 or completed.stdout != text or not log.is_file():
-        return None
-    count = json.loads(log.read_text())["stdout"]["tokens"]
-    return count if type(count) is int else None
+    unavailable: TokenEstimate = {"tokens": None, "encoding": None, "implementation": None, "unavailable": "measurement_not_verified"}
+    try:
+        completed = subprocess.run([str(executable.resolve()), "read", str(content)],
+            capture_output=True, text=True, timeout=30,
+            env={"PATH": "/usr/bin:/bin", "MD_USAGE_LOG": str(log)})
+        if completed.returncode != 0 or completed.stdout != text or not log.is_file():
+            return unavailable
+        receipt = json.loads(log.read_text())
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return unavailable
+    if (type(receipt) is not dict or receipt.get("schema") != "md-usage.v1" or
+        receipt.get("surface") != "cli_streams" or type(receipt.get("exit")) is not int or
+        receipt["exit"] != 0 or type(receipt.get("stdout")) is not dict):
+        return unavailable
+    stream = receipt["stdout"]
+    count = stream.get("tokens")
+    if (type(stream.get("bytes")) is not int or stream["bytes"] != len(text.encode()) or
+        type(count) is not int or count < 0 or
+        not all(type(receipt.get(key)) is str and receipt[key] for key in ("tokenizer", "tokenizer_implementation"))):
+        return unavailable
+    return {"tokens": count, "encoding": receipt["tokenizer"],
+            "implementation": receipt["tokenizer_implementation"], "unavailable": None}
 
 
 def summarize(transcript: Transcript, tokenizer: Path) -> InteractionSummary:
@@ -165,9 +197,8 @@ def summarize(transcript: Transcript, tokenizer: Path) -> InteractionSummary:
         "scripted_calls": len(transcript.interactions),
         "failed_calls": sum(item.exit_code != 0 for item in transcript.interactions),
         "streams": {name: {"bytes": len(text.encode()),
-                           "estimated_tokens": estimate_tokens(tokenizer, transcript.root / "counting" / name, text)}
+                           "token_estimate": estimate_tokens(tokenizer, transcript.root / "counting" / name, text)}
                     for name, text in streams.items()},
-        "tokenizer": "o200k_base via tiktoken-rs/0.12.0",
         "measurement": "concatenated streams; not provider receipt tokens or billing",
     }
 
@@ -175,6 +206,7 @@ def summarize(transcript: Transcript, tokenizer: Path) -> InteractionSummary:
 def run_diagnostic(baseline: Path, candidate: Path, output: Path) -> DiagnosticReport:
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     report: DiagnosticReport = {"scope": "two scripted cold-help synthetic exercises, not agent trials; baseline sibling insertion replaces the observed parent", "complete": False,
+              "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "binaries": {name: hashlib.sha256(binary.read_bytes()).hexdigest()
                            for name, binary in (("baseline", baseline), ("candidate", candidate))}, "cases": {}}
     try:

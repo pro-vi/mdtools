@@ -1,8 +1,7 @@
-"""Hash primitives recovered/renamed from H's v3_manifest.py (c933520).
+"""Frozen content identities and explicit launch permissions.
 
-Old thresholds, headline eligibility and quarantine rules are not recovered.
-Content identities stay separate from executable/fixture locators. A validated
-specification does not supply a live run grant or prove native containment.
+Locators are not identity. A specification neither grants launch permission nor
+proves native containment.
 """
 
 from __future__ import annotations
