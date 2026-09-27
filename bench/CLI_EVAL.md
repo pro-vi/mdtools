@@ -476,6 +476,21 @@ md. The no-md prompt is identical in both profiles. Prompt hashes bind this
 choice without changing historical experiment or attempt record formats.
 Smaller initial prompts are not evidence of better model outcomes.
 
+For a different compact build, set the optional `compact_source_commit` to its
+full lowercase Git commit ID and supply matching receipts under `pin_root`.
+Build those receipts with `build_pinned_condition` using that same explicit
+selection; changing a receipt's source label cannot qualify an older build.
+Omitting the field retains the original compact source selection. Legacy and
+no-md are unchanged. Preparation does not build or use an installed binary as a
+fallback. Reports expose each condition's source and binary identities.
+
+Run before/after configurations under the same final harness source, with
+identical task, grader, answer, model, toolkit and guidance settings. Existing
+campaigns retain their original identities; do not relabel old receipts as new
+controls. The free `python -m bench.edit_actions_diagnostic --help` command
+describes scripted synthetic edit measurements. Those measurements include
+help and file setup but are not model trials or provider token usage.
+
 ### Core preparation permission
 
 Both `--prepare-config` and `--run-config` require `--preparation-consent FILE`

@@ -15,6 +15,50 @@ from bench.command_policy import (CliCondition, ORDINARY_TOOLS,
 from bench.harness import ReadRequest, exercise_cli_examples, replay_read_pair
 
 
+def test_explicit_source_selection_cannot_relabel_an_old_build(cli_pins, tmp_path: Path) -> None:
+    pin = cli_pins[CliCondition.CURRENT_COMPACT]
+    expected = pin.source_commit
+    assert verify_condition(pin, compact_source_commit=expected) == verify_condition(pin)
+    assert tool_reference(pin, compact_source_commit=expected) == tool_reference(pin)
+    staged = stage_condition(pin, tmp_path / "explicit", toolkit=resolve_toolkit(), compact_source_commit=expected)
+    assert staged.content_identity == pin.content_identity
+    foreign = "0" * 40
+    with pytest.raises(ValueError, match="source pin mismatch"):
+        verify_condition(pin, compact_source_commit=foreign)
+    with pytest.raises(ValueError, match="build source commit mismatch"):
+        verify_condition(replace(pin, source_commit=foreign), compact_source_commit=foreign)
+
+
+def test_candidate_requires_explicit_selection_at_every_cli_boundary(candidate_pin, tmp_path: Path) -> None:
+    pin = candidate_pin
+    with pytest.raises(ValueError, match="source pin mismatch"):
+        verify_condition(pin)
+    with pytest.raises(ValueError, match="source pin mismatch"):
+        stage_condition(pin, tmp_path / "unselected", toolkit=resolve_toolkit())
+    assert not (tmp_path / "unselected").exists()
+    selected = pin.source_commit
+    assert verify_condition(pin, compact_source_commit=selected)
+    request = ReadRequest(b"# Heading\n\nbody\n", ('read', 'document with "quotes".md', '--address', '{"kind":"document"}'))
+    replay = replay_read_pair(pin, request, request, output=tmp_path / "replay", compact_source_commit=selected)
+    assert replay["category"] == "successful_read"
+    for field in ("binary_sha256", "schema_sha256", "source_sha256", "build_sha256"):
+        with pytest.raises(ValueError):
+            verify_condition(replace(pin, **{field: "0" * 64}), compact_source_commit=selected)
+
+
+def test_staging_rechecks_the_copied_binary(candidate_pin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    copy = command_policy.shutil.copyfile
+    def changed_copy(source, destination):
+        result = copy(source, destination)
+        Path(destination).write_bytes(b"different bytes after verification")
+        return result
+    monkeypatch.setattr(command_policy.shutil, "copyfile", changed_copy)
+    with pytest.raises(ValueError, match="staged condition binary digest mismatch"):
+        stage_condition(candidate_pin, tmp_path / "bin", toolkit=resolve_toolkit(),
+                        compact_source_commit=candidate_pin.source_commit)
+
+
 def test_toolkit_is_complete_and_resolved(tmp_path: Path) -> None:
     toolkit = resolve_toolkit()
     assert set(toolkit) == set((*ORDINARY_TOOLS, "bash", "sh"))

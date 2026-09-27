@@ -347,13 +347,13 @@ def _overlaps(left: Path, right: Path) -> bool:
 
 
 def build_prompt(task: BenchTask, *, condition: ConditionPin | None = None,
-                 guidance: ToolGuidance = ToolGuidance.FULL_HELP) -> str:
+                 guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
     """Task text and relative references only; never preload input or expected bytes."""
     guidance = ToolGuidance(guidance)
     contract = (f"TASK: {task.description}\nINPUT FILES: {json.dumps(task.input_files)}\n"
             f"SUPPORT FILES: {json.dumps(task.support_files or [])}\n"
             f"OUTPUT: {answer_instructions(task.scorer, artifact=task.expected_artifact)}\n")
-    return contract if condition is None else contract + "\nTOOLS:\n" + tool_reference(condition, guidance=guidance) + "\n"
+    return contract if condition is None else contract + "\nTOOLS:\n" + tool_reference(condition, guidance=guidance, compact_source_commit=compact_source_commit) + "\n"
 
 
 @dataclass(frozen=True)
@@ -411,8 +411,8 @@ class ExampleRecord(TypedDict):
 
 
 def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
-                 stdin: bytes, output: Path, measure: bool = False) -> CliInvocation:
-    verify_condition(pin)
+                 stdin: bytes, output: Path, measure: bool = False, compact_source_commit: str | None = None) -> CliInvocation:
+    verify_condition(pin, compact_source_commit=compact_source_commit)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     effective = [str(Path(pin.executable).resolve(strict=True)), *argv]
     usage_path = output / "usage.jsonl"
@@ -457,9 +457,9 @@ def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
 
 
 def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
-                     *, output: Path) -> ReplayRecord:
+                     *, output: Path, compact_source_commit: str | None = None) -> ReplayRecord:
     """Replay one identical read request, differing only by global --json."""
-    commands = verify_condition(pin)
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
     if pin.condition != CliCondition.CURRENT_COMPACT:
         raise ValueError("replay requires the pinned current binary")
     if compact != full:
@@ -488,7 +488,7 @@ def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
         if document.read_bytes() != compact.document:
             raise ValueError("replay fixture changed before invocation")
         records.append(_capture_cli(pin, argv, cwd=output, stdin=compact.stdin,
-                                   output=output / name, measure=True))
+                                   output=output / name, measure=True, compact_source_commit=compact_source_commit))
         if document.read_bytes() != compact.document:
             raise ValueError("read replay changed fixture bytes")
     if records[0]["exit_code"] != records[1]["exit_code"]:
@@ -511,9 +511,9 @@ def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
     return record
 
 
-def exercise_cli_examples(pin: ConditionPin, *, output: Path) -> ExampleRecord:
+def exercise_cli_examples(pin: ConditionPin, *, output: Path, compact_source_commit: str | None = None) -> ExampleRecord:
     """Execute the documented controller recipes on disposable synthetic Markdown."""
-    commands = verify_condition(pin)
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
     output = _root(output)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     filename = 'document with "quotes".md'
@@ -523,7 +523,7 @@ def exercise_cli_examples(pin: ConditionPin, *, output: Path) -> ExampleRecord:
     invocations: list[CliInvocation] = []
     def run(argv: Sequence[str], stdin: bytes = b"") -> CliInvocation:
         record = _capture_cli(pin, argv, cwd=output, stdin=stdin,
-            output=output / f"example-{len(invocations):02d}")
+            output=output / f"example-{len(invocations):02d}", compact_source_commit=compact_source_commit)
         invocations.append(record)
         return record
     if pin.condition == CliCondition.NO_MD:
@@ -1054,7 +1054,8 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
               event_format: str = "text",
               retry_allowance: int = 1,
               claude: ClaudeRunner | None = None,
-              guidance: ToolGuidance = ToolGuidance.FULL_HELP) -> PreparedAgent:
+              guidance: ToolGuidance = ToolGuidance.FULL_HELP,
+              compact_source_commit: str | None = None) -> PreparedAgent:
     """Validate and hash every behavior input without creating state or spawning."""
     guidance = ToolGuidance(guidance)
     if claude is not None:
@@ -1090,7 +1091,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
            (fixture_root / reference).stat().st_dev == expected_stat.st_dev for reference in references):
         raise ValueError("expected source aliases a worker input")
     toolkit = resolve_toolkit() if condition is not None or claude is not None else {}
-    prompt = build_prompt(task, condition=condition, guidance=guidance)
+    prompt = build_prompt(task, condition=condition, guidance=guidance, compact_source_commit=compact_source_commit)
     spec = ExperimentSpec(claude.backend if claude else "synthetic", sha256_text(canonical_json(asdict(task))),
         sha256_text(prompt), {name: hashlib.sha256(sources[name]).hexdigest() for name in task.input_files},
         hashlib.sha256(expected).hexdigest(), tuple(argv), sha256_file(argv[0]),
@@ -1098,6 +1099,8 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
         harness_source_identity(), sha256_file(Path(__file__).with_name("neutral_scorer.py")),
         condition.content_identity if condition is not None else None,
         {name: sha256_file(path) for name, path in toolkit.items()},
+        condition_source_commit=condition.source_commit if condition is not None else None,
+        condition_binary_sha256=condition.binary_sha256 if condition is not None else None,
         support_sha256={name: hashlib.sha256(sources[name]).hexdigest() for name in task.support_files or []},
         expected_stdout_sha256=hashlib.sha256(expected_stdout).hexdigest() if expected_stdout is not None else None,
         answer_policy_sha256=sha256_text(canonical_json(answer_policy_snapshot(task.scorer, task.expected_artifact))),
@@ -1197,7 +1200,8 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
               _campaign_lock: BinaryIO | None = None,
               live_grant: LiveRunGrant | None = None,
               prerequisite_bundle: Path | None = None,
-              guidance: ToolGuidance = ToolGuidance.FULL_HELP) -> AttemptResult:
+              guidance: ToolGuidance = ToolGuidance.FULL_HELP,
+              compact_source_commit: str | None = None) -> AttemptResult:
     """Run checked synthetic argv, retaining final evidence and immutable records.
 
     Campaign keys are admitted only after their constituent content identity
@@ -1206,7 +1210,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     prepared = prepare_agent(task, fixture_root=fixture_root, expected_root=expected_root,
         command=command, results_dir=results_dir, runner=runner, timeout_seconds=timeout_seconds,
         condition=condition, event_format=event_format, retry_allowance=retry_allowance,
-        claude=claude, guidance=guidance)
+        claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
     spec, argv, sources, expected, expected_stdout, prompt, toolkit, results_dir = (
         prepared.spec, prepared.argv, prepared.sources, prepared.expected, prepared.expected_stdout,
         prepared.prompt, prepared.toolkit, prepared.results_dir)
@@ -1272,7 +1276,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
             _write_private(worker / reference, content)
         child_env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(scratch),
                      "LANG": "C.UTF-8", "LC_ALL": "C", "PYTHONNOUSERSITE": "1"}
-        boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit) if claude else None
+        boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit, compact_source_commit=compact_source_commit) if claude else None
         if boundary is not None:
             boundary.verify()
             child_env = boundary.parent_environment(claude)
@@ -1280,7 +1284,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
                 reference = "workspace/control/" + name
                 artifacts[reference] = sha256_file(results_dir / reference)
         elif condition is not None:
-            stage_condition(condition, workspace / "bin", toolkit=toolkit)
+            stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit)
             child_env["PATH"] = str(workspace / "bin")
         try:
             process = subprocess.Popen(argv, cwd=worker, env=child_env, stdin=subprocess.PIPE,
@@ -1381,7 +1385,8 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
                     retry_allowance: int = 1, grant_usd: float | None = None,
                     reservation_usd: float | None = None,
                     claude: ClaudeRunner | None = None,
-                    guidance: ToolGuidance = ToolGuidance.FULL_HELP) -> CampaignSpec:
+                    guidance: ToolGuidance = ToolGuidance.FULL_HELP,
+                    compact_source_commit: str | None = None) -> CampaignSpec:
     """Freeze trusted synthetic task content and exact condition/schedule inputs.
 
     No corpus discovery, provider call or launch authority is provided here.
@@ -1398,7 +1403,7 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
         for condition, pin in conditions.items():
             prepared = prepare_agent(task, fixture_root=fixture_root, expected_root=expected_root,
                 command=command, results_dir=results_dir, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance)
+                timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
             members[CampaignSpec.member_name(task.id, condition)] = prepared.spec
     return CampaignSpec(members, schedule, 6 if core_study else 0, grant_usd, reservation_usd, core_study)
 
@@ -1533,6 +1538,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                  live_grant: LiveRunGrant | None = None,
                  prerequisite_bundle: Path | None = None,
                  guidance: ToolGuidance = ToolGuidance.FULL_HELP,
+                 compact_source_commit: str | None = None,
                  _executor: Callable[[AttemptKey, Sequence[tuple[AttemptStart, AttemptResult]], Path], AttemptResult] | None = None) -> dict[str, object]:
     """Serial campaign under one whole-run filesystem lock and explicit admission.
 
@@ -1599,7 +1605,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                 raise RecordIntegrityError("campaign condition pin changed")
             prepared = prepare_agent(by_task[task_id], fixture_root=fixture_root, expected_root=expected_root,
                 command=command, results_dir=directory, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance, claude=claude, guidance=guidance)
+                timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
             spec.assert_member(AttemptKey(spec.identity, *entry, 0), prepared.spec)
         from bench.report import report_campaign
         launched = 0
@@ -1622,7 +1628,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                     event_format=event_format, timeout_seconds=timeout_seconds,
                     retry_allowance=member.retry_allowance, attempt_key=key, prior_attempts=prior, campaign=spec,
                     _campaign_lock=lock, claude=claude, live_grant=live_grant, prerequisite_bundle=prerequisite_bundle,
-                    guidance=guidance)
+                    guidance=guidance, compact_source_commit=compact_source_commit)
             else:
                 _executor(key, prior, path)
             launched += 1
@@ -1654,7 +1660,7 @@ def offline_exercise(results_dir: Path) -> AttemptResult:
             command=[str(Path(sys.executable).resolve()), "-I", "-c", script], results_dir=results_dir)
 
 
-def load_condition_pins(pin_root: Path) -> dict[str, ConditionPin]:
+def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = None) -> dict[str, ConditionPin]:
     """Load both explicit producer receipts; never fall back to installed md."""
     conditions = {}
     for name, condition in (("legacy", CliCondition.LEGACY), ("current", CliCondition.CURRENT_COMPACT)):
@@ -1663,7 +1669,7 @@ def load_condition_pins(pin_root: Path) -> dict[str, ConditionPin]:
             raise RecordIntegrityError("malformed condition pin")
         payload["condition"] = CliCondition(payload["condition"])
         pin = ConditionPin(**payload)
-        verify_condition(pin)
+        verify_condition(pin, compact_source_commit=compact_source_commit)
         if pin.condition != condition:
             raise RecordIntegrityError("wrong explicit condition pin")
         conditions[condition.value] = pin
@@ -1798,7 +1804,7 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
                 raise RecordIntegrityError("changed packaged task bytes; new output directory required")
         else:
             _write_private(path, content)
-    conditions = load_condition_pins(Path(config.pin_root))
+    conditions = load_condition_pins(Path(config.pin_root), compact_source_commit=config.compact_source_commit)
     stub = root / "stub"
     if not stub.exists():
         conditions["no-md"] = stage_condition(None, stub, toolkit=resolve_toolkit())
@@ -1813,7 +1819,7 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
         core_study=config.core_study,
         timeout_seconds=config.timeout_seconds, retry_allowance=config.retry_allowance,
         grant_usd=config.campaign_usd if runner else None, reservation_usd=config.attempt_usd if runner else None,
-        claude=runner, guidance=ToolGuidance(config.guidance))
+        claude=runner, guidance=ToolGuidance(config.guidance), compact_source_commit=config.compact_source_commit)
     return spec, tasks, conditions, runner
 
 
@@ -1870,7 +1876,8 @@ def configured_campaign(config: CampaignConfig, *, prepare_only: bool = False,
     return run_campaign(spec, tasks, fixture_root=root / "inputs", expected_root=root / "expected",
         command=config.command, conditions=conditions, results_dir=root / "campaign", claude=runner,
         timeout_seconds=config.timeout_seconds, guidance=ToolGuidance(config.guidance),
-        live_grant=live_grant, prerequisite_bundle=prerequisite_bundle, stop_after=stop_after)
+        live_grant=live_grant, prerequisite_bundle=prerequisite_bundle, stop_after=stop_after,
+        compact_source_commit=config.compact_source_commit)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

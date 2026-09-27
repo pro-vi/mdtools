@@ -49,7 +49,7 @@ jobs:
             bench/test_agg_util.py bench/test_stats.py bench/test_report_inputs.py \
             bench/test_claude_containment.py bench/test_harness_refactor.py \
             bench/test_campaign_admission.py bench/test_campaign_config.py \
-            bench/test_prompt_comparison.py
+            bench/test_prompt_comparison.py bench/test_edit_actions_diagnostic.py
 
       - name: Run isolated default synthetic entry point
         run: python -I bench/harness.py --offline-exercise

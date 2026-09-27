@@ -79,7 +79,8 @@ def _schema(raw: dict[str, object], record: str) -> None:
 def record_dict(value: object) -> object:
     """Serialize validated immutable records without exposing mutable internals."""
     if is_dataclass(value):
-        return {field.name: record_dict(getattr(value, field.name)) for field in fields(value)}
+        return {field.name: record_dict(getattr(value, field.name)) for field in fields(value)
+                if not (field.metadata.get("omit_if_none") and getattr(value, field.name) is None)}
     if isinstance(value, Mapping):
         return {key: record_dict(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):

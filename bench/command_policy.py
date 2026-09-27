@@ -23,7 +23,7 @@ import os
 import platform
 from urllib.parse import urlsplit
 
-from bench.manifest import canonical_json, sha256_file, sha256_text
+from bench.manifest import canonical_json, require_git_revision, sha256_file, sha256_text
 
 
 class CliCondition(str, Enum):
@@ -128,7 +128,9 @@ def resolve_toolkit(search_path: str = "/usr/bin:/bin:/opt/homebrew/bin") -> dic
     return resolved
 
 
-def verify_condition(pin: ConditionPin) -> tuple[CommandMetadata, ...]:
+def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = None) -> tuple[CommandMetadata, ...]:
+    if compact_source_commit is not None:
+        require_git_revision(compact_source_commit)
     executable = Path(pin.executable).resolve(strict=True)
     if not executable.is_file() or not os.access(executable, os.X_OK) or sha256_file(executable) != pin.binary_sha256:
         raise ValueError("condition binary digest mismatch")
@@ -138,7 +140,8 @@ def verify_condition(pin: ConditionPin) -> tuple[CommandMetadata, ...]:
         if pin.source_sha256 != pin.binary_sha256 or pin.build_sha256 != pin.binary_sha256:
             raise ValueError("unavailable-md content identity mismatch")
         return ()
-    if pin.source_commit != SOURCE_PINS[pin.condition] or pin.schema_path is None:
+    expected_source = compact_source_commit if pin.condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[pin.condition]
+    if pin.source_commit != expected_source or pin.schema_path is None:
         raise ValueError("condition source pin mismatch")
     payload = Path(pin.schema_path).resolve(strict=True).read_bytes()
     if hashlib.sha256(payload).hexdigest() != pin.schema_sha256:
@@ -146,6 +149,8 @@ def verify_condition(pin: ConditionPin) -> tuple[CommandMetadata, ...]:
     build = json.loads(Path(pin.schema_path).resolve(strict=True).with_name("build.json").read_bytes())
     if not isinstance(build, dict) or sha256_text(canonical_json(build)) != pin.build_sha256 or build.get("source_sha256") != pin.source_sha256:
         raise ValueError("condition source/build digest mismatch")
+    if build.get("source_commit", SOURCE_PINS[pin.condition]) != expected_source:
+        raise ValueError("condition build source commit mismatch")
     actual = subprocess.run([str(executable), "--json", "schema"], capture_output=True,
         env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout
     if actual != payload:
@@ -159,11 +164,16 @@ def verify_condition(pin: ConditionPin) -> tuple[CommandMetadata, ...]:
 
 
 def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
-                           *, cargo: Path) -> ConditionPin:
+                           *, cargo: Path, compact_source_commit: str | None = None) -> ConditionPin:
     """Build a pinned Git source export; never change the active checkout."""
     if condition not in SOURCE_PINS:
         raise ValueError("only legacy/current have source builds")
-    source_commit = SOURCE_PINS[condition]
+    if compact_source_commit is not None:
+        require_git_revision(compact_source_commit)
+    source_commit = compact_source_commit if condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[condition]
+    resolved = subprocess.run(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
+    if resolved != source_commit:
+        raise ValueError("source selection is not the exact resolved commit")
     archive = subprocess.run(["git", "archive", source_commit, "Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches"],
         cwd=repo, capture_output=True, check=True).stdout
     output = output.resolve()
@@ -184,7 +194,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     build = {"argv": ["cargo", *command[1:]], "environment": "cleared; PATH toolchain/system, HOME normal home, LC_ALL C",
         "cargo": subprocess.run([str(cargo), "--version"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
         "rustc": subprocess.run([str(rustc), "-vV"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
-        "source_sha256": hashlib.sha256(archive).hexdigest(), "lock_sha256": sha256_file(source / "Cargo.lock")}
+        "source_commit": source_commit, "source_sha256": hashlib.sha256(archive).hexdigest(), "lock_sha256": sha256_file(source / "Cargo.lock")}
     completed = subprocess.run(command, cwd=source, env=build_env, capture_output=True, timeout=600)
     _write_pin_file(output / "build.stdout", completed.stdout)
     _write_pin_file(output / "build.stderr", completed.stderr)
@@ -200,7 +210,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
         sha256_text(canonical_json(build)), sha256_file(executable), hashlib.sha256(schema).hexdigest(), str(output / "schema.json"))
     _write_pin_file(output / "pin.json", canonical_json(asdict(pin)).encode())
-    verify_condition(pin)
+    verify_condition(pin, compact_source_commit=compact_source_commit)
     return pin
 
 
@@ -210,12 +220,12 @@ def _write_pin_file(path: Path, payload: bytes) -> None:
         handle.write(payload)
 
 
-def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str, str]) -> ConditionPin:
+def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str, str], compact_source_commit: str | None = None) -> ConditionPin:
     """Stage one selected md and shared utilities. This is not OS containment."""
     if set(toolkit) != set((*ORDINARY_TOOLS, "bash", "sh")):
         raise ValueError("toolkit names differ from frozen ordinary set")
     if pin is not None:
-        verify_condition(pin)
+        verify_condition(pin, compact_source_commit=compact_source_commit)
     output = output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     for name, source in toolkit.items():
@@ -230,14 +240,16 @@ def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str
         digest = hashlib.sha256(UNAVAILABLE_MD).hexdigest()
         return ConditionPin(CliCondition.NO_MD, str(executable), None, digest, digest, digest, None, None)
     shutil.copyfile(Path(pin.executable).resolve(strict=True), executable)
+    if sha256_file(executable) != pin.binary_sha256:
+        raise ValueError("staged condition binary digest mismatch")
     executable.chmod(0o500)
     return ConditionPin(pin.condition, str(executable), pin.source_commit, pin.source_sha256,
         pin.build_sha256, pin.binary_sha256, pin.schema_sha256, pin.schema_path)
 
 
-def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP) -> str:
+def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
     guidance = ToolGuidance(guidance)
-    commands = verify_condition(pin)
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
     lines = ["Ordinary tools: " + ", ".join(ORDINARY_TOOLS) + ". Bash builtins are available."]
     lines.append('Use mktemp "$TMPDIR/example.XXXXXX" to create temporary files inside scratch.')
     if pin.condition == CliCondition.NO_MD:
@@ -454,7 +466,7 @@ never inspects the inherited environment, even if live auth exists there.
 
 
 def prepare_native_boundary(workspace: Path, condition: ConditionPin | None,
-                            *, toolkit: dict[str, str]) -> NativeBoundary:
+                            *, toolkit: dict[str, str], compact_source_commit: str | None = None) -> NativeBoundary:
     """Create controller-private launcher/config and stage only the selected md.
 
 The standalone Python file is a separate boundary because it must run before
@@ -471,7 +483,7 @@ the Bash sandbox without importing agent-writable or third-party Python code.
             raise ValueError("native workspace requires private fixture/scratch directories")
     if toolkit.get("bash") != "/bin/bash" or toolkit.get("sh") != "/bin/sh":
         raise ValueError("native launcher requires verified system Bash/sh")
-    stage_condition(condition, workspace / "bin", toolkit=toolkit)
+    stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit)
     control = workspace / "control"
     control.mkdir(mode=0o700)
     for name in ("registry", "config", "config/shell-snapshots"):

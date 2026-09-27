@@ -147,7 +147,7 @@ def probe(source: Path, output: Path, mode: str, payload: object) -> object:
         # report tests exercise each new field and its evidence binding.
         report.pop("submission_formats", None)
         for cell in report["cells"].values():
-            for name in ("graded_trials", "semantic_pass_rate", "coverage", "total_tokens"):
+            for name in ("graded_trials", "semantic_pass_rate", "coverage", "total_tokens", "producer_identities"):
                 cell.pop(name, None)
         for comparison in report["comparisons"]:
             comparison.pop("successful_intersection_measurements", None)

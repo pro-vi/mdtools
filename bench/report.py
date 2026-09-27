@@ -82,6 +82,12 @@ def summarize(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[At
             "graded_trials": len(graded),
             "semantic_pass_rate": sum(result.grade.kind == "pass" for result in graded) / len(graded) if graded else None,
             "coverage": measurements, "total_tokens": sum(tokens) if all(value is not None for value in tokens) else None}
+        identities = {(member.condition_source_commit, member.condition_binary_sha256)
+                      for name, member in campaign.members.items()
+                      if name.endswith("/" + condition)} if campaign else set()
+        cells[condition]["producer_identities"] = [
+            {"source_commit": source, "binary_sha256": binary}
+            for source, binary in sorted(identities, key=lambda item: (item[0] or "", item[1] or ""))]
     comparisons = []
     if complete and all(cells[condition]["requested_trials"] for condition in CONDITIONS):
         for a, b in (("legacy", "no-md"), ("current-compact", "no-md"), ("current-compact", "legacy")):

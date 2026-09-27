@@ -24,6 +24,19 @@ def test_condition_and_toolkit_content_bind_synthetic_identity() -> None:
     assert replace(bound, toolkit_sha256={"cat": sha256_text("changed")}).identity != bound.identity
 
 
+def test_producer_build_identity_is_frozen_without_relabeling_older_specs() -> None:
+    spec = synthetic_spec()
+    previous = record_dict(spec)
+    assert "condition_source_commit" not in previous
+    assert "condition_binary_sha256" not in previous
+    assert ExperimentSpec.from_dict(previous).identity == spec.identity
+    bound = replace(spec, condition_sha256=sha256_text("condition"), condition_source_commit="1" * 40,
+                    condition_binary_sha256=sha256_text("md"))
+    assert ExperimentSpec.from_dict(record_dict(bound)) == bound
+    assert replace(bound, condition_source_commit="2" * 40).identity != bound.identity
+    assert replace(bound, condition_binary_sha256=sha256_text("other-md")).identity != bound.identity
+
+
 def test_identity_is_content_not_path() -> None:
     spec = synthetic_spec()
     moved = replace(spec, command=("/relocated/python", *spec.command[1:]), locators={"runner": "/relocated/python"})

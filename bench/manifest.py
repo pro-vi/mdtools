@@ -35,6 +35,11 @@ def canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+def require_git_revision(value: object) -> None:
+    if type(value) is not str or len(value) != 40 or any(c not in "0123456789abcdef" for c in value):
+        raise RecordIntegrityError("source selection requires a full lowercase Git commit identity")
+
+
 @dataclass(frozen=True)
 class CampaignConfig:
     """Operator inputs, not frozen evidence or permission to contact a provider."""
@@ -56,10 +61,13 @@ class CampaignConfig:
     retry_allowance: int
     attempt_usd: float
     campaign_usd: float
+    compact_source_commit: str | None = None
 
     def __post_init__(self) -> None:
         from bench.command_policy import ClaudeRunner, ToolGuidance
         ToolGuidance(self.guidance)
+        if self.compact_source_commit is not None:
+            require_git_revision(self.compact_source_commit)
         if (type(self.task_ids) is not tuple or not self.task_ids or
             any(type(task) is not str for task in self.task_ids) or
             len(set(self.task_ids)) != len(self.task_ids) or
@@ -96,7 +104,8 @@ class CampaignConfig:
 
     @classmethod
     def from_dict(cls, raw: object) -> CampaignConfig:
-        if type(raw) is not dict or set(raw) != {entry.name for entry in fields(cls)}:
+        expected = {entry.name for entry in fields(cls)}
+        if type(raw) is not dict or set(raw) not in (expected, expected - {"compact_source_commit"}):
             raise RecordIntegrityError("missing/unknown campaign config fields")
         payload = dict(raw)
         for name in ("task_ids", "command"):
@@ -200,10 +209,20 @@ class ExperimentSpec:
     locators: Mapping[str, str] = field(default_factory=dict)
     schema: str = SCHEMA
     record: str = "experiment_spec"
+    condition_source_commit: str | None = field(default=None, metadata={"omit_if_none": True})
+    condition_binary_sha256: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         if self.backend not in BACKENDS or self.schema != SCHEMA or self.record != "experiment_spec":
             raise RecordIntegrityError("unknown experiment backend/schema")
+        if self.condition_source_commit is not None:
+            require_git_revision(self.condition_source_commit)
+            if self.condition_binary_sha256 is None:
+                raise RecordIntegrityError("condition source identity requires its binary identity")
+        if self.condition_binary_sha256 is not None:
+            require_digest(self.condition_binary_sha256, "condition_binary_sha256")
+            if self.condition_sha256 is None:
+                raise RecordIntegrityError("condition binary identity requires a bound condition")
         for name in ("task_sha256", "prompt_sha256", "expected_sha256", "executable_sha256",
                      "dependency_lock_sha256", "harness_sha256", "grader_sha256"):
             require_digest(getattr(self, name), name)
@@ -275,7 +294,9 @@ class ExperimentSpec:
 
     @classmethod
     def from_dict(cls, raw: object) -> ExperimentSpec:
-        if type(raw) is not dict or set(raw) != {f.name for f in fields(cls)} or type(raw.get("command")) is not list:
+        expected = {f.name for f in fields(cls)}
+        optional = {f.name for f in fields(cls) if f.metadata.get("omit_if_none")}
+        if type(raw) is not dict or not expected - optional <= set(raw) <= expected or type(raw.get("command")) is not list:
             raise RecordIntegrityError("missing/unknown experiment fields")
         payload = dict(raw)
         payload["command"] = tuple(payload["command"])

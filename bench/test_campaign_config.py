@@ -77,6 +77,62 @@ def test_config_rejects_invalid_input_before_reads(config: CampaignConfig, field
     assert not Path(config.output_root).exists()
 
 
+def test_config_accepts_explicit_compact_source_and_preserves_old_shape(config: CampaignConfig) -> None:
+    raw = record_dict(config)
+    raw.pop("compact_source_commit", None)
+    assert CampaignConfig.from_dict(raw).compact_source_commit is None
+    raw["compact_source_commit"] = "b8f691c" + "0" * 33
+    assert CampaignConfig.from_dict(raw).compact_source_commit == raw["compact_source_commit"]
+    for invalid in ("HEAD", "short", True, [], "A" * 40):
+        raw["compact_source_commit"] = invalid
+        with pytest.raises((ValueError, RecordIntegrityError)):
+            CampaignConfig.from_dict(raw)
+
+
+def test_paired_build_configs_run_and_resume_without_model_calls(config: CampaignConfig, cli_pins: dict,
+                                                               candidate_pin, tmp_path: Path) -> None:
+    from bench.command_policy import ToolGuidance, tool_reference, prepare_native_boundary, resolve_toolkit
+    from bench.report import report_campaign
+    records = []
+    for label, pin in (("before", cli_pins[CliCondition.CURRENT_COMPACT]), ("after", candidate_pin)):
+        root = tmp_path / label
+        pins = root / "pins"
+        for name, producer in (("legacy", cli_pins[CliCondition.LEGACY]), ("current", pin)):
+            directory = pins / name
+            directory.mkdir(parents=True)
+            (directory / "pin.json").write_text(json.dumps(record_dict(producer)))
+        selected = replace(config, task_ids=("cli-canary",), pin_root=str(pins), output_root=str(root / "run"),
+            compact_source_commit=pin.source_commit, guidance=ToolGuidance.DISCOVERY.value,
+            command=(str(Path(sys.executable).resolve()), "-I", "-c", "from pathlib import Path; Path('input.md').write_bytes(b'ready\\n'); print('finished')"))
+        proposal = harness.configured_campaign(selected, prepare_only=True)
+        stopped = harness.configured_campaign(selected, stop_after=1)
+        assert stopped["admission_hold"] == "operator_stop"
+        campaign = Path(selected.output_root) / "campaign"
+        summary = harness.configured_campaign(selected)
+        assert summary["grade_counts"] == {"pass": 3}
+        assert summary == report_campaign((campaign,))
+        assert summary == harness.configured_campaign(selected)
+        assert summary["cells"]["current-compact"]["producer_identities"] == [
+            {"source_commit": pin.source_commit, "binary_sha256": pin.binary_sha256}]
+        records.append(proposal["spec"])
+        assert "Discover" in tool_reference(pin, guidance=ToolGuidance.DISCOVERY, compact_source_commit=pin.source_commit)
+        if sys.platform == "darwin":
+            workspace = root / "native"
+            workspace.mkdir(mode=0o700)
+            for name in ("scratch", "fixtures"):
+                (workspace / name).mkdir(mode=0o700)
+            prepare_native_boundary(workspace, pin, toolkit=resolve_toolkit(), compact_source_commit=pin.source_commit).verify()
+    before, after = records
+    for name in before["members"]:
+        left, right = before["members"][name], after["members"][name]
+        for field in ("task_sha256", "prompt_sha256", "input_sha256", "expected_sha256", "answer_policy_sha256", "grader_sha256", "harness_sha256", "toolkit_sha256"):
+            assert left[field] == right[field], (name, field)
+        if name.endswith("/current-compact"):
+            assert left["condition_sha256"] != right["condition_sha256"]
+        else:
+            assert left["condition_sha256"] == right["condition_sha256"]
+
+
 def test_core_config_accepts_only_complete_scope(config: CampaignConfig) -> None:
     core = replace(config, task_ids=tuple(f"T{n}" for n in range(1, 25)), repetitions=5)
     assert core.core_study

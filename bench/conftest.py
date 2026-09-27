@@ -5,10 +5,33 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 
 import pytest
 
 from bench.command_policy import CliCondition, ConditionPin, build_pinned_condition, verify_condition
+
+
+@pytest.fixture(scope="session")
+def candidate_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
+    """An explicitly selected current source build, never an installed binary."""
+    root = os.environ.get("MDTOOLS_EDIT_PIN_ROOT")
+    source = os.environ.get("MDTOOLS_EDIT_SOURCE_COMMIT")
+    if root or source:
+        if not root or not source:
+            pytest.fail("cached candidate needs both pin root and explicit source commit")
+        payload = json.loads((Path(root) / "current/pin.json").read_bytes())
+        payload["condition"] = CliCondition(payload["condition"])
+        pin = ConditionPin(**payload)
+        verify_condition(pin, compact_source_commit=source)
+        return pin
+    repo = Path(__file__).resolve().parent.parent
+    source = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.fail("candidate source build requires cargo")
+    return build_pinned_condition(repo, CliCondition.CURRENT_COMPACT,
+        tmp_path_factory.mktemp("candidate-cli") / "current", cargo=Path(cargo), compact_source_commit=source)
 
 
 @pytest.fixture(scope="session")

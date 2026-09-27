@@ -125,6 +125,53 @@ def test_three_condition_subprocess_campaign_report_parity(campaign_case: tuple)
     assert all(result["workflow_success_difference"]["estimate"] == 0 for result in summary["comparisons"])
 
 
+@pytest.mark.parametrize("candidate", [False, True])
+@pytest.mark.parametrize("state", ["completed", "configuration_error", "timed_out", "interrupted", "skipped"])
+def test_paired_builds_preserve_attempt_outcomes(campaign_case: tuple, candidate_pin,
+                                               candidate: bool, state: str) -> None:
+    root, tasks, _, arguments = campaign_case
+    arguments = dict(arguments)
+    arguments["conditions"] = dict(arguments["conditions"])
+    if candidate:
+        arguments["conditions"]["current-compact"] = candidate_pin
+    pin = arguments["conditions"]["current-compact"]
+    arguments["compact_source_commit"] = pin.source_commit
+    directory = root / "paired-outcome"
+    spec = freeze_campaign(tasks, results_dir=directory, repetitions=1, retry_allowance=0, **arguments)
+    calls = []
+    def execute(key, prior, path):
+        calls.append(key)
+        outcome = ExecutionOutcome("completed")
+        if len(calls) == 1:
+            if state == "configuration_error":
+                outcome = ExecutionOutcome("infrastructure_error", "configuration_error")
+            elif state == "timed_out":
+                outcome = ExecutionOutcome("timed_out", "deadline")
+            elif state == "interrupted":
+                outcome = ExecutionOutcome("interrupted", "operator_interrupt")
+        return publish_synthetic(spec, key, path, execution=outcome)
+    summary = run_campaign(spec, tasks, results_dir=directory, _executor=execute,
+                           stop_after=0 if state == "skipped" else None, **arguments)
+    if state == "skipped":
+        assert not calls and summary["grade_counts"] == {}
+        assert len(summary["missing_or_unresolved_trials"]) == 6
+        summary = run_campaign(spec, tasks, results_dir=directory, _executor=execute, **arguments)
+    elif state == "configuration_error":
+        assert len(calls) == 1 and summary["grade_counts"] == {"not_run": 1}
+        assert summary["comparisons"] == [] and "configuration_error" in summary["faults"]
+    elif state in ("timed_out", "interrupted"):
+        assert summary["execution_counts"][state] == 1
+        assert summary["grade_counts"] == {"not_run": 1, "pass": 5}
+    else:
+        assert summary["grade_counts"] == {"pass": 6}
+    count = len(calls)
+    resumed = run_campaign(spec, tasks, results_dir=directory, _executor=execute, **arguments)
+    assert len(calls) == count and resumed == summary
+    # The controller adds its current admission decision; the report derives
+    # the same evidence fault but does not issue a launch/hold decision.
+    assert {key: value for key, value in resumed.items() if key != "admission_hold"} == report_campaign((directory,))
+
+
 def test_attempt_report_scalars_follow_selected_retry_not_input_order() -> None:
     first = synthetic_result(execution=ExecutionOutcome("infrastructure_error", "transient_transport"))
     second = synthetic_result(ordinal=1, grade=Grade("pass", "synthetic_match"))
