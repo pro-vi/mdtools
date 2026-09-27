@@ -1287,8 +1287,14 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
             stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit)
             child_env["PATH"] = str(workspace / "bin")
         try:
+            if claude is not None and claude.backend == "claude_cli":
+                claude.verify_subscription(child_env)
             process = subprocess.Popen(argv, cwd=worker, env=child_env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        except ValueError:
+            stdout, stderr = b"", b""
+            execution = ExecutionOutcome("infrastructure_error", "authentication_error")
+            evidence_complete = False
         except OSError:
             stdout, stderr = b"", b""
             execution = ExecutionOutcome("infrastructure_error", "synthetic_spawn_failed")
@@ -1868,11 +1874,6 @@ def configured_campaign(config: CampaignConfig, *, prepare_only: bool = False,
             raise RecordIntegrityError("explicit scoped live grant required")
         live_grant.assert_scope(spec)
         _assert_live_prerequisite(live_grant, prerequisite_bundle, spec)
-        auth = subprocess.run([runner.executable, "auth", "status", "--json"],
-            capture_output=True, check=True, timeout=15)
-        state = decode_record_json(auth.stdout)
-        if type(state) is not dict or not (state.get("loggedIn") is True and state.get("authMethod") == "claude.ai" and state.get("subscriptionType") == "max"):
-            raise RecordIntegrityError("configured live route requires Max subscription authentication")
     return run_campaign(spec, tasks, fixture_root=root / "inputs", expected_root=root / "expected",
         command=config.command, conditions=conditions, results_dir=root / "campaign", claude=runner,
         timeout_seconds=config.timeout_seconds, guidance=ToolGuidance(config.guidance),

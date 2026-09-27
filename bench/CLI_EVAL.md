@@ -380,7 +380,7 @@ use invented configuration, grant validation and auth/spawn spies; they never
 invoke real authentication or a real provider.
 ## Native offline integration
 
-`ClaudeRunner` verifies the preserved Claude 2.1.272 binary and source/copy
+`ClaudeRunner` verifies the preserved Claude 2.1.283 binary and source/copy
 provenance. With an explicit IPv4 loopback endpoint it sends a synthetic API key
 from a cleared environment and uses a private empty CLI config. That mode never
 inspects inherited credentials. The default command remains synthetic; the
@@ -399,9 +399,12 @@ including against unchanged files. The CLI initializes its shell lazily, so only
 responses that call Bash require the shell-startup probe. Every actual Bash call
 still requires matching launcher evidence; no tool use does not imply a pass.
 
-Parent and child use the same staged PATH because the CLI writes its parent PATH
-into a sourced shell snapshot. Native tests exercise both md producers through
-that real snapshot path; PATH agreement itself is not the isolation mechanism.
+The staged toolkit stays first on PATH. The live Claude parent also receives
+`USER` and `/usr/bin:/bin`, which Claude Code 2.1.283 needs for Keychain lookup.
+The Bash launcher clears its environment; the native profile still denies
+Keychain commands and credential reads, even if a sourced CLI shell snapshot
+adds system directories to PATH. Native tests exercise that snapshot path;
+PATH restriction is not the isolation mechanism.
 With normal parent authentication, an attempted snapshot write outside the
 private shell paths is refused. A scripted-provider control with an empty,
 protected parent config proves the CLI still uses the launcher and completes
@@ -427,7 +430,7 @@ actual CLI integration separately with explicit pins:
 
 ```sh
 MDTOOLS_U3_PIN_ROOT=/absolute/private/u3-pins \
-MDTOOLS_U5_RUNNER=/absolute/private/claude-2.1.272/claude \
+MDTOOLS_U5_RUNNER=/absolute/private/claude-2.1.283/claude \
   python -m pytest -q --override-ini 'python_functions=local_test_*' bench/test_claude_containment.py
 ```
 
@@ -462,8 +465,11 @@ Preparation packages only the declared inputs and expected files, then freezes
 granting launch permission. Run mode regenerates the proposal identity and calls
 the existing campaign controller. Resume requires the same config and an explicit
 matching grant; saved authorization evidence is audit data, never fresh consent.
-The maintained live route checks Max subscription authentication. Confirm extra
-usage is off separately before granting a quota-only experiment.
+Before each model launch, the maintained live route checks Max subscription
+authentication under the exact environment the model process will receive.
+A controller-shell login check cannot substitute for that check. Authentication
+failure holds the campaign without launching or grading the model attempt.
+Confirm extra usage is off separately before granting a quota-only experiment.
 
 For local tests, supply an explicit synthetic argv with all Claude fields null,
 or use the pinned Claude executable with an explicit loopback scripted endpoint.

@@ -294,8 +294,8 @@ This validation is not a network or filesystem sandbox.
     return list(command)
 
 
-CLAUDE_VERSION = "2.1.272"
-CLAUDE_SHA256 = "195e24e8e1f9bf46f1eaee72d434a33e18f9f5796f29a6348a00d16c5f8aee75"
+CLAUDE_VERSION = "2.1.283"
+CLAUDE_SHA256 = "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e"
 DYLD_PROFILE = Path("/System/Library/Sandbox/Profiles/dyld-support.sb")
 CLAUDE_FLAGS = (
     "--print", "--safe-mode", "--restricted", "--tools", "Bash", "--allowedTools", "Bash",
@@ -382,6 +382,18 @@ can disappear; its saved path is provenance, not a fallback or a read target.
             argv.extend(["--effort", self.effort])
         return argv
 
+    def verify_subscription(self, environment: dict[str, str]) -> None:
+        """Check the environment the model process will actually receive."""
+        try:
+            result = subprocess.run([self.executable, "auth", "status", "--json"],
+                env=environment, capture_output=True, check=True, timeout=15)
+            state = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ValueError("Max subscription authentication could not be verified") from None
+        if (type(state) is not dict or state.get("loggedIn") is not True or
+            state.get("authMethod") != "claude.ai" or state.get("subscriptionType") != "max"):
+            raise ValueError("Max subscription authentication required in the launch environment")
+
 
 def native_profile(workspace: Path, toolkit: dict[str, str]) -> str:
     """Render one default-deny Bash profile; no shell-syntax enforcement."""
@@ -443,12 +455,13 @@ never inspects the inherited environment, even if live auth exists there.
 """
         env: dict[str, str] = {}
         if runner.backend == "claude_cli":
-            for name in ("HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY",
+            for name in ("HOME", "USER", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY",
                          "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
                 if name in os.environ:
                     env[name] = os.environ[name]
-        # The CLI writes its own PATH into the generated shell snapshot. Parent
-        # and child must agree or sourcing that snapshot silently removes md.
+        # Keep staged md first in Claude's shell snapshot. Claude Code 2.1.283
+        # also needs USER and the system security command for Keychain lookup;
+        # the separate Bash profile still denies that command and credential reads.
         env.update({"PATH": str(self.workspace / "bin"), "SHELL": "/bin/bash", "LC_ALL": "C",
             "TMPDIR": str(self.workspace / "scratch"), "CLAUDE_CODE_TMPDIR": str(self.workspace / "scratch"),
             "CLAUDE_CODE_SHELL": str(self.launcher),
@@ -457,6 +470,7 @@ never inspects the inherited environment, even if live auth exists there.
             env.update({"CLAUDE_CONFIG_DIR": str(self.workspace / "control/config"),
                         "ANTHROPIC_BASE_URL": runner.endpoint, "ANTHROPIC_API_KEY": "synthetic-local-only"})
         else:
+            env["PATH"] += ":/usr/bin:/bin"
             env["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com"
         if runner.thinking_policy == "disabled":
             env["MAX_THINKING_TOKENS"] = "0"

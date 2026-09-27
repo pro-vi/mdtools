@@ -601,7 +601,8 @@ def live_case(campaign_case: tuple, monkeypatch: pytest.MonkeyPatch) -> tuple:
     return root, tasks, spec, args, grant
 
 
-def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("authenticated", [True, False])
+def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, monkeypatch: pytest.MonkeyPatch, authenticated: bool) -> None:
     root, tasks, spec, arguments, grant = live_case
     calls = []
     class SyntheticBoundary:
@@ -617,6 +618,12 @@ def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, m
             calls.append("auth_spy_after_reservation")
             return {"PATH": "/usr/bin:/bin"}
     monkeypatch.setattr(harness, "prepare_native_boundary", lambda workspace, *args, **kwargs: SyntheticBoundary(workspace))
+    def check_auth(self, environment):
+        assert environment == {"PATH": "/usr/bin:/bin"}
+        calls.append("auth_checked_in_launch_environment")
+        if not authenticated:
+            raise ValueError("synthetic wrong account route")
+    monkeypatch.setattr(ClaudeRunner, "verify_subscription", check_auth)
     original_spawn = harness.subprocess.Popen
     def no_provider_spawn(*args, **kwargs):
         if args[0][0] != "/usr/bin/false":
@@ -625,8 +632,13 @@ def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, m
         raise OSError("synthetic blocked spawn")
     monkeypatch.setattr(harness.subprocess, "Popen", no_provider_spawn)
     summary = run_campaign(spec, tasks, results_dir=root / "live", live_grant=grant, **arguments)
-    assert calls == ["boundary_verified", "auth_spy_after_reservation", "spawn_spy"]
+    assert calls == ["boundary_verified", "auth_spy_after_reservation", "auth_checked_in_launch_environment"] + (["spawn_spy"] if authenticated else [])
     assert summary["exit_code"] == 1 and summary["coverage"]["budget"]["unresolved_reservation_usd"] == 0.1
+    if not authenticated:
+        _, starts, results, _ = harness.load_campaign_bundles((root / "live",))
+        assert len(starts) == len(results) == 1
+        assert results[0].execution == ExecutionOutcome("infrastructure_error", "authentication_error")
+        assert results[0].grade.kind == "not_run"
 
 
 @pytest.mark.parametrize("fault", ["missing", "identity", "model", "limits", "attempt_budget", "phase"])

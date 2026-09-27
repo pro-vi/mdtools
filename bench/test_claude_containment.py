@@ -217,7 +217,7 @@ def test_live_parent_preserves_invented_normal_auth_but_child_cannot_read_it(tmp
     boundary = boundary_at(tmp_path.resolve() / "attempt")
     # No process is launched with this invented HOME. This tests unchanged
     # inheritance, not redirecting a real application's home or credentials.
-    invented = {"HOME": "/synthetic-normal-home", "CLAUDE_CONFIG_DIR": "/synthetic-normal-config",
+    invented = {"HOME": "/synthetic-normal-home", "USER": "synthetic-user", "CLAUDE_CONFIG_DIR": "/synthetic-normal-config",
         "ANTHROPIC_API_KEY": "synthetic-test-key", "CLAUDE_CODE_OAUTH_TOKEN": "synthetic-test-token",
         "UNRELATED_PRIVATE": "synthetic-must-not-inherit", "CLAUDE_CODE_SHELL_PREFIX": "synthetic-prefix"}
     monkeypatch.setattr(command_policy.os, "environ", invented)
@@ -226,11 +226,51 @@ def test_live_parent_preserves_invented_normal_auth_but_child_cannot_read_it(tmp
     assert runner.backend == "claude_cli"
     assert parent["HOME"] == invented["HOME"] and parent["CLAUDE_CONFIG_DIR"] == invented["CLAUDE_CONFIG_DIR"]
     assert parent["ANTHROPIC_API_KEY"] == "synthetic-test-key"
+    assert parent["USER"] == invented["USER"]
+    assert parent["PATH"].split(":") == [str(boundary.workspace / "bin"), "/usr/bin", "/bin"]
     assert "UNRELATED_PRIVATE" not in parent and "CLAUDE_CODE_SHELL_PREFIX" not in parent
     child = json.loads((boundary.workspace / "control/shell.json").read_bytes())["environment"]
-    assert not set(child) & {"HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"}
+    assert not set(child) & {"HOME", "USER", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"}
+    assert child["PATH"] == str(boundary.workspace / "bin")
+    assert shell(boundary, "/usr/bin/security help").returncode != 0
     local = boundary.parent_environment(replace(runner, endpoint="http://127.0.0.1:1234"))
     assert local["ANTHROPIC_API_KEY"] == "synthetic-local-only" and "HOME" not in local
+
+
+@pytest.mark.parametrize("method,subscription,accepted", [
+    ("claude.ai", "max", True), ("oauth_token", None, False), ("api_key", None, False),
+])
+def test_subscription_check_uses_exact_launch_environment(monkeypatch: pytest.MonkeyPatch,
+        method: str, subscription: str | None, accepted: bool) -> None:
+    runner = ClaudeRunner("/synthetic/claude", None, "claude-haiku-4-5-20251001", None, "disabled")
+    environment = {"HOME": "/synthetic-home", "USER": "synthetic-user", "PATH": "/usr/bin:/bin"}
+    def status(argv, **kwargs):
+        assert argv == [runner.executable, "auth", "status", "--json"]
+        assert kwargs["env"] is environment
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"loggedIn": True,
+            "authMethod": method, "subscriptionType": subscription}).encode(), b"")
+    monkeypatch.setattr(command_policy.subprocess, "run", status)
+    if accepted:
+        runner.verify_subscription(environment)
+    else:
+        with pytest.raises(ValueError, match="Max subscription"):
+            runner.verify_subscription(environment)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "nonzero", "malformed", "not_object"])
+def test_subscription_check_failure_does_not_echo_auth_payload(monkeypatch: pytest.MonkeyPatch,
+        failure: str) -> None:
+    runner = ClaudeRunner("/synthetic/claude", None, "claude-haiku-4-5-20251001", None, "disabled")
+    def status(argv, **kwargs):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 15, output=b"synthetic-private-payload")
+        if failure == "nonzero":
+            raise subprocess.CalledProcessError(1, argv, stderr=b"synthetic-private-payload")
+        return subprocess.CompletedProcess(argv, 0, b"synthetic-private-payload" if failure == "malformed" else b"[]", b"")
+    monkeypatch.setattr(command_policy.subprocess, "run", status)
+    with pytest.raises(ValueError, match="Max subscription") as caught:
+        runner.verify_subscription({"PATH": "/synthetic"})
+    assert "synthetic-private-payload" not in str(caught.value)
 
 
 @contextmanager
@@ -331,7 +371,9 @@ def local_test_actual_cli_model_configuration_and_native_path(tmp_path: Path, mo
     assert harness.AttemptStore(root / "result").load()[1] == result
 
 
-def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("system_auth_environment", [False, True])
+def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        system_auth_environment: bool) -> None:
     executable = os.environ.get("MDTOOLS_U5_RUNNER")
     assert executable, "explicit preserved runner required; no PATH fallback"
     root = tmp_path.resolve()
@@ -342,11 +384,20 @@ def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monke
     def parent_environment(boundary: NativeBoundary, runner: ClaudeRunner) -> dict[str, str]:
         env = original(boundary, runner)
         # Still synthetic auth + an empty private config; no user's config or
-        # credentials are read. Only the snapshot-write location differs.
+        # credentials are read. Exercise account helpers in the parent without
+        # admitting those helpers or its identity into the agent's Bash shell.
         env["CLAUDE_CONFIG_DIR"] = str(config)
+        if system_auth_environment:
+            env["USER"] = "synthetic-parent-user"
+            env["PATH"] += ":/usr/bin:/bin"
         return env
     monkeypatch.setattr(NativeBoundary, "parent_environment", parent_environment)
-    with scripted_provider("printf 'after\\n' | grep after > input.md") as (endpoint, observations):
+    command = "printf 'after\\n' | grep after > input.md"
+    if system_auth_environment:
+        control = subprocess.run(["/usr/bin/security", "help"], capture_output=True, timeout=10)
+        assert control.returncode == 0
+        command = 'test -z "${USER+x}" && ' + command + " && ! /usr/bin/security help"
+    with scripted_provider(command) as (endpoint, observations):
         runner = ClaudeRunner(executable, endpoint, "claude-sonnet-5", "high", "adaptive")
         result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
             claude=runner, results_dir=root / "result", timeout_seconds=20)
