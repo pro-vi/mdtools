@@ -122,11 +122,33 @@ def test_reference_and_guided_profiles_have_distinct_rules_and_same_task_contrac
         for mode in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED):
             reference = tool_reference(pin, guidance=mode, compact_source_commit=pin.source_commit)
             assert "md <command> --help" in reference
+            assert "Document edits need --in-place" in reference
             if pin is candidate_pin:
                 assert "--save-snapshot" in reference and "set-task-status" in reference
+                assert "md patch <FILE> set-task-status" in reference
+                assert "--target <PATH>" in reference
+    stub = stage_condition(None, tmp_path.resolve() / "stub", toolkit=resolve_toolkit())
+    no_md = []
+    for mode in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED):
+        prompt = harness.build_prompt(task, condition=stub, guidance=mode)
+        no_md.append(prompt)
+        assert "starting working directory" in prompt
+        assert "When OUTPUT requests JSON" in prompt
+        assert "Guided md exercise" not in prompt and "Document edits need --in-place" not in prompt
+        assert prompt.split("\nTOOLS:\n")[0] == harness.build_prompt(task)
+    assert no_md[0] == no_md[1]
+
+
+def test_new_profiles_share_workspace_and_answer_reminders_across_conditions(cli_pins: dict, tmp_path: Path) -> None:
+    from bench.command_policy import ToolGuidance, tool_reference
     stub = stage_condition(None, tmp_path.resolve() / "stub", toolkit=resolve_toolkit())
     for mode in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED):
-        assert harness.build_prompt(task, condition=stub, guidance=mode) == harness.build_prompt(task, condition=stub)
+        reminders = []
+        for pin in (stub, *cli_pins.values()):
+            reference = tool_reference(pin, guidance=mode)
+            assert "starting working directory" in reference and "When OUTPUT requests JSON" in reference
+            reminders.append(reference.split("Workspace: ")[1])
+        assert len(set(reminders)) == 1
 
 
 def test_concise_reference_refuses_missing_command_synopsis(cli_pins: dict, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,6 +162,20 @@ def test_concise_reference_refuses_missing_command_synopsis(cli_pins: dict, monk
     monkeypatch.setattr(command_policy.subprocess, "run", missing_usage)
     with pytest.raises(ValueError, match="command synopsis"):
         command_policy.tool_reference(next(iter(cli_pins.values())), guidance=command_policy.ToolGuidance.REFERENCE)
+
+
+def test_concise_reference_refuses_missing_action_synopsis(candidate_pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    import subprocess
+    original = command_policy.subprocess.run
+    def missing_usage(argv, *args, **kwargs):
+        if argv[1:3] == ["patch", "REFERENCE.md"]:
+            return subprocess.CompletedProcess(argv, 0, b"Unexpected action help\n", b"")
+        return original(argv, *args, **kwargs)
+    monkeypatch.setattr(command_policy.subprocess, "run", missing_usage)
+    with pytest.raises(ValueError, match="patch-action synopsis"):
+        command_policy.tool_reference(candidate_pin, guidance=command_policy.ToolGuidance.REFERENCE,
+            compact_source_commit=candidate_pin.source_commit)
 
 
 @pytest.mark.parametrize("guidance", ["reference", "guided"])

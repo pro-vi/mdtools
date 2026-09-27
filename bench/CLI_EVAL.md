@@ -486,11 +486,13 @@ mutation and uses the same three tool conditions as public trials.
 - `guided` uses the same reference but requires structural reads and edits
   through md. This tests instructed usability, not voluntary tool choice.
 
-The no-md prompt is unchanged across profiles. Task descriptions, answer
-contracts, grading and ordinary tools also stay unchanged. Prompt hashes bind
-each reference; older experiments retain their original instructions and
-identities. Do not pool guided and free-choice outcomes or report guided use as
-adoption. Smaller prompts alone are not evidence of better model outcomes.
+The historical `full_help` and `discovery` prompts remain unchanged. The new
+profiles give every condition the same staged-path and final-answer reminders;
+their no-md prompts are identical to each other. Task descriptions, answer
+contracts, grading and ordinary tools stay unchanged. Prompt hashes bind each
+reference; older experiments retain their original instructions and identities.
+Do not pool guided and free-choice outcomes or report guided use as adoption.
+Smaller prompts alone are not evidence of better model outcomes.
 
 Use `--prepare-config` and `--run-config` for `reference` or `guided` campaigns.
 The older paired-comparison commands compare only `full_help` and `discovery`;

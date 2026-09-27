@@ -250,13 +250,19 @@ def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str
 def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
     guidance = ToolGuidance(guidance)
     commands = verify_condition(pin, compact_source_commit=compact_source_commit)
+    concise = guidance in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED)
+    context = [
+        "Workspace: INPUT FILES and SUPPORT FILES paths are relative to your starting working directory. "
+        "Use those paths as written; do not search the host checkout. Temporary files belong under $TMPDIR.",
+        "Final response: follow OUTPUT exactly. When OUTPUT requests JSON, return only the JSON value "
+        "or permitted JSON fence, without an introduction, explanation, or closing text.",
+    ] if concise else []
     lines = ["Ordinary tools: " + ", ".join(ORDINARY_TOOLS) + ". Bash builtins are available."]
     lines.append('Use mktemp "$TMPDIR/example.XXXXXX" to create temporary files inside scratch.')
     if pin.condition == CliCondition.NO_MD:
-        return "\n".join([*lines, "md is unavailable; its stub exits 1. Use ordinary tools."])
+        return "\n".join([*lines, "md is unavailable; its stub exits 1. Use ordinary tools.", *context])
     if guidance == ToolGuidance.DISCOVERY:
         return "\n".join([*lines, "md is available. Discover its commands with md --help and md <command> --help."])
-    concise = guidance in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED)
     if concise:
         if guidance == ToolGuidance.REFERENCE:
             lines.append("Choose the best tool for each step: md handles Markdown structure "
@@ -270,6 +276,7 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
             "Its query results supply exact target addresses or locators for subsequent reads and edits.",
             "Use md <command> --help for flags and examples before an unfamiliar operation; do not guess its arguments. "
             "Explicit --json returns structured output. Follow the task's required final answer format.",
+            "Document edits need --in-place (-i) to be saved; printing changed Markdown is only a preview.",
             "Command reference (FILE is the input document):"])
     if not concise:
         lines.append(f"CLI condition: {pin.condition.value}; explicit --json is available.")
@@ -296,14 +303,24 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
         if command.name == "patch":
             actions = help_output.partition("\nCommands:\n")[2].split("\n\n", 1)[0]
             if actions:
-                lines.extend(["Patch actions:", actions.rstrip(),
+                lines.append("Patch action syntax:")
+                for row in actions.splitlines():
+                    action = row.split()[0]
+                    action_help = subprocess.run([pin.executable, "patch", "REFERENCE.md", action, "--help"],
+                        capture_output=True, env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
+                    action_usage = next((line.removeprefix("Usage: ") for line in action_help.splitlines()
+                        if line.startswith("Usage: ")), None)
+                    if action_usage is None:
+                        raise ValueError("producer help lacks a patch-action synopsis")
+                    lines.append(action_usage)
+                lines.extend([
                     "Read action arguments with md patch FILE ACTION --help. "
                     "Actions consume saved observations; add --in-place to commit. "
                     "Prefer a matching action over assembling raw Patch JSON."])
             else:
                 lines.append("For edits, md read --json supplies current snapshot/guard evidence. "
                     "md patch consumes Patch JSON; consult md patch --help and md schema for the exact format.")
-    return "\n".join(lines)
+    return "\n".join([*lines, *context])
 
 
 def classify_md_argv(argv: Sequence[str], commands: tuple[CommandMetadata, ...]) -> str | None:
