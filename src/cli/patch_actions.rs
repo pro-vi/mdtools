@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use clap::{ArgGroup, Subcommand};
+use clap::{ArgGroup, Args, Subcommand};
 use mdtools::fragment::SectionFragment;
 use mdtools::patch::{
-    HeadingPatchTarget, Patch, PatchOp, RelativePosition, SectionInsertionTarget, TaskPatchTarget,
+    FrontmatterPatchTarget, HeadingPatchTarget, Patch, PatchOp, PreamblePatchTarget,
+    RelativePosition, ReplaceBlockTarget, SectionInsertionTarget, SectionPatchTarget,
+    TablePatchTarget, TableRowPatchTarget, TaskPatchTarget,
 };
 use mdtools::target::TargetSnapshot;
 use mdtools::TaskStatus;
@@ -13,6 +15,60 @@ use crate::output::{self, Output};
 
 #[derive(Subcommand)]
 pub enum PatchAction {
+    /// Replace one observed block with Markdown.
+    #[command(
+        after_help = "Example:\n  md patch doc.md replace-block --target block.json --from replacement.md -i"
+    )]
+    ReplaceBlock(TargetPayloadArgs),
+    /// Delete one observed block.
+    #[command(after_help = "Example:\n  md patch doc.md delete-block --target block.json -i")]
+    DeleteBlock(TargetArgs),
+    /// Replace a headed section, rebasing headings unless --literal is set.
+    #[command(
+        after_help = "Example:\n  md patch doc.md replace-section --target section.json --from replacement.md -i"
+    )]
+    ReplaceSection {
+        #[command(flatten)]
+        input: TargetPayloadArgs,
+        #[arg(long)]
+        literal: bool,
+    },
+    /// Delete an observed headed section or preamble.
+    #[command(after_help = "Example:\n  md patch doc.md delete-section --target section.json -i")]
+    DeleteSection(TargetArgs),
+    /// Replace an observed preamble with literal Markdown.
+    #[command(
+        after_help = "Example:\n  md patch doc.md replace-preamble --target preamble.json --from replacement.md -i"
+    )]
+    ReplacePreamble(TargetPayloadArgs),
+    /// Set an observed frontmatter field from a JSON value.
+    #[command(
+        after_help = "Example:\n  md patch doc.md set-frontmatter --target field.json --from value.json -i\nThe payload is a JSON value, not YAML. An absent field can be observed with md read --address."
+    )]
+    SetFrontmatter(TargetPayloadArgs),
+    /// Delete an observed frontmatter field.
+    #[command(
+        after_help = "Example:\n  md patch doc.md delete-frontmatter --target field.json -i"
+    )]
+    DeleteFrontmatter(TargetArgs),
+    /// Replace one table body row using its observed container guard.
+    #[command(
+        after_help = "Example:\n  md patch doc.md replace-table-row --target row.json --from row.md -i"
+    )]
+    ReplaceTableRow(TargetPayloadArgs),
+    /// Delete one observed table body row.
+    #[command(after_help = "Example:\n  md patch doc.md delete-table-row --target row.json -i")]
+    DeleteTableRow(TargetArgs),
+    /// Insert a table body row at a zero-based index; row count appends.
+    #[command(
+        after_help = "Example:\n  md patch doc.md insert-table-row --target table.json --row 0 --from row.md -i"
+    )]
+    InsertTableRow {
+        #[command(flatten)]
+        input: TargetPayloadArgs,
+        #[arg(long)]
+        row: u32,
+    },
     /// Set one observed checkbox to a specific status.
     #[command(
         after_help = "Example:\n  md patch tasks.md set-task-status --target task.json --status done -i\nSave task.json first with md read tasks.md --query '{\"type\":\"task\",\"contains\":\"Ship\"}' --save-snapshot task.json"
@@ -45,6 +101,43 @@ pub enum PatchAction {
     },
 }
 
+#[derive(Args)]
+pub struct TargetArgs {
+    /// Saved TargetSnapshot JSON; '-' reads stdin.
+    #[arg(long, value_name = "SNAPSHOT")]
+    target: PathBuf,
+}
+
+#[derive(Args)]
+pub struct TargetPayloadArgs {
+    #[command(flatten)]
+    target: TargetArgs,
+    /// Payload file, or '-' for stdin; see the action's required format.
+    #[arg(long, value_name = "PATH")]
+    from: PathBuf,
+}
+
+fn target_patch(
+    path: &Path,
+    operation: impl FnOnce(&TargetSnapshot) -> Result<PatchOp, CommandError>,
+) -> Result<Patch, CommandError> {
+    let observed = snapshot(path)?;
+    let operation = operation(&observed)?;
+    Ok(Patch {
+        base_revision: observed.revision,
+        operations: vec![operation],
+    })
+}
+
+fn section_fragment(from: &Path, literal: bool) -> Result<SectionFragment, CommandError> {
+    let markdown = output::read_content(Some(from))?;
+    Ok(if literal {
+        SectionFragment::Literal { markdown }
+    } else {
+        SectionFragment::Semantic { markdown }
+    })
+}
+
 fn parse_status(value: &str) -> Result<TaskStatus, serde::de::value::Error> {
     serde::Deserialize::deserialize(serde::de::value::StrDeserializer::new(value))
 }
@@ -63,6 +156,18 @@ fn snapshot(path: &Path) -> Result<TargetSnapshot, CommandError> {
 impl PatchAction {
     fn inputs(&self) -> Vec<&Path> {
         match self {
+            Self::ReplaceBlock(input)
+            | Self::ReplacePreamble(input)
+            | Self::SetFrontmatter(input)
+            | Self::ReplaceTableRow(input)
+            | Self::ReplaceSection { input, .. }
+            | Self::InsertTableRow { input, .. } => {
+                vec![input.target.target.as_path(), input.from.as_path()]
+            }
+            Self::DeleteBlock(input)
+            | Self::DeleteSection(input)
+            | Self::DeleteFrontmatter(input)
+            | Self::DeleteTableRow(input) => vec![input.target.as_path()],
             Self::SetTaskStatus { target, .. } => vec![target.as_path()],
             Self::InsertSection {
                 before,
@@ -100,6 +205,69 @@ impl PatchAction {
             ));
         }
         match self {
+            Self::ReplaceBlock(input) => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::ReplaceBlock {
+                    target: ReplaceBlockTarget::try_from(s)?,
+                    markdown: output::read_content(Some(&input.from))?,
+                })
+            }),
+            Self::DeleteBlock(input) => target_patch(&input.target, |s| {
+                Ok(PatchOp::DeleteBlock {
+                    target: ReplaceBlockTarget::try_from(s)?,
+                })
+            }),
+            Self::ReplaceSection { input, literal } => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::ReplaceSection {
+                    target: HeadingPatchTarget::try_from(s)?,
+                    fragment: section_fragment(&input.from, *literal)?,
+                })
+            }),
+            Self::DeleteSection(input) => target_patch(&input.target, |s| {
+                Ok(PatchOp::DeleteSection {
+                    target: SectionPatchTarget::try_from(s)?,
+                })
+            }),
+            Self::ReplacePreamble(input) => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::ReplacePreamble {
+                    target: PreamblePatchTarget::try_from(s)?,
+                    markdown: output::read_content(Some(&input.from))?,
+                })
+            }),
+            Self::SetFrontmatter(input) => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::SetFrontmatter {
+                    target: FrontmatterPatchTarget::try_from(s)?,
+                    value: serde_json::from_str(&output::read_content(Some(&input.from))?)
+                        .map_err(|_| {
+                            CommandError::new(
+                                DiagnosticCode::InvalidInput,
+                                "set-frontmatter requires a JSON value payload",
+                            )
+                        })?,
+                })
+            }),
+            Self::DeleteFrontmatter(input) => target_patch(&input.target, |s| {
+                Ok(PatchOp::DeleteFrontmatter {
+                    target: FrontmatterPatchTarget::try_from(s)?,
+                })
+            }),
+            Self::ReplaceTableRow(input) => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::ReplaceTableRow {
+                    target: TableRowPatchTarget::try_from(s)?,
+                    markdown: output::read_content(Some(&input.from))?,
+                })
+            }),
+            Self::DeleteTableRow(input) => target_patch(&input.target, |s| {
+                Ok(PatchOp::DeleteTableRow {
+                    target: TableRowPatchTarget::try_from(s)?,
+                })
+            }),
+            Self::InsertTableRow { input, row } => target_patch(&input.target.target, |s| {
+                Ok(PatchOp::InsertTableRow {
+                    target: TablePatchTarget::try_from(s)?,
+                    row: *row,
+                    markdown: output::read_content(Some(&input.from))?,
+                })
+            }),
             Self::SetTaskStatus { target, status } => {
                 let observed = snapshot(target)?;
                 Ok(Patch {

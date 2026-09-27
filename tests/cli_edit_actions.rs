@@ -539,3 +539,323 @@ fn section_action_rejects_missing_conflicting_and_multiple_stdin_inputs() {
     assert_eq!(output.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&output.stderr).contains("only one"));
 }
+
+#[test]
+fn single_target_actions_match_raw_patches() {
+    use mdtools::document::Document;
+    use mdtools::fragment::SectionFragment;
+    use mdtools::patch::*;
+    use mdtools::target::{TargetAddress, TargetKind, TargetSummary};
+    use mdtools::BlockKind;
+    let table = "| a | b |\n|---|---|\n| one | two |\n| keep | row |\n";
+    for (action, source, payload) in [
+        ("replace-block", "old\n", Some("new\n")),
+        ("delete-block", "old\n", None),
+        ("replace-section", "# Old\n\nbody\n", Some("# New\n\nnew")),
+        ("delete-section", "# Old\n\nbody\n\n# Kept\n", None),
+        (
+            "replace-preamble",
+            "intro\n\n# Kept\n",
+            Some("new intro\n\n"),
+        ),
+        (
+            "set-frontmatter",
+            "---\na: old\n---\n\nbody\n",
+            Some("null"),
+        ),
+        ("delete-frontmatter", "---\na: old\n---\n\nbody\n", None),
+        ("replace-table-row", table, Some("| x | y |")),
+        ("insert-table-row", table, Some("| x | y |")),
+        ("delete-table-row", table, None),
+    ] {
+        let root = directory();
+        std::fs::write(root.join("doc.md"), source).unwrap();
+        let document = Document::parse(source).unwrap();
+        let targets = document.map().unwrap();
+        let address = match action {
+            "set-frontmatter" | "delete-frontmatter" => TargetAddress::FrontmatterField {
+                path: vec!["a".into()],
+            },
+            "replace-preamble" => TargetAddress::Preamble,
+            _ => targets
+                .iter()
+                .find(|target| match action {
+                    "replace-block" | "delete-block" => matches!(
+                        target.summary,
+                        TargetSummary::Block {
+                            kind: BlockKind::Paragraph,
+                            ..
+                        }
+                    ),
+                    "replace-section" | "delete-section" => target.kind == TargetKind::Section,
+                    "insert-table-row" => matches!(
+                        target.summary,
+                        TargetSummary::Block {
+                            kind: BlockKind::Table,
+                            ..
+                        }
+                    ),
+                    _ => target.kind == TargetKind::TableRow,
+                })
+                .unwrap()
+                .address
+                .clone(),
+        };
+        success(&md(
+            &root,
+            &[
+                "read",
+                "doc.md",
+                "--address",
+                &serde_json::to_string(&address).unwrap(),
+                "--save-snapshot",
+                "target.json",
+            ],
+        ));
+        let observed: TargetSnapshot =
+            serde_json::from_slice(&std::fs::read(root.join("target.json")).unwrap()).unwrap();
+        let markdown = payload.unwrap_or("").to_string();
+        let operation = match action {
+            "replace-block" => PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&observed).unwrap(),
+                markdown,
+            },
+            "delete-block" => PatchOp::DeleteBlock {
+                target: ReplaceBlockTarget::try_from(&observed).unwrap(),
+            },
+            "replace-section" => PatchOp::ReplaceSection {
+                target: HeadingPatchTarget::try_from(&observed).unwrap(),
+                fragment: SectionFragment::Semantic { markdown },
+            },
+            "delete-section" => PatchOp::DeleteSection {
+                target: SectionPatchTarget::try_from(&observed).unwrap(),
+            },
+            "replace-preamble" => PatchOp::ReplacePreamble {
+                target: PreamblePatchTarget::try_from(&observed).unwrap(),
+                markdown,
+            },
+            "set-frontmatter" => PatchOp::SetFrontmatter {
+                target: FrontmatterPatchTarget::try_from(&observed).unwrap(),
+                value: serde_json::Value::Null,
+            },
+            "delete-frontmatter" => PatchOp::DeleteFrontmatter {
+                target: FrontmatterPatchTarget::try_from(&observed).unwrap(),
+            },
+            "replace-table-row" => PatchOp::ReplaceTableRow {
+                target: TableRowPatchTarget::try_from(&observed).unwrap(),
+                markdown,
+            },
+            "insert-table-row" => PatchOp::InsertTableRow {
+                target: TablePatchTarget::try_from(&observed).unwrap(),
+                row: 1,
+                markdown,
+            },
+            "delete-table-row" => PatchOp::DeleteTableRow {
+                target: TableRowPatchTarget::try_from(&observed).unwrap(),
+            },
+            _ => unreachable!(),
+        };
+        let patch = Patch {
+            base_revision: observed.revision.clone(),
+            operations: vec![operation],
+        };
+        std::fs::write(root.join("raw.json"), serde_json::to_vec(&patch).unwrap()).unwrap();
+        let raw = md(&root, &["patch", "doc.md", "--from", "raw.json", "--json"]);
+        success(&raw);
+        let mut args = vec![
+            "patch",
+            "doc.md",
+            action,
+            "--target",
+            "target.json",
+            "--json",
+        ];
+        if let Some(payload) = payload {
+            std::fs::write(root.join("payload"), payload).unwrap();
+            args.extend(["--from", "payload"]);
+        }
+        if action == "insert-table-row" {
+            args.extend(["--row", "1"]);
+        }
+        let result = md(&root, &args);
+        success(&result);
+        assert_eq!(result.stdout, raw.stdout, "{action}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("doc.md")).unwrap(),
+            source
+        );
+        args.push("--in-place");
+        success(&md(&root, &args));
+        let expected: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("doc.md")).unwrap(),
+            expected["source"].as_str().unwrap(),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn field_actions_preserve_absence_null_and_nochange() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "---\nkept: true\n---\n\nbody\n").unwrap();
+    let field = r#"{"kind":"frontmatter_field","path":["added"]}"#;
+    let missing = md(
+        &root,
+        &[
+            "read",
+            "doc.md",
+            "--address",
+            field,
+            "--save-snapshot",
+            "missing.json",
+        ],
+    );
+    success(&missing);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&missing.stdout).unwrap()["present"],
+        false
+    );
+    std::fs::write(root.join("value.json"), "null").unwrap();
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            "missing.json",
+            "--from",
+            "value.json",
+            "-i",
+        ],
+    ));
+    let present = md(
+        &root,
+        &[
+            "read",
+            "doc.md",
+            "--address",
+            field,
+            "--save-snapshot",
+            "present.json",
+        ],
+    );
+    success(&present);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&present.stdout).unwrap(),
+        serde_json::json!({"present": true, "value": null})
+    );
+    for _ in 0..2 {
+        let unchanged = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "set-frontmatter",
+                "--target",
+                "present.json",
+                "--from",
+                "value.json",
+                "-i",
+            ],
+        );
+        success(&unchanged);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&unchanged.stdout).unwrap()[0]["outcome"]
+                ["disposition"],
+            "no_change"
+        );
+    }
+    std::fs::write(root.join("value.json"), "not JSON").unwrap();
+    let before = std::fs::read(root.join("doc.md")).unwrap();
+    let invalid = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            "present.json",
+            "--from",
+            "value.json",
+            "-i",
+        ],
+    );
+    assert_eq!(invalid.status.code(), Some(3));
+    assert_eq!(std::fs::read(root.join("doc.md")).unwrap(), before);
+}
+
+#[test]
+fn row_actions_retain_container_guards_and_payload_validation() {
+    use mdtools::document::Document;
+    use mdtools::target::TargetKind;
+    let root = directory();
+    let source = "| A | B |\n|---|---|\n| one | two |\n";
+    std::fs::write(root.join("doc.md"), source).unwrap();
+    let document = Document::parse(source).unwrap();
+    let row = document
+        .map()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.kind == TargetKind::TableRow)
+        .unwrap();
+    success(&md(
+        &root,
+        &[
+            "read",
+            "doc.md",
+            "--address",
+            &serde_json::to_string(&row.address).unwrap(),
+            "--save-snapshot",
+            "row.json",
+        ],
+    ));
+    std::fs::write(root.join("payload.md"), "| wrong | column | count |").unwrap();
+    let invalid = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "replace-table-row",
+            "--target",
+            "row.json",
+            "--from",
+            "payload.md",
+            "-i",
+        ],
+    );
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("column"));
+    let mut forged = serde_json::to_value(&row).unwrap();
+    forged["guard"]["etag"] = serde_json::json!("0".repeat(64));
+    std::fs::write(root.join("row.json"), serde_json::to_vec(&forged).unwrap()).unwrap();
+    let invalid = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "delete-table-row",
+            "--target",
+            "row.json",
+            "-i",
+        ],
+    );
+    assert_eq!(invalid.status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        source
+    );
+    let wrong_kind = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "delete-block",
+            "--target",
+            "row.json",
+            "-i",
+        ],
+    );
+    assert_eq!(wrong_kind.status.code(), Some(3));
+}
