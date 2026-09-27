@@ -21,7 +21,19 @@ fn main() -> ExitCode {
     let mut output = output::Output::new(usage);
     let (exit, diagnostic) = match run(&cli, &mut output) {
         Ok(()) => (errors::MdExitCode::Success, None),
-        Err(e) => {
+        Err(mut e) => {
+            if e.hint.is_none() {
+                if let Some(action) = matches
+                    .subcommand_matches("patch")
+                    .and_then(|m| m.subcommand_name())
+                {
+                    e.hint = Some(if matches!(e.code, errors::DiagnosticCode::Conflict) {
+                        "read fresh snapshots with md read FILE --save-snapshot PATH; inspect the current content before retrying".into()
+                    } else {
+                        format!("md patch FILE {action} --help")
+                    });
+                }
+            }
             output.format(if cli.json { "error_json" } else { "error_text" });
             if cli.json {
                 if let Some(envelope) = errors::error_envelope_json(&e, None) {

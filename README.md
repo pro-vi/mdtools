@@ -21,6 +21,7 @@ md read <FILE> --address <TARGET_ADDRESS_JSON>
 md read <FILE> --query <TARGET_QUERY_JSON>
 md query <FILE> --query <TARGET_QUERY_JSON>
 md patch <FILE> --from <PATCH_JSON_FILE> [--in-place]
+md patch <FILE> <ACTION> [action arguments] [--in-place]
 md schema
 ```
 
@@ -31,14 +32,16 @@ so a missing field remains distinct from a present `null`.
 
 Use `--json` for full protocol results, including snapshots, guards, and typed
 reads. Scripts that previously parsed the default full results must add this
-flag. Agent discovery and content reads should omit it; request a full snapshot
-when preparing a patch.
+flag. Agent discovery and content reads should omit it. For an edit, save the
+snapshot alongside the content read with `--save-snapshot NEW_PATH`.
 
 In-place patch receipts emit JSON. A patch without `--in-place` writes the
 candidate Markdown to stdout and does not modify the file. `md --json patch`
 emits a structured preview containing source and receipts.
 
-Use `-` with `--from` to read JSON from stdin. No command prompts.
+Use `-` with `--from` to read the command's input from stdin. In raw patch mode
+that is Patch JSON; action mode takes the payload described by that action's
+help. Snapshot inputs also accept `-`; only one input may use stdin. No command prompts.
 
 `read FILE` returns the whole document, including frontmatter and preamble.
 Use it when loading all instructions from a skill or another Markdown file.
@@ -58,6 +61,31 @@ cannot be read this way. `read --from` remains address-only. A missing frontmatt
 field query has no match, while its exact address can report `present: false`.
 
 ## Examples
+
+For edits, save the evidence without making the agent construct guards:
+
+```sh
+edit_dir=$(mktemp -d "${TMPDIR:-/tmp}/md-edit.XXXXXX") &&
+md read CHANGELOG.md --section 'v1.0' --save-snapshot "$edit_dir/anchor.json"
+
+# After reading the section, create new-section.md with the requested content.
+md patch CHANGELOG.md insert-section --before "$edit_dir/anchor.json" \
+  --from new-section.md --in-place
+```
+
+Issue the edit only after the read succeeds. `--before` and `--after` insert a
+sibling; `--into` appends a child. Section payloads rebase headings by default;
+`--literal` preserves supplied bytes and requires a valid placement.
+
+Snapshot destinations must not already exist. They are private files, remain
+after use, and do not change normal read output. Use `mktemp -d` plus a child
+filename, not a pre-created empty file. A changed document rejects old evidence;
+read and inspect it again instead of automatically retrying. Snapshots describe
+content, not a file pathname, so byte-identical copies can use the same evidence.
+
+`md patch FILE --help` lists actions for blocks, sections, tasks, frontmatter and
+table rows; `md patch FILE ACTION --help` gives the relevant arguments. Raw
+Patch JSON remains available for multi-operation transactions.
 
 ```sh
 md read README.md
@@ -96,11 +124,15 @@ and Unix device/inode before
 staging and immediately before atomic rename. Permissions are preserved and
 no-change patches verify the file without replacing it.
 
-`map --json` emits a tagged `GuardAuthority` because it describes every target kind.
-Patch operations use narrower evidence types from `md schema`; construct that
-operation-specific target from the mapped address, revision, span, and etag
-rather than copying the tagged `guard` object verbatim. Rust callers use the
-provided `TryFrom<&TargetSnapshot>` conversions.
+`map --json` emits a tagged `GuardAuthority` because it describes every target
+kind. Patch operations use narrower evidence types. Edit actions perform that
+conversion from the saved snapshot; Rust callers use the provided
+`TryFrom<&TargetSnapshot>` conversions. Raw JSON callers still need the
+operation-specific type from `md schema`, not a verbatim copy of the tagged guard.
+
+Sibling insertion adds `insert_section_sibling` to the generated patch and
+receipt schemas. Existing operation shapes are unchanged, but older binaries
+and exhaustive consumers do not support the new variant.
 
 On macOS, extended attributes such as Finder tags are copied to the replacement
 file. POSIX ACL cloning and hard-link topology are not yet preserved; see
@@ -137,7 +169,7 @@ Logging failure does not change output or exit status. On Unix, newly created
 log directories/files use modes 0700/0600; a symlink, non-regular file, shared
 file permissions, or multiple hard links cause the append to be skipped.
 Measurement is enabled only on Unix, where file identity checks are available.
-The sink must differ from document and protocol inputs and regular stdin,
+The sink must differ from document, snapshot and payload paths and regular stdin,
 stdout, and stderr destinations. Input identities are captured before execution
 and paths are rechecked after it, including atomic document replacement. An
 alias causes logging to be skipped. These checks do not lock out unrelated

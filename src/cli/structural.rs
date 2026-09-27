@@ -72,7 +72,7 @@ fn parse_target_kind(value: &str) -> Result<TargetKind, serde::de::value::Error>
 #[derive(Args)]
 #[command(group = ArgGroup::new("patch_input").args(["patch", "from"]))]
 #[command(
-    after_help = "Examples:\n  md patch README.md --from patch.json\n  md patch README.md --from patch.json --in-place"
+    after_help = "Examples:\n  md patch README.md --from patch.json\n  md patch README.md --from patch.json --in-place\n  md patch tasks.md set-task-status --target task.json --status done -i\n\nSave an observation while reading: md read FILE --section HEADING --save-snapshot NEW_PATH\nFor action arguments: md patch FILE ACTION --help. Omit -i to preview without modifying FILE."
 )]
 pub struct ApplyPatchArgs {
     pub file: PathBuf,

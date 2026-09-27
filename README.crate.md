@@ -27,3 +27,9 @@ verified atomic commit adapter. The `cli` feature adds the five-command `md`
 binary. JSON Schema and CLI metadata derive from the Rust protocol types under
 `mdtools.v3`. Search can return targetless `SourceEvidenceRange` values and
 requires an explicit `max_results` budget.
+
+The CLI can save a `TargetSnapshot` during a normal content read with
+`--save-snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that
+evidence into the same guarded Patch types; raw JSON batches remain supported.
+`InsertSection` appends a child, while `InsertSectionSibling` inserts before or
+after an observed sibling. Both use the core planner and verified receipts.

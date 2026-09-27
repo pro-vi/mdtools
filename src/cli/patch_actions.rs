@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 
 use clap::{ArgGroup, Args, Subcommand};
 use mdtools::fragment::SectionFragment;
+use mdtools::patch::{BlockInsertionTarget, DocumentEdge, SectionMovePosition};
 use mdtools::patch::{
     FrontmatterPatchTarget, HeadingPatchTarget, Patch, PatchOp, PreamblePatchTarget,
     RelativePosition, ReplaceBlockTarget, SectionInsertionTarget, SectionPatchTarget,
     TablePatchTarget, TableRowPatchTarget, TaskPatchTarget,
 };
-use mdtools::target::TargetSnapshot;
+use mdtools::target::{GuardAuthority, TargetAddress, TargetKind, TargetSnapshot};
 use mdtools::TaskStatus;
 
 use crate::errors::{CommandError, DiagnosticCode};
@@ -15,6 +16,54 @@ use crate::output::{self, Output};
 
 #[derive(Subcommand)]
 pub enum PatchAction {
+    /// Move an observed block before or after another block.
+    #[command(
+        after_help = "Example:\n  md patch doc.md move-block --source block.json --after destination.json -i"
+    )]
+    MoveBlock {
+        #[arg(long, value_name = "SNAPSHOT")]
+        source: PathBuf,
+        #[command(flatten)]
+        placement: BlockPlacementArgs,
+    },
+    /// Move an observed section beside or inside another section.
+    #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "into"]))]
+    #[command(
+        after_help = "Example:\n  md patch doc.md move-section --source section.json --after destination.json -i\nHeadings rebase at the destination unless --keep-level is set."
+    )]
+    MoveSection {
+        #[arg(long, value_name = "SNAPSHOT")]
+        source: PathBuf,
+        #[arg(long, value_name = "SNAPSHOT")]
+        before: Option<PathBuf>,
+        #[arg(long, value_name = "SNAPSHOT")]
+        after: Option<PathBuf>,
+        #[arg(long, value_name = "SNAPSHOT")]
+        into: Option<PathBuf>,
+        #[arg(long)]
+        keep_level: bool,
+    },
+    /// Insert a block beside an observed block or at an observed document edge.
+    #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "target"]))]
+    #[command(group = ArgGroup::new("edge").args(["at_start", "at_end"]))]
+    #[command(
+        after_help = "Example:\n  md patch doc.md insert-block --after block.json --from new.md -i\nFor document edges: --target document.json --at-start or --at-end. Save document.json with a whole-document read."
+    )]
+    InsertBlock {
+        #[arg(long, value_name = "SNAPSHOT")]
+        before: Option<PathBuf>,
+        #[arg(long, value_name = "SNAPSHOT")]
+        after: Option<PathBuf>,
+        #[arg(long, value_name = "SNAPSHOT", requires = "edge")]
+        target: Option<PathBuf>,
+        #[arg(long, requires = "target")]
+        at_start: bool,
+        #[arg(long, requires = "target")]
+        at_end: bool,
+        /// Block Markdown, or '-' for stdin.
+        #[arg(long, value_name = "PATH")]
+        from: PathBuf,
+    },
     /// Replace one observed block with Markdown.
     #[command(
         after_help = "Example:\n  md patch doc.md replace-block --target block.json --from replacement.md -i"
@@ -102,6 +151,29 @@ pub enum PatchAction {
 }
 
 #[derive(Args)]
+#[group(required = true, multiple = false)]
+pub struct BlockPlacementArgs {
+    #[arg(long, value_name = "SNAPSHOT")]
+    before: Option<PathBuf>,
+    #[arg(long, value_name = "SNAPSHOT")]
+    after: Option<PathBuf>,
+}
+
+fn require_same_revision(
+    source: &TargetSnapshot,
+    destination: &TargetSnapshot,
+) -> Result<(), CommandError> {
+    if source.revision != destination.revision {
+        Err(CommandError::new(
+            DiagnosticCode::InvalidInput,
+            "all snapshots must have the same revision; read both again",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Args)]
 pub struct TargetArgs {
     /// Saved TargetSnapshot JSON; '-' reads stdin.
     #[arg(long, value_name = "SNAPSHOT")]
@@ -156,6 +228,37 @@ fn snapshot(path: &Path) -> Result<TargetSnapshot, CommandError> {
 impl PatchAction {
     fn inputs(&self) -> Vec<&Path> {
         match self {
+            Self::MoveBlock { source, placement } => std::iter::once(source.as_path())
+                .chain(
+                    placement
+                        .before
+                        .iter()
+                        .chain(&placement.after)
+                        .map(PathBuf::as_path),
+                )
+                .collect(),
+            Self::MoveSection {
+                source,
+                before,
+                after,
+                into,
+                ..
+            } => std::iter::once(source.as_path())
+                .chain(before.iter().chain(after).chain(into).map(PathBuf::as_path))
+                .collect(),
+            Self::InsertBlock {
+                before,
+                after,
+                target,
+                from,
+                ..
+            } => before
+                .iter()
+                .chain(after)
+                .chain(target)
+                .map(PathBuf::as_path)
+                .chain(std::iter::once(from.as_path()))
+                .collect(),
             Self::ReplaceBlock(input)
             | Self::ReplacePreamble(input)
             | Self::SetFrontmatter(input)
@@ -205,6 +308,100 @@ impl PatchAction {
             ));
         }
         match self {
+            Self::MoveBlock { source, placement } => target_patch(source, |observed| {
+                let destination = snapshot(
+                    placement
+                        .before
+                        .as_ref()
+                        .or(placement.after.as_ref())
+                        .expect("clap requires one block destination"),
+                )?;
+                require_same_revision(observed, &destination)?;
+                Ok(PatchOp::MoveBlock {
+                    source: ReplaceBlockTarget::try_from(observed)?,
+                    destination: ReplaceBlockTarget::try_from(&destination)?,
+                    position: if placement.before.is_some() {
+                        RelativePosition::Before
+                    } else {
+                        RelativePosition::After
+                    },
+                })
+            }),
+            Self::MoveSection {
+                source,
+                before,
+                after,
+                into,
+                keep_level,
+            } => target_patch(source, |observed| {
+                let destination = snapshot(
+                    before
+                        .as_ref()
+                        .or(after.as_ref())
+                        .or(into.as_ref())
+                        .expect("clap requires one section destination"),
+                )?;
+                require_same_revision(observed, &destination)?;
+                Ok(PatchOp::MoveSection {
+                    source: HeadingPatchTarget::try_from(observed)?,
+                    destination: HeadingPatchTarget::try_from(&destination)?,
+                    position: if before.is_some() {
+                        SectionMovePosition::BeforeSibling
+                    } else if after.is_some() {
+                        SectionMovePosition::AfterSibling
+                    } else {
+                        SectionMovePosition::IntoAsChild
+                    },
+                    keep_level: *keep_level,
+                })
+            }),
+            Self::InsertBlock {
+                before,
+                after,
+                target,
+                at_start,
+                from,
+                ..
+            } => {
+                let path = before
+                    .as_ref()
+                    .or(after.as_ref())
+                    .or(target.as_ref())
+                    .expect("clap requires one block insertion target");
+                target_patch(path, |observed| {
+                    let target = if target.is_some() {
+                        if observed.kind != TargetKind::Document
+                            || observed.address != TargetAddress::Document
+                            || !matches!(&observed.guard, GuardAuthority::Document { revision } if revision == &observed.revision)
+                        {
+                            return Err(CommandError::new(
+                                DiagnosticCode::InvalidInput,
+                                "document-edge insertion requires a whole-document snapshot",
+                            ));
+                        }
+                        BlockInsertionTarget::DocumentEdge {
+                            edge: if *at_start {
+                                DocumentEdge::Start
+                            } else {
+                                DocumentEdge::End
+                            },
+                            revision: observed.revision.clone(),
+                        }
+                    } else if before.is_some() {
+                        BlockInsertionTarget::Before {
+                            anchor: ReplaceBlockTarget::try_from(observed)?,
+                        }
+                    } else {
+                        BlockInsertionTarget::After {
+                            anchor: ReplaceBlockTarget::try_from(observed)?,
+                        }
+                    };
+                    Ok(PatchOp::InsertBlock {
+                        target,
+                        markdown: output::read_content(Some(from))?,
+                    })
+                })
+            }
             Self::ReplaceBlock(input) => target_patch(&input.target.target, |s| {
                 Ok(PatchOp::ReplaceBlock {
                     target: ReplaceBlockTarget::try_from(s)?,

@@ -859,3 +859,262 @@ fn row_actions_retain_container_guards_and_payload_validation() {
     );
     assert_eq!(wrong_kind.status.code(), Some(3));
 }
+
+#[test]
+fn move_and_block_insert_actions_preserve_observation_revisions() {
+    use mdtools::document::Document;
+    use mdtools::target::TargetKind;
+    for (action, source, kind) in [
+        (
+            "move-block",
+            "first\n\nsecond\n\nthird\n",
+            TargetKind::Block,
+        ),
+        (
+            "move-section",
+            "# First\n\nfirst\n\n# Second\n\nsecond\n",
+            TargetKind::Section,
+        ),
+    ] {
+        let root = directory();
+        std::fs::write(root.join("doc.md"), source).unwrap();
+        let document = Document::parse(source).unwrap();
+        let targets: Vec<_> = document
+            .map()
+            .unwrap()
+            .into_iter()
+            .filter(|s| s.kind == kind)
+            .collect();
+        for (index, name) in [(0, "source.json"), (1, "destination.json")] {
+            success(&md(
+                &root,
+                &[
+                    "read",
+                    "doc.md",
+                    "--address",
+                    &serde_json::to_string(&targets[index].address).unwrap(),
+                    "--save-snapshot",
+                    name,
+                ],
+            ));
+        }
+        let output = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                action,
+                "--source",
+                "source.json",
+                "--after",
+                "destination.json",
+                "-i",
+            ],
+        );
+        success(&output);
+        let changed = std::fs::read_to_string(root.join("doc.md")).unwrap();
+        assert!(changed.find("second").unwrap() < changed.find("first").unwrap());
+        let observed = md(
+            &root,
+            &[
+                "read",
+                "doc.md",
+                "--address",
+                &serde_json::to_string(&targets[0].address).unwrap(),
+                "--save-snapshot",
+                "changed.json",
+            ],
+        );
+        success(&observed);
+        let mixed = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                action,
+                "--source",
+                "changed.json",
+                "--before",
+                "destination.json",
+                "-i",
+            ],
+        );
+        assert_eq!(mixed.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&mixed.stderr).contains("same revision"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("doc.md")).unwrap(),
+            changed
+        );
+    }
+    for edge in ["--at-start", "--at-end"] {
+        let root = directory();
+        std::fs::write(root.join("doc.md"), "middle\n").unwrap();
+        std::fs::write(root.join("new.md"), "new\n").unwrap();
+        success(&md(
+            &root,
+            &["read", "doc.md", "--save-snapshot", "document.json"],
+        ));
+        let output = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "insert-block",
+                "--target",
+                "document.json",
+                edge,
+                "--from",
+                "new.md",
+                "-i",
+            ],
+        );
+        success(&output);
+        let changed = std::fs::read_to_string(root.join("doc.md")).unwrap();
+        assert_eq!(
+            changed.find("new").unwrap() < changed.find("middle").unwrap(),
+            edge == "--at-start"
+        );
+    }
+}
+
+#[test]
+fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
+    use mdtools::document::Document;
+    use mdtools::target::{TargetAddress, TargetKind, TargetSummary};
+    use mdtools::BlockKind;
+    use std::collections::BTreeSet;
+    let schema = mdtools::protocol::protocol_schema();
+    let expected: BTreeSet<String> = schema["patch"]["$defs"]["PatchOp"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| {
+            let name = op["properties"]["op"]["const"].as_str().unwrap();
+            if name == "insert_section_sibling" {
+                "insert-section".into()
+            } else {
+                name.replace('_', "-")
+            }
+        })
+        .collect();
+    let root = directory();
+    let help = md(&root, &["patch", "--help"]);
+    success(&help);
+    let text = String::from_utf8(help.stdout).unwrap();
+    let actual: BTreeSet<_> = text
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .map(str::to_string)
+        .collect();
+    assert_eq!(actual, expected);
+    for action in expected {
+        let root = directory();
+        let source = "---\nkey: old\n---\n\nintro\n\n# First\n\nfirst\n\nsecond\n\n- [ ] Ship\n\n| A | B |\n|---|---|\n| one | two |\n\n# v1.0\n\nlast\n";
+        for name in ["doc.md", "tasks.md", "changelog.md"] {
+            std::fs::write(root.join(name), source).unwrap();
+        }
+        let document = Document::parse(source).unwrap();
+        let targets = document.map().unwrap();
+        let block = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Block { kind: BlockKind::Paragraph, preview } if preview == "first")).unwrap();
+        let second = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Block { kind: BlockKind::Paragraph, preview } if preview == "second")).unwrap();
+        let section = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Section { heading, .. } if heading == "First")).unwrap();
+        let anchor = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Section { heading, .. } if heading == "v1.0")).unwrap();
+        let field = document
+            .resolve(&TargetAddress::FrontmatterField {
+                path: vec!["key".into()],
+            })
+            .unwrap()
+            .snapshot()
+            .clone();
+        let observed = [
+            ("block.json", block),
+            ("section.json", section),
+            ("anchor.json", anchor),
+            (
+                "destination.json",
+                if action == "move-block" {
+                    second
+                } else {
+                    anchor
+                },
+            ),
+            (
+                "preamble.json",
+                targets
+                    .iter()
+                    .find(|s| s.kind == TargetKind::Preamble)
+                    .unwrap(),
+            ),
+            (
+                "task.json",
+                targets.iter().find(|s| s.kind == TargetKind::Task).unwrap(),
+            ),
+            (
+                "row.json",
+                targets
+                    .iter()
+                    .find(|s| s.kind == TargetKind::TableRow)
+                    .unwrap(),
+            ),
+            (
+                "table.json",
+                targets
+                    .iter()
+                    .find(|s| {
+                        matches!(
+                            s.summary,
+                            TargetSummary::Block {
+                                kind: BlockKind::Table,
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap(),
+            ),
+            ("field.json", &field),
+        ];
+        for (name, target) in observed {
+            success(&md(
+                &root,
+                &[
+                    "read",
+                    "doc.md",
+                    "--address",
+                    &serde_json::to_string(&target.address).unwrap(),
+                    "--save-snapshot",
+                    name,
+                ],
+            ));
+        }
+        for (name, payload) in [
+            (
+                "replacement.md",
+                if action == "replace-section" {
+                    "# Replaced\n\nbody"
+                } else {
+                    "replaced\n\n"
+                },
+            ),
+            ("new.md", "new\n"),
+            ("section.md", "# New\n"),
+            ("row.md", "| new | value |"),
+            ("value.json", "null"),
+        ] {
+            std::fs::write(root.join(name), payload).unwrap();
+        }
+        let help = md(&root, &["patch", "doc.md", &action, "--help"]);
+        success(&help);
+        let help = String::from_utf8(help.stdout).unwrap();
+        let example = help
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("md patch "))
+            .unwrap();
+        let argv: Vec<_> = example.split_whitespace().skip(1).collect();
+        success(&md(&root, &argv));
+    }
+}

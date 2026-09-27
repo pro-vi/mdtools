@@ -25,6 +25,7 @@ md map <FILE>
 md read <FILE> [--section <HEADING> | --address <JSON> | --from <PATH|-> | --query <JSON>]
 md query <FILE> --kind <KIND> | --query <JSON> | --from <PATH|->
 md patch <FILE> --patch <JSON> | --from <PATH|-> [--in-place]
+md patch <FILE> <ACTION> [action arguments] [--in-place]
 md schema
 ```
 
@@ -32,6 +33,14 @@ CLI code may decode inputs, call library operations, and render outputs. It may
 not contain Markdown traversal or mutation semantics. Read without a selector
 uses `TargetAddress::Document`; `--section` and `--kind` construct existing
 `TargetQuery` values. Kind spellings come from `TargetKind`'s Serde decoder.
+
+`read --save-snapshot NEW_PATH` saves the same read's TargetSnapshot without
+changing stdout. Snapshot publication never replaces an existing entry.
+Patch actions decode that evidence and use the existing typed refinements;
+they must not refresh revisions or bypass Patch preflight or file commit.
+`InsertSection` remains child insertion; `InsertSectionSibling` owns explicit
+before/after placement. Action payloads use `--from`, so its format depends on
+the action. At most one snapshot or payload may read stdin.
 
 Default `map` and `query` output is compact discovery JSON. Default `read`
 output is original content (or `{present, value}` for frontmatter fields).
