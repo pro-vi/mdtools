@@ -1,4 +1,4 @@
-"""Adapt H JSON/scoring tests without treatment diagnostics or holdout reads."""
+"""Independent answer contracts and core-corpus expectations."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import os
 import copy
 
 import pytest
+from markdown_it import MarkdownIt
 
 from bench import harness, neutral_scorer as scorer
 from bench.test_harness_run_artifacts import python_command, synthetic_task
@@ -168,6 +169,90 @@ def test_link_destinations_keep_collection_order_and_required_fields() -> None:
         assert scorer.grade_json(declared, bad, expected).kind == "fail"
     with pytest.raises(ValueError, match="missing_links"):
         scorer.grade_json(declared, b'[]', b'{}')
+
+
+@pytest.mark.parametrize("task_id", ["T7", "T8", "T24"])
+def test_core_file_contracts(task_id: str) -> None:
+    root = Path(__file__).resolve().parent.parent
+    rows = json.loads((root / "bench/tasks/tasks.json").read_bytes())
+    task = next(row for row in rows if row["id"] == task_id)
+    source = (root / task["input_files"][0]).read_bytes()
+    expected = (root / task["expected_output"]).read_bytes()
+    if task_id == "T7":
+        old = b"- [ ] 0.4 Remove collation overrides"
+        assert source.count(old) == 1
+        actual = source.replace(old, b"- [x] 0.4 Remove collation overrides")
+        assert actual == expected
+    elif task_id == "T8":
+        payload = task["description"].split("content is exactly:", 1)[1].lstrip("\n").encode()
+        anchor = b"## Checkpoint Notes Template"
+        assert source.count(anchor) == 1
+        actual = source.replace(anchor, payload + b"\n" + anchor)
+        assert actual == expected
+    else:
+        actual = source.replace(b'channel = "beta"', b'channel = "stable"')
+        assert actual != source
+    declared = scorer.StructuralDiffPolicy(**task["scorer"])
+    assert scorer.score_task(declared, actual, expected).kind == "pass"
+    assert scorer.score_task(declared, source, expected).kind == "fail"
+
+
+def test_core_task_locations_use_declared_source_lines() -> None:
+    root = Path(__file__).resolve().parent.parent
+    task = next(row for row in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if row["id"] == "T9")
+    assert "one-based" in task["description"] and "integer" in task["description"]
+    source = (root / task["input_files"][0]).read_text()
+    tokens = MarkdownIt("commonmark", {"html": True}).enable("table").parse(source)
+    expected = json.loads((root / task["expected_output"]).read_bytes())
+    heading = None
+    list_items = []
+    actual = []
+    for index, token in enumerate(tokens):
+        if token.type == "heading_open":
+            heading = tokens[index + 1].content
+        elif token.type == "list_item_open":
+            list_items.append(False)
+        elif token.type == "list_item_close":
+            list_items.pop()
+        elif token.type == "inline" and list_items and not list_items[-1]:
+            list_items[-1] = True
+            if token.content.startswith("[ ] "):
+                actual.append({"loc": token.map[0] + 1, "nearest_heading": heading,
+                               "summary_text": token.content.split("\n")[0][4:]})
+    assert actual == expected
+    declared = scorer.StructuralDiffPolicy(**task["scorer"])
+    assert scorer.grade_json(declared, json.dumps(actual).encode(), json.dumps(expected).encode()).kind == "pass"
+    for wrong in ({**actual[0], "loc": actual[0]["loc"] + 1},
+                  {**actual[0], "loc": str(actual[0]["loc"])},
+                  {**actual[0], "summary_text": "wrong"}):
+        assert scorer.grade_json(declared, json.dumps([wrong, *actual[1:]]).encode(), json.dumps(expected).encode()).kind == "fail"
+
+
+def test_core_link_contract_declares_kind_label() -> None:
+    root = Path(__file__).resolve().parent.parent
+    task = next(row for row in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if row["id"] == "T22")
+    assert "'Inline'" in task["description"]
+    expected = (root / task["expected_output"]).read_bytes()
+    declared = scorer.StructuralDiffPolicy(**task["scorer"])
+    answer = scorer.expected_answer(declared, expected)
+    assert scorer.grade_json(declared, json.dumps(answer).encode(), expected).kind == "pass"
+    answer[0]["kind"] = "Image"
+    assert scorer.grade_json(declared, json.dumps(answer).encode(), expected).kind == "fail"
+
+
+def test_core_answer_contracts() -> None:
+    root = Path(__file__).resolve().parent.parent
+    tasks = [row for row in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if row.get("provenance", "core") == "core"]
+    assert {task["id"] for task in tasks} == set(harness.CORE_TASK_IDS)
+    for task in tasks:
+        declared = scorer.StructuralDiffPolicy(**task["scorer"])
+        artifact = task["expected_artifact"]
+        expected = (root / task["expected_output"]).read_bytes()
+        stdout = task["expected_stdout"].encode() if "expected_stdout" in task else None
+        final = json.dumps(scorer.expected_answer(declared, expected)).encode() if artifact == "json_envelope" else stdout or expected
+        case = dict(policy=declared, artifact=artifact, expected=expected, expected_stdout=stdout)
+        assert scorer.grade_submission(**case, final_text=final, actual_file=expected).kind == "pass", task["id"]
+        assert scorer.grade_submission(**case, final_text=b"wrong", actual_file=b"wrong").kind == "fail", task["id"]
 
 
 @pytest.mark.parametrize("artifact,declared,expected,expected_stdout", [

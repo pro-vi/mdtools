@@ -40,12 +40,29 @@ def test_public_prompts_keep_description_and_condition_neutral_contract(task_id:
         assert "format" in prompt
 
 
-def test_task_contract_preserves_frozen_corpus() -> None:
+def test_core_inputs_unchanged_and_only_audited_contracts_amended() -> None:
+    import json
     import subprocess
     repo = Path(__file__).resolve().parent.parent
-    # Hash/identity checks do not reveal any corpus row or holdout content.
+    # Only declared output conventions may differ from the archived corpus;
+    # input documents, task inventory and unrelated requirements remain pinned.
     subprocess.run(["git", "diff", "--exit-code", "c933520", "--", "bench/tasks", "bench/inputs", "bench/expected",
-        ":(exclude)bench/expected/t2_inserted.md"], cwd=repo, check=True, capture_output=True)
+        ":(exclude)bench/tasks/tasks.json", ":(exclude)bench/expected/t2_inserted.md",
+        ":(exclude)bench/expected/t7_checkbox_toggled.md", ":(exclude)bench/expected/t8_phase_inserted.md",
+        ":(exclude)bench/expected/t9_pending.json"], cwd=repo, check=True, capture_output=True)
+    original = json.loads(subprocess.run(["git", "show", "c933520:bench/tasks/tasks.json"],
+        cwd=repo, check=True, capture_output=True).stdout)
+    current = json.loads((repo / "bench/tasks/tasks.json").read_bytes())
+    assert [row["id"] for row in current] == [row["id"] for row in original]
+    for before, after in zip(original, current):
+        expected = dict(before)
+        if before["id"] in ("T9", "T22"):
+            expected["description"] = after["description"]
+        elif before["id"] == "T24":
+            expected["scorer"] = {**before["scorer"], "kind": "structural",
+                "normalize_line_endings": False, "ignore_trailing_whitespace": False,
+                "compare_frontmatter_json": True}
+        assert after == expected
 
 
 def test_all_conditions_receive_same_answer_contract(cli_pins: dict, tmp_path: Path) -> None:

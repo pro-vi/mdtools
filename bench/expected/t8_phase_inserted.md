@@ -273,6 +273,8 @@ Shorthand: **ORACLE_BASE**. Every task must pass this before marking complete.
 
 ---
 
+---
+
 ## Phase 7: Distribution (PROJ-107)
 
 **Goal:** Publish app to distribution channels.
@@ -289,9 +291,6 @@ Shorthand: **ORACLE_BASE**. Every task must pass this before marking complete.
 
 **Checkpoint:** App available in distribution channel.
 **Gate:** /gate + /code-review
-
----
-
 
 ## Checkpoint Notes Template
 

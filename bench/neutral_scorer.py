@@ -11,6 +11,7 @@ import json
 import re
 from typing import Literal
 
+import tomli
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 from bench.trial_records import Grade
@@ -132,8 +133,11 @@ def validate_policy(policy: StructuralDiffPolicy, *, artifact: str) -> None:
         elif sum(dimensions) != 1:
             raise ValueError("unsupported JSON projection combination")
     else:
-        if policy.json_canonical or policy.json_required_keys is not None or policy.compare_frontmatter_json:
+        if policy.json_canonical or policy.json_required_keys is not None:
             raise ValueError("unsupported file/text policy dimensions")
+        if policy.compare_frontmatter_json and (artifact != "file_contents" or
+                policy.kind != "structural" or any(dimensions[1:])):
+            raise ValueError("unsupported file frontmatter policy")
         if policy.kind == "raw_bytes" and any(dimensions):
             raise ValueError("unsupported raw_bytes dimensions")
         if artifact == "stdout_text" and (any(dimensions) or policy.kind == "structural"):
@@ -220,11 +224,13 @@ def answer_instructions(policy: StructuralDiffPolicy, *, artifact: str) -> str:
     """Packaging only: this function cannot receive any expected answer values."""
     validate_policy(policy, artifact=artifact)
     if artifact == "file_contents":
+        if policy.compare_frontmatter_json:
+            return "Modify the first input file in place. Correctness compares parsed TOML frontmatter values and the unchanged Markdown body; TOML key order is not significant."
         return "Modify the first input file in place."
     if artifact == "stdout_and_file":
-        return "Modify the first input file in place AND submit the requested final text verbatim."
+        return "Modify the first input file in place AND submit the requested final text verbatim, without prose or a code fence. One final newline is optional."
     if artifact == "stdout_text":
-        return "Submit the requested final text verbatim."
+        return "Submit the requested final text verbatim, without prose or a code fence. One final newline is optional."
     if policy.json_canonical:
         keys = f" Required keys in every result object: {json.dumps(policy.json_required_keys)}." if policy.json_required_keys else ""
         return "Submit the task's declared JSON object or array, preserving its fields and meaningful array order." + keys + " Use raw JSON or one complete ```json fence; no prose."
@@ -319,6 +325,11 @@ def validate_expected(policy: StructuralDiffPolicy, expected: bytes, *, artifact
             expected.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("invalid_expected_utf8") from exc
+    if artifact == "file_contents" and policy.compare_frontmatter_json:
+        try:
+            _toml_document(_normalize(expected, policy))
+        except ValueError as exc:
+            raise ValueError("invalid_expected_frontmatter") from exc
     if artifact == "stdout_and_file":
         if not isinstance(expected_stdout, bytes):
             raise ValueError("stdout_and_file requires expected_stdout")
@@ -339,12 +350,19 @@ def neutral_block_texts(content: str) -> list[str]:
 
     Unicode separators stay within a physical line. Keep fence markers, info,
     indentation and source line endings; no unrestricted strip/splitlines.
+    Blank separator lines attributed to a container's end are not its content.
+    Literal child blocks still own their blank lines, including unclosed fences.
     """
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n|$)", content)
     texts = []
-    for token in _tokens(content):
+    tokens = _tokens(content)
+    literal_lines = {line for token in tokens if token.type in ("fence", "code_block", "html_block")
+                     and token.map is not None for line in range(*token.map)}
+    for token in tokens:
         if token.level == 0 and token.map is not None and (token.nesting == 1 or token.nesting == 0 and token.type != "inline"):
             start, end = token.map
+            while end > start and end - 1 not in literal_lines and not lines[end - 1].strip(" \t\r\n"):
+                end -= 1
             texts.append("".join(lines[start:end]))
     return texts
 
@@ -367,6 +385,18 @@ def neutral_link_destinations(content: str) -> list[tuple[str, str]]:
     return collect(_tokens(content))
 
 
+def _toml_document(content: bytes) -> tuple[dict[str, object], bytes]:
+    """Parse the declared file-frontmatter family and retain its body bytes."""
+    match = re.match(rb"\A\+\+\+\r?\n(.*?)^\+\+\+(?:\r?\n|\Z)", content, re.DOTALL | re.MULTILINE)
+    if match is None:
+        raise ValueError("missing_toml_frontmatter")
+    try:
+        payload = tomli.loads(match[1].decode("utf-8"))
+    except (UnicodeDecodeError, tomli.TOMLDecodeError) as exc:
+        raise ValueError("invalid_toml_frontmatter") from exc
+    return payload, content[match.end():]
+
+
 def score_task(policy: StructuralDiffPolicy, actual: bytes, expected: bytes) -> Grade:
     """Compare controller-captured bytes; no binary, harness or subprocess input."""
     validate_policy(policy, artifact="file_contents")
@@ -378,6 +408,15 @@ def score_task(policy: StructuralDiffPolicy, actual: bytes, expected: bytes) -> 
             actual.decode("utf-8")
         except UnicodeDecodeError:
             return Grade("fail", "invalid_utf8")
+    if policy.compare_frontmatter_json:
+        expected_payload, expected_body = _toml_document(expected)
+        try:
+            actual_payload, actual_body = _toml_document(actual)
+        except ValueError:
+            return Grade("fail", "invalid_frontmatter")
+        if not _typed_equal(actual_payload, expected_payload):
+            return Grade("fail", "frontmatter_payload_mismatch")
+        return Grade("pass", "frontmatter_and_body_match") if actual_body == expected_body else Grade("fail", "frontmatter_body_mismatch")
     comparisons = []
     for enabled, name, compare in (
         (policy.compare_heading_tree, "heading_tree", neutral_heading_tree),
@@ -416,7 +455,13 @@ def grade_stdout_text(policy: StructuralDiffPolicy, final_text: bytes, expected:
         final_text.decode("utf-8")
     except UnicodeDecodeError:
         return Grade("fail", "invalid_submission_utf8")
-    return Grade("pass", "stdout_match") if _normalize(final_text, policy) == _normalize(expected, policy) else Grade("fail", "stdout_mismatch")
+    return Grade("pass", "stdout_match") if _terminal_text(final_text, policy) == _terminal_text(expected, policy) else Grade("fail", "stdout_mismatch")
+
+
+def _terminal_text(content: bytes, policy: StructuralDiffPolicy) -> bytes:
+    """The answer text owns an optional final terminator, not file-byte rules."""
+    content = _normalize(content, policy)
+    return content.removesuffix(b"\r\n") if content.endswith(b"\r\n") else content.removesuffix(b"\n")
 
 
 def grade_stdout_and_file(policy: StructuralDiffPolicy, final_text: bytes, actual_file: bytes,
@@ -427,7 +472,7 @@ def grade_stdout_and_file(policy: StructuralDiffPolicy, final_text: bytes, actua
     except UnicodeDecodeError:
         return Grade("fail", "invalid_submission_utf8")
     file_comparison = score_task(policy, actual_file, expected)
-    text_matches = _normalize(final_text, policy) == _normalize(expected_stdout, policy)
+    text_matches = _terminal_text(final_text, policy) == _terminal_text(expected_stdout, policy)
     if file_comparison.kind == "pass" and text_matches:
         return Grade("pass", "stdout_and_file_match")
     return Grade("fail", "stdout_and_file_mismatch:" + (file_comparison.reason if file_comparison.kind == "fail" else "stdout_mismatch"))

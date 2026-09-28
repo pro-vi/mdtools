@@ -148,3 +148,64 @@ def test_text_family_adapters_do_not_interfere(monkeypatch: pytest.MonkeyPatch, 
                 assert scorer.grade_submission(**case).kind == "fail"
         else:
             assert (scorer.answer_instructions(case["policy"], artifact=family), scorer.grade_submission(**case), dict(case)) == original[family]
+
+
+@pytest.mark.parametrize("artifact", ["stdout_text", "stdout_and_file"])
+@pytest.mark.parametrize("ending", [b"", b"\n", b"\r\n"])
+def test_terminal_text_final_newline(artifact: str, ending: bytes) -> None:
+    case = family_cases()[artifact]
+    case["final_text"] = b"text" + ending
+    assert scorer.grade_submission(**case).kind == "pass"
+
+
+@pytest.mark.parametrize("artifact", ["stdout_text", "stdout_and_file"])
+@pytest.mark.parametrize("answer", [b"text\n\n", b"text\nextra", b" text", b"```\ntext\n```", b"wrong"])
+def test_terminal_text_keeps_substantive_differences(artifact: str, answer: bytes) -> None:
+    case = family_cases()[artifact]
+    case["final_text"] = answer
+    assert scorer.grade_submission(**case).kind == "fail"
+
+
+def test_optional_terminal_newline_does_not_relax_file_bytes() -> None:
+    case = family_cases()["stdout_and_file"]
+    case["actual_file"] = b"file"
+    assert scorer.grade_submission(**case).kind == "fail"
+
+
+def test_block_comparison_ignores_blank_separators_not_content() -> None:
+    declared = policy(compare_heading_tree=True, compare_block_order=True, compare_block_text=True)
+    expected = b"# Checklist\n\n- [x] chosen\n  - detail\n\n\n**Checkpoint:** ready\n"
+    minimal = expected.replace(b"detail\n\n\n", b"detail\n\n")
+    assert scorer.score_task(declared, minimal, expected).kind == "pass"
+    for wrong in (minimal.replace(b"[x]", b"[ ]"), minimal.replace(b"  - detail", b"- detail"),
+                  minimal.replace(b"detail", b"different")):
+        assert scorer.score_task(declared, wrong, expected).kind == "fail"
+
+
+@pytest.mark.parametrize("before,after", [
+    (b"```text\ncontent\n\n```\n", b"```text\ncontent\n```\n"),
+    (b"- item\n\n  ```text\n  content\n\n", b"- item\n\n  ```text\n  content\n"),
+    (b"<pre>\ncontent\n\n", b"<pre>\ncontent\n"),
+])
+def test_block_boundary_normalization_preserves_literal_blank_lines(before: bytes, after: bytes) -> None:
+    assert scorer.score_task(policy(compare_block_text=True), after, before).kind == "fail"
+
+
+def test_frontmatter_file_compares_toml_values_and_preserves_body() -> None:
+    declared = policy("structural", compare_frontmatter_json=True,
+                      normalize_line_endings=False, ignore_trailing_whitespace=False)
+    expected = b'+++\ndraft = true\ntitle = "Release"\n[release]\nchannel = "stable"\n+++\n\n# Notes\n\nBody.\n'
+    reordered = b'+++\ntitle = "Release"\ndraft = true\n[release]\nchannel = "stable"\n+++\n\n# Notes\n\nBody.\n'
+    assert scorer.score_task(declared, reordered, expected).kind == "pass"
+    for wrong in (reordered.replace(b"stable", b"beta"), reordered.replace(b"true", b"1"),
+                  reordered.replace(b"Body.", b"Changed."), reordered.rstrip(b"\n"),
+                  reordered.replace(b'"stable"', b'"stable"\nextra = true'),
+                  reordered.replace(b"+++", b"---"), reordered.replace(b"draft = true", b"draft = [")):
+        assert scorer.score_task(declared, wrong, expected).kind == "fail"
+
+
+@pytest.mark.parametrize("expected", [b"# No frontmatter\n", b"---\nkey: value\n---\n", b"+++\nkey = [\n+++\n", b"+++\nkey = 1\n"])
+def test_frontmatter_file_rejects_unsupported_expectations(expected: bytes) -> None:
+    declared = policy("structural", compare_frontmatter_json=True)
+    with pytest.raises(ValueError, match="invalid_expected_frontmatter"):
+        scorer.validate_expected(declared, expected)
