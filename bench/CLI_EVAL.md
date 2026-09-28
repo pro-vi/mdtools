@@ -755,3 +755,101 @@ Saved evidence:
 and [protocol, provenance and spending](runs/original-md-unix-haiku-2026-09-28/run.json).
 Raw transcripts remain private. Controller source:
 `85f863bc7e8f4cd2b2019a6694c18853fae180db`.
+
+## New CLI versus original md and Unix — 2026-09-28
+
+The new five-command CLI performed worse than original md under this protocol.
+Its success rate was 60.0%, versus 76.7% with original md. The primary difference
+was **−16.7 percentage points**, with a 95% bootstrap interval of **−30.8 to
+−3.3 points**. The interval is entirely below zero and supports a regression.
+Neither comparison with Unix was decisive; an interval crossing zero does not
+establish equivalence or noninferiority.
+
+All 360 trials finished: 24 core tasks, three conditions and five repetitions,
+with zero retries. This was a fresh campaign, not an extra condition appended
+to the earlier baseline. It used `claude-haiku-4-5-20251001`, thinking disabled,
+Claude Code 2.1.283, cc2 Max quota, `reference` guidance, and unchanged common
+answer contracts and scoring. Each trial retained the 180-second, 30-turn and
+$0.10 CLI limits. Both md-enabled conditions could choose the same Unix tools;
+unused-md trials were not excluded.
+
+Original md was reconstructed from `0a02ee23fa61ae503b5d858e7440f6c22bb7a196`.
+The new CLI was `b8f691c99e5d291ee581a0762f68d4cfc236c8e3`, including
+snapshot-backed edit actions. The distinct `legacy` producer was not substituted
+for original md. The 48 Unix/original task definitions match the prior baseline
+after accounting for the changed controller hash; their outcomes were collected
+again and were not pooled with old results.
+
+| Measurement, all 120 trials per condition | Unix only | Original md available | New CLI available |
+|---|---:|---:|---:|
+| Successful trials | 80/120 | 92/120 | 72/120 |
+| Success rate | 66.7% | 76.7% | 60.0% |
+| Graded task failures | 38 | 28 | 41 |
+| Ungraded limit stops, counted unsuccessful | 2 | 0 | 7 |
+| Input tokens | 4,512 | 3,775 | 7,714 |
+| Output tokens | 210,695 | 110,835 | 247,686 |
+| Cache-read tokens | 8,671,646 | 7,719,181 | 18,673,020 |
+| Cache-creation tokens | 588,221 | 685,423 | 1,131,015 |
+| Total tokens, all four categories | 9,475,074 | 8,519,214 | 20,059,435 |
+| Reported API-equivalent USD | $3.1130862 | $2.7007141 | $5.4153598 |
+| Sum of measured attempt seconds | 2,644.0 | 1,732.1 | 3,492.7 |
+| Tool-output bytes | 501,628 | 935,049 | 1,540,844 |
+
+The nine limit stops comprise seven cost-limit stops and two turn-limit stops.
+All remain unsuccessful workflows in the denominator; none received an invented
+semantic grade. Cost-threshold overshoots are included in the reported totals.
+
+The predeclared task-first, trial-second bootstrap used seed 1729 and 10,000
+replicates. The secondary difference for new CLI minus Unix was −6.7 points
+(95% interval −20.0 to +6.7); original md minus Unix was +10.0 points
+(−5.0 to +25.8). These are descriptive secondary comparisons, not a claim chosen
+after seeing which interval looked favorable.
+
+Across all trials, the new CLI used 2.01 times original md's reported cost and
+2.35 times its total tokens. Against Unix, those ratios were 1.74 and 2.12.
+Token categories have different prices, and cache state was observed rather
+than controlled. Higher cost also persisted among paired trials where both
+conditions succeeded:
+
+| Shared successful trials only | Pairs | First condition's median USD | Second condition's median USD |
+|---|---:|---:|---:|
+| New CLI / original md | 67 | $0.0481794 | $0.0206317 |
+| New CLI / Unix | 62 | $0.0447101 | $0.01473545 |
+| Original md / Unix | 69 | $0.0190166 | $0.0147883 |
+
+These conditional medians exclude failures and do not replace all-trial totals.
+The new CLI's median cost was 2.34 times original md's on their shared successes.
+
+The largest observed task losses against original md were section replacement
+with literal shell metacharacters (T17: 0/5 versus 5/5), pending-task extraction
+with physical line numbers (T9: 1/5 versus 4/5), YAML frontmatter extraction
+(T21: 2/5 versus 5/5), and inline-link extraction (T22: 1/5 versus 4/5).
+These identify fixtures for later investigation, not a proven cause of the loss.
+
+All three fresh canaries passed. The public pilot completed all nine trials,
+with eight passes and one retained original-md task failure. Core usage was
+$11.2291601 equivalent, below its $11.60 receipt-based stop budget. Including
+canaries and pilot, this study used $11.4289671; cumulative recorded usage was
+$18.6195889. Runs used subscription quota with paid extra usage left disabled;
+API-equivalent amounts are not verified cash charges.
+
+The final report reproduced byte-for-byte from a separate frozen-source export.
+All 360 results had complete usage, the requested model and valid live evidence.
+There were no permission or infrastructure faults. All 372 attempt registries,
+including prerequisites, were closed; 3,996 registered shell and parent process
+identities had no matching live survivors. No prompt, task, grader, producer,
+model or limit was tuned after launch.
+
+This establishes a regression against original md for the tested Haiku CLI
+workflow. It does not establish results for other models, unseen tasks or
+Pi/native tools, or isolate command naming from discovery and editing workflow.
+The corpus had prior exposure and corrected shared contracts; historical
+headline scores are not controls. No default switch, release or merge follows
+automatically from this result.
+
+Saved evidence:
+[report](runs/cli-interface-comparison-haiku-2026-09-28/report.json),
+[per-trial measurements](runs/cli-interface-comparison-haiku-2026-09-28/measurements.json),
+and [protocol, provenance and spending](runs/cli-interface-comparison-haiku-2026-09-28/run.json).
+Raw transcripts remain private. Controller source:
+`d43a9cf996280d3176565c8db6be897a3e5bf086`.
