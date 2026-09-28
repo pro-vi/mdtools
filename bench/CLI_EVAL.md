@@ -387,8 +387,13 @@ receipts are estimates, not invoices. In Claude Code 2.1.283, `--max-budget-usd`
 is a threshold checked after work, not a hard maximum. A real-CLI scripted-endpoint
 test reports cost above that threshold. Nested compaction can issue model requests
 before the next headless budget check, so one extra response is not a proven
-overshoot bound. The controller reserves the configured amount before launch and
-holds after an excess receipt; it does not prevent that attempt's overshoot.
+overshoot bound. The controller reserves the configured amount before launch;
+it does not prevent that attempt's overshoot. A fully evidenced budget-stop receipt
+with the expected model retains its actual cost and counts as an unsuccessful
+workflow, not a configuration fault, even above the threshold. Unexplained or
+incompletely evidenced excess costs still hold. Admission subtracts actual costs
+before checking the next reservation; exceeding the campaign total still
+invalidates completion.
 Neither a hard API-equivalent ceiling nor an invoice cap follows from these controls.
 Keep live execution held when it depends on a spending bound that has not been
 established. Portable tests use invented configuration, grant validation and

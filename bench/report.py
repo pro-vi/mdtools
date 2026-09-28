@@ -59,7 +59,8 @@ def summarize(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[At
         faults = sorted(set(faults) | {"incomplete_contract_prefix"})
     if campaign and next(iter(campaign.members.values())).backend == "claude_cli":
         if campaign.reservation_usd is not None and any(result.usage.estimated_usd is not None and
-                result.usage.estimated_usd > campaign.reservation_usd for result in results):
+                result.usage.estimated_usd > campaign.reservation_usd and
+                not (result.execution.kind == "budget_exhausted" and result.live_study_evidence) for result in results):
             faults = sorted(set(faults) | {"attempt_cost_limit"})
         if campaign.grant_usd is not None and not can_reserve_estimated_usd(float(estimated_usd_total(results)), 0, campaign.grant_usd):
             faults = sorted(set(faults) | {"campaign_cost_limit"})

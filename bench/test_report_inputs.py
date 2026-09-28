@@ -668,6 +668,57 @@ def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, m
         assert results[0].grade.kind == "not_run"
 
 
+@pytest.mark.parametrize("reason", ["cost_limit", "turn_limit"])
+def test_accounted_cli_limit_overshoot_is_not_configuration_fault(live_case: tuple, reason: str) -> None:
+    """Invented receipt amounts test policy, not a provider cost guarantee."""
+    from bench.report import summarize
+    _, _, spec, _, grant = live_case
+    results = [replace(synthetic_result(), key=AttemptKey(spec.identity, *entry, 0),
+        backend="claude_cli", requested_model=grant.model, observed_model=grant.model,
+        usage=Usage(1, 1, 0, 0, 0.01, 1, 0, "claude_terminal", "complete")) for entry in spec.schedule]
+    results[0] = replace(results[0], execution=ExecutionOutcome("budget_exhausted", reason),
+        grade=Grade("not_run", reason), usage=replace(results[0].usage, estimated_usd=0.11))
+    starts = [AttemptStart(r.key, r.backend, reservation_usd=grant.attempt_usd,
+                           requested_model=r.requested_model) for r in results]
+    action = harness.campaign_admission(spec, starts[:1], results[:1], [], live_grant=grant)
+    assert action.kind == "launch" and action.key == starts[1].key
+    summary = summarize(tuple((spec.identity, *entry) for entry in spec.schedule), starts, results, campaign=spec)
+    assert summary["complete"] and summary["faults"] == []
+    assert summary["grade_counts"] == {"pass": 2, "not_run": 1}
+    assert sum(cell["successes"] for cell in summary["cells"].values()) == 2
+    assert summary["coverage"]["estimated_usd"]["total"] == pytest.approx(0.13)
+    costly = replace(results[0], usage=replace(results[0].usage, estimated_usd=0.21))
+    action = harness.campaign_admission(spec, starts[:1], [costly], [], live_grant=grant)
+    assert (action.kind, action.reason) == ("hold", "grant_exhausted")
+    over = replace(costly, usage=replace(costly.usage, estimated_usd=0.31))
+    summary = summarize(tuple((spec.identity, *entry) for entry in spec.schedule), starts[:1], [over], campaign=spec)
+    assert not summary["complete"] and "campaign_cost_limit" in summary["faults"]
+    assert summary["comparisons"] == []
+
+
+@pytest.mark.parametrize("fault", ["completed", "incomplete", "wrong_model", "partial_usage"])
+def test_unexplained_or_incomplete_overshoot_still_holds(live_case: tuple, fault: str) -> None:
+    from bench.report import summarize
+    _, _, spec, _, grant = live_case
+    result = replace(synthetic_result(), key=AttemptKey(spec.identity, *spec.schedule[0], 0),
+        backend="claude_cli", requested_model=grant.model, observed_model=grant.model,
+        execution=ExecutionOutcome("budget_exhausted", "cost_limit"), grade=Grade("not_run", "cost_limit"),
+        usage=Usage(1, 1, 0, 0, 0.11, 1, 0, "claude_terminal", "complete"))
+    if fault == "completed":
+        result = replace(result, execution=ExecutionOutcome("completed"), grade=Grade("pass", "synthetic_match"))
+    elif fault == "incomplete":
+        result = replace(result, evidence_complete=False)
+    elif fault == "wrong_model":
+        result = replace(result, observed_model="different-model")
+    else:
+        result = replace(result, usage=replace(result.usage, cache_read_tokens=None, completeness="partial"))
+    starts = [AttemptStart(result.key, result.backend, reservation_usd=grant.attempt_usd,
+                           requested_model=result.requested_model)]
+    assert harness.campaign_admission(spec, starts, [result], [], live_grant=grant).kind == "hold"
+    summary = summarize(tuple((spec.identity, *entry) for entry in spec.schedule), starts, [result], campaign=spec)
+    assert not summary["complete"] and "attempt_cost_limit" in summary["faults"]
+
+
 @pytest.mark.parametrize("fault", ["missing", "identity", "model", "limits", "attempt_budget", "phase"])
 def test_live_grant_mismatch_stops_before_auth_or_spawn(live_case: tuple, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     root, tasks, spec, arguments, grant = live_case

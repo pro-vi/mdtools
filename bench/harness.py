@@ -1184,7 +1184,8 @@ def campaign_admission(spec: CampaignSpec, starts: Sequence[AttemptStart], resul
     if operator_stop:
         return CampaignAdmission("hold", reason="operator_stop")
     if live_grant is not None and (len(starts) >= live_grant.max_attempts or any(
-            result.usage.estimated_usd is not None and result.usage.estimated_usd > live_grant.attempt_usd for result in results)):
+            result.usage.estimated_usd is not None and result.usage.estimated_usd > live_grant.attempt_usd and
+            not (result.execution.kind == "budget_exhausted" and result.live_study_evidence) for result in results)):
         return CampaignAdmission("hold", reason="live_attempt_limit")
     if spec.grant_usd is not None:
         if not can_reserve_estimated_usd(budget["known_estimated_usd"], spec.reservation_usd, spec.grant_usd):
