@@ -166,7 +166,7 @@ def test_symlink_executable_rejects_before_spawn(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("subtype,terminal,kind,reason", [
     ("error_max_turns", "max_turns", "budget_exhausted", "turn_limit"),
-    ("error_max_budget_usd", "max_budget_usd", "budget_exhausted", "cost_limit"),
+    ("error_max_budget_usd", "budget_exhausted", "budget_exhausted", "cost_limit"),
     ("success", "completed", "infrastructure_error", "synthetic_process_exit"),
 ])
 def test_nonzero_exit_preserves_valid_operational_receipt(subtype: str, terminal: str, kind: str, reason: str) -> None:

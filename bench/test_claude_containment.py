@@ -421,6 +421,21 @@ def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monke
     assert not list(config.glob("shell-snapshots/*.sh"))
 
 
+def local_test_actual_cli_cost_limit_receipt(tmp_path: Path) -> None:
+    executable = os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable, "explicit preserved runner required; no PATH fallback"
+    root = tmp_path.resolve()
+    task, inputs, expected = synthetic_task(root)
+    with scripted_provider("printf 'after\\n' > input.md") as (endpoint, observations):
+        runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled", 30, 0.000001)
+        result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
+            claude=runner, results_dir=root / "result", timeout_seconds=20)
+    assert result.execution.kind == "budget_exhausted" and result.execution.reason == "cost_limit"
+    assert result.grade.kind == "not_run" and result.usage.completeness == "complete"
+    assert result.usage.estimated_usd > runner.attempt_usd
+    assert not result.live_study_evidence and observations
+
+
 def local_test_actual_cli_permission_denial_never_grades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     executable = os.environ.get("MDTOOLS_U5_RUNNER")
     assert executable, "explicit preserved runner required; no PATH fallback"

@@ -198,7 +198,8 @@ Callbacks are synchronous. The fault is latched before persistence/cleanup,
         if require_receipt and self.receipt is None and self.permission_fault is None:
             self._fault("trace_integrity")
             raise RecordIntegrityError("missing terminal CLI receipt")
-        if require_receipt and self.permission_fault is None and set(self._calls) != set(self._results):
+        if (require_receipt and self.permission_fault is None and self.receipt is not None and
+                self.receipt.execution.kind == "completed" and set(self._calls) != set(self._results)):
             self._fault("trace_integrity")
             raise RecordIntegrityError("missing completed tool result")
         return self.parsed
@@ -260,7 +261,7 @@ Callbacks are synchronous. The fault is latched before persistence/cleanup,
         outcomes = {
             ("success", "completed", False): ExecutionOutcome("completed"),
             ("error_max_turns", "max_turns", True): ExecutionOutcome("budget_exhausted", "turn_limit"),
-            ("error_max_budget_usd", "max_budget_usd", True): ExecutionOutcome("budget_exhausted", "cost_limit"),
+            ("error_max_budget_usd", "budget_exhausted", True): ExecutionOutcome("budget_exhausted", "cost_limit"),
             ("error_during_execution", "authentication_error", True): ExecutionOutcome("infrastructure_error", "authentication_error"),
             ("error_during_execution", "transport_error", True): ExecutionOutcome("infrastructure_error", "transient_transport"),
             ("error_during_execution", "startup_error", True): ExecutionOutcome("infrastructure_error", "transient_startup"),

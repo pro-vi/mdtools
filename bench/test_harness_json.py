@@ -628,7 +628,6 @@ def test_unicode_stream_chunk_boundaries_and_partial_messages() -> None:
 
 @pytest.mark.parametrize("subtype,reason,expected_kind,expected_reason", [
     ("error_max_turns", "max_turns", "budget_exhausted", "turn_limit"),
-    ("error_max_budget_usd", "max_budget_usd", "budget_exhausted", "cost_limit"),
     ("error_during_execution", "authentication_error", "infrastructure_error", "authentication_error"),
     ("error_during_execution", "transport_error", "infrastructure_error", "transient_transport"),
     ("error_during_execution", "startup_error", "infrastructure_error", "transient_startup"),
@@ -640,6 +639,43 @@ def test_explicitly_synthetic_unobserved_error_variants(subtype: str, reason: st
     for event in events:
         decoder.accept(event)
     assert decoder.finish().receipt.execution == ExecutionOutcome(expected_kind, expected_reason)
+
+
+def test_observed_cost_limit_receipt_is_operational_not_integrity_failure() -> None:
+    events = synthetic_cli_events()
+    events[-1].update(subtype="error_max_budget_usd", terminal_reason="budget_exhausted",
+                      is_error=True, stop_reason="tool_use", total_cost_usd=0.1019513)
+    # A budget stop may leave the just-proposed tool call unexecuted.
+    events = [event for event in events if event["type"] != "user"]
+    decoder = harness.ClaudeStreamDecoder()
+    for event in events:
+        decoder.accept(event)
+    parsed = decoder.finish()
+    assert parsed.integrity_fault is None
+    assert parsed.receipt.execution == ExecutionOutcome("budget_exhausted", "cost_limit")
+    assert parsed.receipt.usage.estimated_usd == 0.1019513
+    assert parsed.receipt.usage.completeness == "complete"
+
+
+def test_completed_receipt_still_requires_every_tool_result() -> None:
+    events = [event for event in synthetic_cli_events() if event["type"] != "user"]
+    decoder = harness.ClaudeStreamDecoder()
+    for event in events:
+        decoder.accept(event)
+    with pytest.raises(RecordIntegrityError, match="missing completed tool result"):
+        decoder.finish()
+    assert decoder.integrity_fault == "trace_integrity"
+
+
+def test_unobserved_cost_terminal_reason_still_fails_closed() -> None:
+    events = synthetic_cli_events()
+    events[-1].update(subtype="error_max_budget_usd", terminal_reason="invented_cost_reason", is_error=True)
+    decoder = harness.ClaudeStreamDecoder()
+    for event in events[:-1]:
+        decoder.accept(event)
+    with pytest.raises(RecordIntegrityError):
+        decoder.accept(events[-1])
+    assert decoder.integrity_fault == "receipt_integrity"
 
 
 def test_missing_cache_category_remains_unknown() -> None:
