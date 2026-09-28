@@ -163,20 +163,23 @@ structural flags. Unused JSON flags on file/text kinds also reject.
 These combinations are absent from inspected public policy metadata.
 This does not prove sealed core policy compatibility; U8 preflight still owns it.
 
-Public T1/T2/T10/T21 fixtures preserve descriptions, input bytes and registry
-contents. T2's expected file is the sole historical corpus correction: the
-instruction inserts `v2.5` after the pagination paragraph under `v2.0`, while the
-historical expectation inserted it before `v2.0`. The regression constructs the
-edit from the instruction, accepts that edit, and rejects the historical placement.
-Expected bytes for other tasks remain unchanged. New experiments bind the
-corrected expected-file digest; prior attempts and their recorded grades are not
-rewritten or pooled with corrected experiments. Deterministic subprocesses prove
-packaging; synthetic goldens prove negative controls. A stopped public pilot
-exposed this expectation defect; it does not establish a tool-performance result.
-Real T14/T23 text-family contracts remain sealed and unvalidated.
-Synthetic coverage does not close that gap. Isolated defects in both adapters
-can directly invalidate up to 30/360 planned grades; shared or unknown defects
-can affect all 360. Either prevents the complete 24-task comparison.
+Input documents and the 24-task inventory remain unchanged. Common answer
+contracts correct these historical differences:
+
+- T2 inserts `v2.5` after the pagination paragraph under `v2.0`, not before `v2.0`.
+- T7 changes only the requested checkbox; T8 preserves existing text around the
+  literal insertion before the named heading.
+- T9 declares one-based physical source-line integers rather than md-specific
+  locators. T22 declares the required `Inline` link-kind label.
+- T24 compares parsed TOML values and unchanged body bytes, not TOML key order.
+- Text submissions permit one optional final newline; file-byte rules do not.
+
+Tests inspect committed core fixtures, including the T14/T23 answer contracts.
+That is not pristine holdout validation or proof of model performance. Each arm
+receives the same declared contract, and new experiments bind the amended bytes.
+Prior grades are not rewritten or pooled with corrected experiments. Isolated
+T14/T23 adapter defects affect 20 of 240 baseline trials, or 30 of 360 default
+trials; shared defects can affect the entire comparison.
 
 ## Receipts and remaining work
 
@@ -235,10 +238,10 @@ Missing counts remain null/unavailable. Error outputs are separate. These counts
 are not provider/billed usage or agent savings. No holdout/mutation replay or
 counterfactual reconstructed from untrustworthy agent inputs is performed.
 
-U6 implements campaign-owned identity/schedules, resume, reporting and offline CI.
 A single attempt's specification is not a live grant or a finished campaign.
-Canaries and the first study prefix have zero retries. U7/U8 need separate paid
-grants; real-provider compatibility and holdout contracts remain unverified.
+Campaigns own identity, schedules, resume and reporting. Canaries and the first
+study prefix have zero retries. Each live phase needs a separate explicit grant;
+offline success alone does not establish real-provider compatibility.
 
 
 ### Campaign recovery and reports
@@ -254,8 +257,9 @@ required; models cannot be pooled.
 `run_campaign` holds one whole-campaign lock, scans every stored start/result and
 flushed denial event, then admits only the next scheduled pending key. It never
 re-executes an unfinished start. An explicit transient infrastructure retry gets
-a new ordinal and preserves all costs. The six-entry T14/T23 first-repetition
-prefix occurs once at the front of the 360-key core schedule and has zero retries.
+a new ordinal and preserves all costs. The T14/T23 first-repetition prefix has
+two entries per selected condition and occurs once at the front of the core
+schedule with zero retries: four of 240 baseline trials, or six of 360 default trials.
 Any unavailable grade, contract diagnosis, denial, integrity/configuration fault
 or incomplete prefix execution holds before the next spawn. Supported wrong
 answers remain ordinary failures. Synthetic tasks with these IDs do not validate
@@ -274,7 +278,7 @@ duplicates and foreign records reject. Missing keys, unfinished attempts and
 configuration faults produce diagnostic reports with no comparisons. Supported-contract
 wrong answers can finish an evaluation with exit 0; incomplete evidence
 or admission holds return exit 1; invalid report/configuration inputs return exit 2.
-Core completeness requires all 360 scheduled selected outcomes and live evidence;
+Core completeness requires every scheduled selected outcome and live evidence;
 losing an artifact family cannot complete the 24-task study.
 
 The bootstrap preserves H's task-first/trial-second sampling and exact percentile
@@ -285,8 +289,9 @@ Total usage coverage still includes failed attempts and retries.
 Each condition cell also reports its own measurement coverage, the four token
 categories and their complete-coverage sum, and semantic pass rate among graded
 trials with that denominator. Every attempted retry/failure contributes to its
-condition's costs. The three paired comparisons retain their existing success
-intervals and add successful-intersection summaries for each measured unit.
+condition's costs. Each selected condition pair has a success interval and
+successful-intersection summaries for each measured unit: one comparison for
+the baseline pair, or three for the default three-condition design.
 Failures include their recorded execution and grade reasons.
 
 `submission_formats` counts verified artifact-family/format/grade combinations.
@@ -316,8 +321,8 @@ This command constructs disposable synthetic fixtures and never reads the task
 registry. Resume reconstructs identical bytes; it does not reset prior records.
 The Linux `cli-evaluation-offline` job selects root Python tests explicitly,
 installs hash-locked dependencies and builds the exact producer pins. It runs no
-model, receives no model credentials, reads no holdout contents and uploads no
-raw traces. macOS native containment and actual local CLI fixture checks remain
+model, receives no model credentials and uploads no raw traces. Contract tests
+inspect committed core fixtures. macOS native containment and actual local CLI fixture checks remain
 separate evidence duties.
 
 #### Held real-provider API
@@ -333,22 +338,27 @@ Real `freeze_campaign` accepts one explicit `claude` configuration. Actual
 lock, canonical schedule membership and a durable per-attempt reservation before
 auth environment construction or spawn. A real single task cannot bypass the
 campaign. Do not construct a grant unless the user has explicitly approved every
-scope and cap it carries. No such grant exists in this implementation session.
+scope and cap it carries.
 
 Every `LiveRunGrant` field is required: campaign identity, exact model/effort/
 thinking policy, phase, task IDs, conditions, repetitions, timeout, turn cap,
-per-attempt estimated USD cap, campaign estimated USD cap, maximum attempts,
+per-attempt estimated USD threshold/reservation, campaign estimated USD limit, maximum attempts,
 explicit core-contract-risk acknowledgment and prerequisite experiment identity.
-The closed phases are `canary` (one explicitly named synthetic task, all three
-conditions, repetition 0, exactly three attempts, zero retries), `public_pilot`
-(T1/T2/T10, all three conditions, repetition 0, nine trials), and `core_study`
-(all 24 tasks, three conditions, five repetitions, 360 trials). Core consent must
-explicitly acknowledge unvalidated T14/T23 contracts and the possible loss of the
+The canary, public pilot and core study all use the campaign's selected conditions:
+
+| Phase | Tasks and repetitions | Original-md baseline | Default comparison |
+|---|---|---:|---:|
+| `canary` | One named synthetic task, once, zero retries | 2 | 3 |
+| `public_pilot` | T1/T2/T10, once | 6 | 9 |
+| `core_study` | All 24 tasks, five repetitions | 240 | 360 |
+
+The separate `prompt_comparison` phase retains its three-condition design.
+Core consent must explicitly acknowledge T14/T23 contract risk and possible loss of the
 complete comparison. Retry attempts count toward the explicit attempt cap.
 
-A public pilot requires a separately granted canary bundle with three matching
-native successes, complete traces and known estimated cost. A core study requires
-the separately granted nine-trial public pilot with complete matching native
+A public pilot requires a separately granted canary bundle with one matching
+native success per selected condition, complete traces and known estimated cost.
+A core study requires the separately granted complete public pilot with matching native
 receipts and known costs; pilot semantic failures and fully accounted terminal
 turn/cost limits remain valid workflow evidence. Limits retain `not_run` grades,
 count as unsuccessful workflows, and do not earn retries. Incomplete receipts,
@@ -358,8 +368,8 @@ changes invalidate the prerequisite. A failed live canary stops further launches
 Phase budgets remain separate; reports show prerequisite cost coverage without
 pooling its grant with the current campaign.
 
-The initial sealed-contract block has a separate requirement: completed, graded
-answers must exercise its previously unvalidated adapters. A terminal limit in
+The initial T14/T23 block has a separate requirement: completed, graded
+answers must exercise both output adapters. A terminal limit in
 that block still holds subsequent launches because the contract proof is missing;
 it does not become a semantic failure or disappear from the recorded outcomes.
 
@@ -373,11 +383,16 @@ validate the same artifact and independently reload prerequisite evidence.
 
 Normal parent authentication is preserved only after grant admission; the Bash
 child retains its cleared environment and native filesystem boundary. Provider
-receipts are estimates, not invoices. CLI budget flags and the serial controller
-cannot promise an invoice cap. Real authentication, transport, provider usage,
-sealed contracts and paid canaries/pilot/study remain U7/U8 holds. Portable tests
-use invented configuration, grant validation and auth/spawn spies; they never
-invoke real authentication or a real provider.
+receipts are estimates, not invoices. In Claude Code 2.1.283, `--max-budget-usd`
+is a threshold checked after work, not a hard maximum. A real-CLI scripted-endpoint
+test reports cost above that threshold. Nested compaction can issue model requests
+before the next headless budget check, so one extra response is not a proven
+overshoot bound. The controller reserves the configured amount before launch and
+holds after an excess receipt; it does not prevent that attempt's overshoot.
+Neither a hard API-equivalent ceiling nor an invoice cap follows from these controls.
+Keep live execution held when it depends on a spending bound that has not been
+established. Portable tests use invented configuration, grant validation and
+auth/spawn spies; they never invoke real authentication or a real provider.
 ## Native offline integration
 
 `ClaudeRunner` verifies the preserved Claude 2.1.283 binary and source/copy
@@ -453,6 +468,16 @@ synthetic `cli-canary`. Core preparation requires the complete T1–T24 set,
 five repetitions, and separately supplied controller-read permission.
 Undeclared scopes fail before task content is read.
 
+The optional `conditions` field selects one of two inventories:
+`["no-md", "legacy", "current-compact"]` (the default), or
+`["no-md", "original-md"]` (the matched original-md baseline). Other combinations
+are rejected. The original producer is md 0.1.0 source commit
+`0a02ee23fa61ae503b5d858e7440f6c22bb7a196`, built into a verified pin under
+`pin_root/original`. Its recorded help replaces schema/version inspection because
+that source supports neither invocation. This is a source reconstruction, not a claim
+that its binary matches an unrecorded historical executable. `legacy` remains
+the distinct md 0.2.0 source pin; it is not an alias for `original-md`.
+
 ```sh
 python -m bench.harness --prepare-config /absolute/config.json
 python -m bench.harness --run-config /absolute/config.json \
@@ -474,7 +499,7 @@ Confirm extra usage is off separately before granting a quota-only experiment.
 For local tests, supply an explicit synthetic argv with all Claude fields null,
 or use the pinned Claude executable with an explicit loopback scripted endpoint.
 Neither mode accepts live grants. The `cli-canary` task asks for a fixed file
-mutation and uses the same three tool conditions as public trials.
+mutation and uses the same selected conditions as public trials.
 
 `guidance` separates instruction policy from the CLI condition:
 
@@ -557,7 +582,7 @@ configuration also requires its matching model's completed public pilot before
 preparation. Synthetic tests use a disposable committed corpus, not real sealed
 tasks.
 
-Preparation writes a private immutable consent audit and a frozen 360-trial
+Preparation writes a private immutable consent audit and a frozen 240- or 360-trial
 proposal. It does not contact a provider. Launch separately requires an
 identity-bound `LiveRunGrant` and matching pilot; the original consent must be
 supplied again on resume because preparation rechecks source content. Public
