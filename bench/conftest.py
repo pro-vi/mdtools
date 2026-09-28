@@ -13,6 +13,21 @@ from bench.command_policy import CliCondition, ConditionPin, build_pinned_condit
 
 
 @pytest.fixture(scope="session")
+def original_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
+    root = os.environ.get("MDTOOLS_ORIGINAL_PIN_ROOT")
+    if root:
+        payload = json.loads((Path(root) / "original/pin.json").read_bytes())
+        payload["condition"] = CliCondition(payload["condition"])
+        pin = ConditionPin(**payload)
+        verify_condition(pin)
+        return pin
+    repo = Path(__file__).resolve().parent.parent
+    cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
+    return build_pinned_condition(repo, CliCondition("original-md"),
+        tmp_path_factory.mktemp("original-cli") / "original", cargo=Path(cargo))
+
+
+@pytest.fixture(scope="session")
 def candidate_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
     """An explicitly selected current source build, never an installed binary."""
     root = os.environ.get("MDTOOLS_EDIT_PIN_ROOT")

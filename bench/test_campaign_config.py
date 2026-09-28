@@ -143,6 +143,22 @@ def test_core_config_accepts_only_complete_scope(config: CampaignConfig) -> None
         replace(core, repetitions=1)
 
 
+def test_selected_original_configuration(config: CampaignConfig, original_pin, tmp_path: Path) -> None:
+    pin_root = tmp_path.resolve() / "baseline-pins"
+    (pin_root / "original").mkdir(parents=True)
+    (pin_root / "original/pin.json").write_text(json.dumps(record_dict(original_pin)))
+    config = replace(config, conditions=("no-md", "original-md"), pin_root=str(pin_root), guidance="reference")
+    assert CampaignConfig.from_dict(record_dict(config)) == config
+    proposal = harness.configured_campaign(config, prepare_only=True)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert spec.conditions == ("no-md", "original-md")
+    assert set(spec.members) == {"T1/no-md", "T1/original-md"}
+    assert len(spec.schedule) == 2
+    for invalid in (("original-md",), ("no-md", "original-md", "legacy"), ("no-md", "unknown")):
+        with pytest.raises(RecordIntegrityError, match="selected conditions"):
+            replace(config, conditions=invalid)
+
+
 @pytest.fixture
 def core_case(config: CampaignConfig, tmp_path: Path) -> tuple[CampaignConfig, CorePreparationConsent]:
     source = tmp_path.resolve() / "synthetic-source"
@@ -197,6 +213,25 @@ def test_core_preparation_preserves_full_schedule_and_prefix(core_case: tuple) -
     assert harness.configured_campaign(core, prepare_only=True, preparation_consent=consent) == proposal
     with pytest.raises(RecordIntegrityError, match="explicit controller-read consent"):
         harness.configured_campaign(core, prepare_only=True)
+
+
+def test_two_condition_core_campaign_covers_complete_grid(core_case: tuple, original_pin, tmp_path: Path) -> None:
+    core, consent = core_case
+    pin_root = tmp_path.resolve() / "baseline-pins"
+    (pin_root / "original").mkdir(parents=True)
+    (pin_root / "original/pin.json").write_text(json.dumps(record_dict(original_pin)))
+    core = replace(core, conditions=("no-md", "original-md"), pin_root=str(pin_root), guidance="reference")
+    proposal = harness.configured_campaign(core, prepare_only=True, preparation_consent=consent)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert len(spec.schedule) == 240 and spec.prefix_length == 4
+    summary = harness.configured_campaign(core, preparation_consent=consent)
+    assert summary["complete"] and summary["backend"] == "synthetic"
+    assert not summary["core_study_complete"]
+    assert summary["grade_counts"] == {"pass": 240}
+    assert {name: cell["requested_trials"] for name, cell in summary["cells"].items()} == {"no-md": 120, "original-md": 120}
+    assert len(summary["comparisons"]) == 1
+    from bench.report import report_campaign
+    assert summary == report_campaign((Path(core.output_root) / "campaign",))
 
 
 def test_core_preparation_rejects_changed_corpus_before_output(core_case: tuple) -> None:
@@ -256,6 +291,30 @@ def test_core_worker_cannot_receive_another_tasks_expected_file(core_case: tuple
     with pytest.raises(RecordIntegrityError, match="unsupported core task contract"):
         harness.configured_campaign(core, prepare_only=True, preparation_consent=consent)
     assert not Path(core.output_root).exists()
+
+
+def test_no_change_core_packaging(core_case: tuple) -> None:
+    core, consent = core_case
+    source = Path(core.source_root)
+    reference = "bench/inputs/no-change.md"
+    (source / reference).write_bytes(b"leave exactly this\n")
+    registry = source / "bench/tasks/tasks.json"
+    rows = json.loads(registry.read_bytes())
+    task = next(row for row in rows if row["id"] == "T14")
+    task["input_files"] = [reference]
+    task["expected_output"] = reference
+    registry.write_text(json.dumps(rows))
+    revision = commit_synthetic_corpus(source)
+    objects = {path: subprocess.run(["git", "rev-parse", f"{revision}:{path}"],
+        cwd=source, check=True, capture_output=True).stdout.decode().strip() for path in CORPUS_PATHS}
+    consent = replace(consent, source_commit=revision, corpus_objects=objects)
+    proposal = harness.configured_campaign(core, prepare_only=True, preparation_consent=consent)
+    actual = Path(core.output_root) / "inputs" / reference
+    expected = Path(core.output_root) / "expected" / reference
+    assert actual.read_bytes() == expected.read_bytes() == b"leave exactly this\n"
+    assert not actual.samefile(expected)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert spec.members["T14/no-md"].input_sha256[reference] == spec.members["T14/no-md"].expected_sha256
 
 
 def test_invalid_core_policy_identifies_task_without_content(core_case: tuple) -> None:

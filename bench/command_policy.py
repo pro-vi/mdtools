@@ -6,7 +6,7 @@ PATH staging alone is not containment; the native boundary restricts execution.
 from __future__ import annotations
 
 from enum import Enum
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import io
 import json
@@ -19,15 +19,11 @@ from typing import Mapping
 from types import MappingProxyType
 import os
 import platform
+import re
 from urllib.parse import urlsplit
 
 from bench.manifest import canonical_json, require_git_revision, sha256_file, sha256_text
-
-
-class CliCondition(str, Enum):
-    NO_MD = "no-md"
-    LEGACY = "legacy"
-    CURRENT_COMPACT = "current-compact"
+from bench.trial_records import CliCondition, decode_record_json, record_dict
 
 
 class ToolGuidance(str, Enum):
@@ -43,6 +39,7 @@ UNIX_TOOLS = ("cat", "grep", "sed", "awk", "head", "tail", "wc", "tee", "mv", "c
 ORDINARY_TOOLS = (*UNIX_TOOLS, "jq", "env")
 
 SOURCE_PINS = {
+    CliCondition.ORIGINAL_MD: "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
     CliCondition.LEGACY: "4d857d2d8ab39d60613498e4a732c66a4494f4be",
     CliCondition.CURRENT_COMPACT: "3853f024eaebe5957c4f4ca60ddc109076dcd8c8",
 }
@@ -66,11 +63,13 @@ class ConditionPin:
     binary_sha256: str
     schema_sha256: str | None
     schema_path: str | None
+    help_sha256: str | None = field(default=None, metadata={"omit_if_none": True})
+    help_path: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         if not isinstance(self.condition, CliCondition):
             raise ValueError("unknown CLI condition")
-        for digest in (self.source_sha256, self.build_sha256, self.binary_sha256, self.schema_sha256):
+        for digest in (self.source_sha256, self.build_sha256, self.binary_sha256, self.schema_sha256, self.help_sha256):
             if digest is not None and (not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)):
                 raise ValueError("invalid condition digest")
 
@@ -78,7 +77,43 @@ class ConditionPin:
     def content_identity(self) -> str:
         # Locators may change without changing executable/source/schema identity.
         return sha256_text(canonical_json({key: value for key, value in asdict(self).items()
-            if key not in ("executable", "schema_path")}))
+            if key not in ("executable", "schema_path", "help_path") and
+            not (key == "help_sha256" and value is None)}))
+
+
+def _original_command_names(top_level: str) -> tuple[str, ...]:
+    section = top_level.partition("\nCommands:\n")[2].partition("\nOptions:\n")[0]
+    names = tuple(row.split()[0] for row in section.splitlines() if row.strip() and row.split()[0] != "help")
+    if not names or len(set(names)) != len(names) or any(re.fullmatch(r"[a-z]+(?:-[a-z]+)*", name) is None for name in names):
+        raise ValueError("invalid original command help")
+    return names
+
+
+def _capture_original_help(executable: str) -> bytes:
+    def read(*arguments: str) -> str:
+        return subprocess.run([executable, *arguments, "--help"], capture_output=True,
+            env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode("utf-8")
+    top_level = read()
+    return canonical_json({"top_level": top_level,
+        "commands": {name: read(name) for name in _original_command_names(top_level)}}).encode()
+
+
+def _decode_original_help(payload: bytes) -> tuple[CommandMetadata, ...]:
+    raw = decode_record_json(payload)
+    if (type(raw) is not dict or set(raw) != {"top_level", "commands"} or
+            type(raw["top_level"]) is not str or type(raw["commands"]) is not dict):
+        raise ValueError("invalid original help evidence")
+    names = _original_command_names(raw["top_level"])
+    if set(raw["commands"]) != set(names):
+        raise ValueError("original help command inventory mismatch")
+    commands = []
+    for name in names:
+        help_text = raw["commands"][name]
+        if type(help_text) is not str or not help_text.startswith(f"Usage: md {name} "):
+            raise ValueError("invalid original command synopsis")
+        mutating = any("--in-place" in line.split() for line in help_text.splitlines())
+        commands.append(CommandMetadata(name, "mutation" if mutating else "query", ""))
+    return tuple(commands)
 
 
 def decode_schema(payload: bytes, condition: CliCondition) -> tuple[CommandMetadata, ...]:
@@ -135,22 +170,41 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
     if not executable.is_file() or not os.access(executable, os.X_OK) or sha256_file(executable) != pin.binary_sha256:
         raise ValueError("condition binary digest mismatch")
     if pin.condition == CliCondition.NO_MD:
-        if executable.read_bytes() != UNAVAILABLE_MD or pin.schema_sha256 is not None or pin.schema_path is not None or pin.source_commit is not None:
+        if executable.read_bytes() != UNAVAILABLE_MD or any(value is not None for value in
+                (pin.schema_sha256, pin.schema_path, pin.source_commit, pin.help_sha256, pin.help_path)):
             raise ValueError("invalid unavailable-md condition")
         if pin.source_sha256 != pin.binary_sha256 or pin.build_sha256 != pin.binary_sha256:
             raise ValueError("unavailable-md content identity mismatch")
         return ()
     expected_source = compact_source_commit if pin.condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[pin.condition]
-    if pin.source_commit != expected_source or pin.schema_path is None:
+    if pin.source_commit != expected_source:
         raise ValueError("condition source pin mismatch")
-    payload = Path(pin.schema_path).resolve(strict=True).read_bytes()
-    if hashlib.sha256(payload).hexdigest() != pin.schema_sha256:
-        raise ValueError("stored schema digest mismatch")
-    build = json.loads(Path(pin.schema_path).resolve(strict=True).with_name("build.json").read_bytes())
+    original = pin.condition == CliCondition.ORIGINAL_MD
+    if original:
+        if pin.help_path is None or pin.help_sha256 is None or pin.schema_path is not None or pin.schema_sha256 is not None:
+            raise ValueError("original producer requires help evidence and no schema")
+        evidence_path, evidence_digest = Path(pin.help_path).resolve(strict=True), pin.help_sha256
+    else:
+        if pin.schema_path is None or pin.help_path is not None or pin.help_sha256 is not None:
+            raise ValueError("schema producer requires schema evidence and no help receipt")
+        evidence_path, evidence_digest = Path(pin.schema_path).resolve(strict=True), pin.schema_sha256
+    payload = evidence_path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != evidence_digest:
+        raise ValueError("stored help digest mismatch" if original else "stored schema digest mismatch")
+    build = decode_record_json(evidence_path.with_name("build.json").read_bytes())
     if not isinstance(build, dict) or sha256_text(canonical_json(build)) != pin.build_sha256 or build.get("source_sha256") != pin.source_sha256:
         raise ValueError("condition source/build digest mismatch")
+    if original and (set(build) != {"argv", "environment", "cargo", "rustc", "source_commit", "source_sha256", "lock_sha256"} or
+            any(type(build[name]) is not str or not build[name] for name in build if name != "argv") or
+            build["argv"] != ["cargo", "build", "--locked", "--release", "--bin", "md"]):
+        raise ValueError("invalid original build receipt")
     if build.get("source_commit", SOURCE_PINS[pin.condition]) != expected_source:
         raise ValueError("condition build source commit mismatch")
+    if original:
+        commands = _decode_original_help(payload)
+        if _capture_original_help(str(executable)) != payload:
+            raise ValueError("runtime original help mismatch")
+        return commands
     actual = subprocess.run([str(executable), "--json", "schema"], capture_output=True,
         env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout
     if actual != payload:
@@ -167,14 +221,15 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
                            *, cargo: Path, compact_source_commit: str | None = None) -> ConditionPin:
     """Build a pinned Git source export; never change the active checkout."""
     if condition not in SOURCE_PINS:
-        raise ValueError("only legacy/current have source builds")
+        raise ValueError("unavailable-md has no source build")
     if compact_source_commit is not None:
         require_git_revision(compact_source_commit)
     source_commit = compact_source_commit if condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[condition]
     resolved = subprocess.run(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
     if resolved != source_commit:
         raise ValueError("source selection is not the exact resolved commit")
-    archive = subprocess.run(["git", "archive", source_commit, "Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches"],
+    source_paths = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs") if condition == CliCondition.ORIGINAL_MD else ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
+    archive = subprocess.run(["git", "archive", source_commit, *source_paths],
         cwd=repo, capture_output=True, check=True).stdout
     output = output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -203,13 +258,21 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     executable = output / "md"
     shutil.copyfile(source / "target/release/md", executable)
     executable.chmod(0o500)
-    schema = subprocess.run([str(executable), "--json", "schema"], capture_output=True, check=True, timeout=30).stdout
-    decode_schema(schema, condition)
-    _write_pin_file(output / "schema.json", schema)
     _write_pin_file(output / "build.json", canonical_json(build).encode())
-    pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
-        sha256_text(canonical_json(build)), sha256_file(executable), hashlib.sha256(schema).hexdigest(), str(output / "schema.json"))
-    _write_pin_file(output / "pin.json", canonical_json(asdict(pin)).encode())
+    if condition == CliCondition.ORIGINAL_MD:
+        help_payload = _capture_original_help(str(executable))
+        _decode_original_help(help_payload)
+        _write_pin_file(output / "help.json", help_payload)
+        pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
+            sha256_text(canonical_json(build)), sha256_file(executable), None, None,
+            hashlib.sha256(help_payload).hexdigest(), str(output / "help.json"))
+    else:
+        schema = subprocess.run([str(executable), "--json", "schema"], capture_output=True, check=True, timeout=30).stdout
+        decode_schema(schema, condition)
+        _write_pin_file(output / "schema.json", schema)
+        pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
+            sha256_text(canonical_json(build)), sha256_file(executable), hashlib.sha256(schema).hexdigest(), str(output / "schema.json"))
+    _write_pin_file(output / "pin.json", canonical_json(record_dict(pin)).encode())
     verify_condition(pin, compact_source_commit=compact_source_commit)
     return pin
 
@@ -243,8 +306,7 @@ def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str
     if sha256_file(executable) != pin.binary_sha256:
         raise ValueError("staged condition binary digest mismatch")
     executable.chmod(0o500)
-    return ConditionPin(pin.condition, str(executable), pin.source_commit, pin.source_sha256,
-        pin.build_sha256, pin.binary_sha256, pin.schema_sha256, pin.schema_path)
+    return replace(pin, executable=str(executable))
 
 
 def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:

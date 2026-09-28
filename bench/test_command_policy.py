@@ -15,6 +15,91 @@ from bench.command_policy import (CliCondition, ORDINARY_TOOLS,
 from bench.harness import ReadRequest, exercise_cli_examples, replay_read_pair
 
 
+def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
+    from bench.command_policy import ToolGuidance
+    from bench.trial_records import AttemptKey
+    pin = original_pin
+    assert pin.source_commit == "0a02ee23fa61ae503b5d858e7440f6c22bb7a196"
+    assert pin.schema_sha256 is None and pin.schema_path is None
+    assert pin.help_sha256 and pin.help_path
+    commands = verify_condition(pin)
+    assert len(commands) == 18
+    assert {item.name for item in commands if item.kind == "mutation"} == {
+        "replace-section", "delete-section", "replace-block", "insert-block",
+        "delete-block", "set", "set-task", "move-section"}
+    staged = stage_condition(pin, tmp_path / "bin", toolkit=resolve_toolkit())
+    assert staged.content_identity == pin.content_identity
+    assert verify_condition(staged) == commands
+    assert AttemptKey("0" * 64, "synthetic", "original-md", 0, 0).condition == "original-md"
+    reference = tool_reference(staged, guidance=ToolGuidance.REFERENCE)
+    assert "md outline" in reference and "md set-task" in reference
+    assert "md schema" not in reference
+    examples = exercise_cli_examples(pin, output=tmp_path / "examples")
+    assert examples["committed_mutations"] == 0
+
+
+def test_original_inspection_does_not_call_schema_or_version(original_pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    calls = []
+    run = command_policy.subprocess.run
+    def observe(argv, *args, **kwargs):
+        calls.append(argv)
+        return run(argv, *args, **kwargs)
+    monkeypatch.setattr(command_policy.subprocess, "run", observe)
+    assert verify_condition(original_pin)
+    assert calls and all(argv[-1] == "--help" for argv in calls)
+    assert not any("schema" in argv or "--version" in argv for argv in calls)
+
+
+@pytest.mark.parametrize("field", ["binary_sha256", "source_sha256", "build_sha256", "help_sha256"])
+def test_original_pin_rejects_changed_evidence(original_pin, field: str) -> None:
+    with pytest.raises(ValueError):
+        verify_condition(replace(original_pin, **{field: "0" * 64}))
+
+
+def test_original_producer_cannot_be_relabelled_or_lose_help(original_pin) -> None:
+    with pytest.raises(ValueError, match="source pin mismatch"):
+        verify_condition(replace(original_pin, condition=CliCondition.LEGACY))
+    with pytest.raises(ValueError, match="help evidence"):
+        verify_condition(replace(original_pin, help_sha256=None, help_path=None))
+
+
+def test_original_rejects_rehashed_but_false_help(original_pin, tmp_path: Path) -> None:
+    from bench.manifest import canonical_json, sha256_text
+    import shutil
+    evidence = json.loads(Path(original_pin.help_path).read_bytes())
+    evidence["commands"]["outline"] += "\nInvented capability.\n"
+    payload = canonical_json(evidence)
+    (tmp_path / "help.json").write_text(payload)
+    shutil.copyfile(Path(original_pin.help_path).with_name("build.json"), tmp_path / "build.json")
+    forged = replace(original_pin, help_path=str(tmp_path / "help.json"), help_sha256=sha256_text(payload))
+    with pytest.raises(ValueError, match="runtime original help mismatch"):
+        verify_condition(forged)
+
+
+def test_original_requires_explicit_build_source(original_pin, tmp_path: Path) -> None:
+    from bench.manifest import canonical_json, sha256_text
+    import shutil
+    build = json.loads(Path(original_pin.help_path).with_name("build.json").read_bytes())
+    build.pop("source_commit")
+    (tmp_path / "build.json").write_text(canonical_json(build))
+    shutil.copyfile(original_pin.help_path, tmp_path / "help.json")
+    forged = replace(original_pin, help_path=str(tmp_path / "help.json"), build_sha256=sha256_text(canonical_json(build)))
+    with pytest.raises(ValueError, match="original build receipt"):
+        verify_condition(forged)
+
+
+def test_schema_backed_pin_identity_is_unchanged(cli_pins: dict) -> None:
+    from bench.manifest import canonical_json, sha256_text
+    from bench.trial_records import record_dict
+    for pin in cli_pins.values():
+        old = json.loads(Path(pin.schema_path).with_name("pin.json").read_bytes())
+        assert record_dict(pin) == old
+        old.pop("executable")
+        old.pop("schema_path")
+        assert pin.content_identity == sha256_text(canonical_json(old))
+
+
 def test_explicit_source_selection_cannot_relabel_an_old_build(cli_pins, tmp_path: Path) -> None:
     pin = cli_pins[CliCondition.CURRENT_COMPACT]
     expected = pin.source_commit

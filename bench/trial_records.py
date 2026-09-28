@@ -7,6 +7,7 @@ records describe one attempt; historical benchmark booleans are not accepted.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
+from enum import Enum
 import json
 import math
 from types import MappingProxyType
@@ -14,7 +15,17 @@ from typing import Mapping, Sequence, Union
 
 
 SCHEMA = "mdtools.cli-eval/1"
-CONDITIONS = ("no-md", "legacy", "current-compact")
+
+
+class CliCondition(str, Enum):
+    NO_MD = "no-md"
+    LEGACY = "legacy"
+    CURRENT_COMPACT = "current-compact"
+    ORIGINAL_MD = "original-md"
+
+
+# The existing comparison's default inventory is not the set of known labels.
+CONDITIONS = (CliCondition.NO_MD.value, CliCondition.LEGACY.value, CliCondition.CURRENT_COMPACT.value)
 BACKENDS = ("synthetic", "claude_cli")
 INFRASTRUCTURE_REASONS = (
     "transient_transport", "transient_startup", "authentication_error",
@@ -122,7 +133,7 @@ class AttemptKey:
     def __post_init__(self) -> None:
         require_digest(self.experiment_id, "experiment identity")
         require_text(self.task_id, "task id")
-        if self.condition not in CONDITIONS:
+        if self.condition not in tuple(condition.value for condition in CliCondition):
             raise RecordIntegrityError("unknown condition")
         require_index(self.repetition, "repetition")
         require_index(self.ordinal, "attempt ordinal")

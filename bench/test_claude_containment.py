@@ -107,6 +107,21 @@ def test_native_selected_md_and_other_condition_denied(tmp_path: Path, cli_pins:
 
 
 @NATIVE
+def test_native_original_task_edit_and_external_binary_denial(tmp_path: Path, original_pin) -> None:
+    boundary = boundary_at(tmp_path.resolve() / "attempt", original_pin)
+    document = boundary.workspace / "fixtures/input.md"
+    before = b"# Checklist\n\n- [ ] selected task\n"
+    document.write_bytes(before)
+    queried = shell(boundary, "md tasks input.md --json")
+    assert queried.returncode == 0, queried.stderr
+    location = json.loads(queried.stdout)["results"][0]["tasks"][0]["loc"]
+    edited = shell(boundary, "md set-task --status done " + shlex.quote(location) + " input.md --in-place")
+    assert edited.returncode == 0, edited.stderr
+    assert document.read_bytes() == before.replace(b"[ ]", b"[x]")
+    assert shell(boundary, shlex.quote(original_pin.executable) + " --help").returncode != 0
+
+
+@NATIVE
 def test_native_current_read_stdin_and_guarded_patch(tmp_path: Path, cli_pins: dict) -> None:
     boundary = boundary_at(tmp_path.resolve() / "attempt", cli_pins[CliCondition.CURRENT_COMPACT])
     document = boundary.workspace / "fixtures/input.md"

@@ -15,11 +15,21 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from bench.trial_records import (BACKENDS, CONDITIONS, SCHEMA, AttemptKey, RecordIntegrityError,
+from bench.trial_records import (BACKENDS, CONDITIONS, SCHEMA, CliCondition, AttemptKey, RecordIntegrityError,
     record_dict, require_digest, require_artifact_path, require_quantity, require_text)
 
 CORE_TASK_IDS = tuple(f"T{n}" for n in range(1, 25))
 CORPUS_PATHS = ("bench/tasks", "bench/inputs", "bench/expected", "bench/holdout")
+
+
+def selected_conditions(value: object) -> tuple[str, ...]:
+    """Admit a declared comparison, not every producer known to the reader."""
+    if type(value) is not tuple or any(type(name) is not str for name in value) or len(set(value)) != len(value):
+        raise RecordIntegrityError("invalid selected conditions")
+    for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value)):
+        if set(value) == set(inventory):
+            return inventory
+    raise RecordIntegrityError("unsupported selected conditions")
 
 
 def sha256_file(path: str | Path) -> str:
@@ -61,10 +71,12 @@ class CampaignConfig:
     attempt_usd: float
     campaign_usd: float
     compact_source_commit: str | None = None
+    conditions: tuple[str, ...] = CONDITIONS
 
     def __post_init__(self) -> None:
         from bench.command_policy import ClaudeRunner, ToolGuidance
         ToolGuidance(self.guidance)
+        selected_conditions(self.conditions)
         if self.compact_source_commit is not None:
             require_git_revision(self.compact_source_commit)
         if (type(self.task_ids) is not tuple or not self.task_ids or
@@ -104,10 +116,13 @@ class CampaignConfig:
     @classmethod
     def from_dict(cls, raw: object) -> CampaignConfig:
         expected = {entry.name for entry in fields(cls)}
-        if type(raw) is not dict or set(raw) not in (expected, expected - {"compact_source_commit"}):
+        if (type(raw) is not dict or not expected - {"compact_source_commit", "conditions"} <= set(raw)
+                or not set(raw) <= expected):
             raise RecordIntegrityError("missing/unknown campaign config fields")
         payload = dict(raw)
-        for name in ("task_ids", "command"):
+        for name in ("task_ids", "command", "conditions"):
+            if name not in payload:
+                continue
             if type(payload[name]) is not list:
                 raise RecordIntegrityError("config scope and argv must be arrays")
             payload[name] = tuple(payload[name])
@@ -356,12 +371,29 @@ class CampaignSpec:
             raise RecordIntegrityError("schedule/member mismatch")
         tasks = {entry[0] for entry in self.schedule}
         repetitions = {entry[2] for entry in self.schedule}
+        conditions = self.conditions
+        width = len(conditions)
         if sorted(repetitions) != list(range(len(repetitions))) or set(self.schedule) != {
-                (task, condition, repetition) for task in tasks for condition in CONDITIONS for repetition in repetitions}:
+                (task, condition, repetition) for task in tasks for condition in conditions for repetition in repetitions}:
             raise RecordIntegrityError("campaign requires complete task/condition/repetition schedule")
-        if any(len({(entry[0], entry[2]) for entry in self.schedule[index:index + 3]}) != 1
-               for index in range(0, len(self.schedule), 3)):
+        if any(len({(entry[0], entry[2]) for entry in self.schedule[index:index + width]}) != 1
+               for index in range(0, len(self.schedule), width)):
             raise RecordIntegrityError("condition order must stay inside serial trial blocks")
+        shared_runtime = ("executable_sha256", "dependency_lock_sha256", "harness_sha256", "grader_sha256",
+            "grader_version", "toolkit_sha256", "runner_version", "runner_source_sha256", "runner_pin_sha256",
+            "runner_configuration_sha256", "launcher_sha256", "profile_sha256", "limits", "retry_allowance",
+            "interpreter", "platform_identity")
+        for field_name in shared_runtime:
+            if len({canonical_json(record_dict(getattr(member, field_name))) for member in members.values()}) != 1:
+                raise RecordIntegrityError("campaign shared runtime mismatch: " + field_name)
+        if len({member.command[1:] for member in members.values()}) != 1:
+            raise RecordIntegrityError("campaign shared runner arguments mismatch")
+        for task in tasks:
+            group = [members[self.member_name(task, condition)] for condition in conditions]
+            for field_name in ("task_sha256", "input_sha256", "support_sha256", "expected_sha256",
+                               "expected_stdout_sha256", "answer_policy_sha256"):
+                if len({canonical_json(record_dict(getattr(member, field_name))) for member in group}) != 1:
+                    raise RecordIntegrityError("campaign shared task contract mismatch: " + field_name)
         if type(self.prefix_length) is not int or not 0 <= self.prefix_length <= len(self.schedule):
             raise RecordIntegrityError("invalid prefix length")
         for name in ("grant_usd", "reservation_usd"):
@@ -370,11 +402,15 @@ class CampaignSpec:
             raise RecordIntegrityError("budget requires grant and per-attempt reservation")
         if self.core_study:
             expected = {(task, condition, repetition) for task in CORE_TASK_IDS
-                        for condition in CONDITIONS for repetition in range(5)}
-            prefix = {(task, condition, 0) for task in ("T14", "T23") for condition in CONDITIONS}
-            if set(self.schedule) != expected or self.prefix_length != 6 or set(self.schedule[:6]) != prefix:
-                raise RecordIntegrityError("core study requires all 360 trials and six-entry prefix")
+                        for condition in conditions for repetition in range(5)}
+            prefix = {(task, condition, 0) for task in ("T14", "T23") for condition in conditions}
+            if set(self.schedule) != expected or self.prefix_length != len(prefix) or set(self.schedule[:len(prefix)]) != prefix:
+                raise RecordIntegrityError(f"core study requires all {len(expected)} selected trials and {len(prefix)}-entry contract prefix")
         object.__setattr__(self, "members", MappingProxyType(members))
+
+    @property
+    def conditions(self) -> tuple[str, ...]:
+        return selected_conditions(tuple(dict.fromkeys(entry[1] for entry in self.schedule)))
 
     @staticmethod
     def member_name(task_id: str, condition: str) -> str:
@@ -415,12 +451,14 @@ class CampaignSpec:
 
 
 def serial_schedule(task_ids: tuple[str, ...], *, repetitions: int = 5,
-                    seed: int = 1729, core_study: bool = False) -> tuple[tuple[str, str, int], ...]:
+                    seed: int = 1729, core_study: bool = False,
+                    conditions: tuple[str, ...] = CONDITIONS) -> tuple[tuple[str, str, int], ...]:
     """Freeze randomized condition order within task/repetition blocks."""
     if type(task_ids) is not tuple or not task_ids or any(type(task) is not str for task in task_ids) or len(set(task_ids)) != len(task_ids):
         raise RecordIntegrityError("unique task IDs required")
     if type(repetitions) is not int or repetitions <= 0 or type(seed) is not int or seed < 0:
         raise RecordIntegrityError("invalid schedule settings")
+    conditions = selected_conditions(conditions)
     for task_id in task_ids:
         require_artifact_path(task_id)
     blocks = [(task, repetition) for repetition in range(repetitions) for task in task_ids]
@@ -432,7 +470,7 @@ def serial_schedule(task_ids: tuple[str, ...], *, repetitions: int = 5,
     rng = random.Random(seed)
     schedule = []
     for task, repetition in blocks:
-        order = list(CONDITIONS)
+        order = list(conditions)
         rng.shuffle(order)
         schedule.extend((task, condition, repetition) for condition in order)
     return tuple(schedule)
@@ -474,8 +512,9 @@ class LiveRunGrant:
             raise RecordIntegrityError("explicit granted task IDs required")
         for task in self.task_ids:
             require_artifact_path(task)
-        if type(self.conditions) is not tuple or len(self.conditions) != 3 or any(type(condition) is not str for condition in self.conditions) or set(self.conditions) != set(CONDITIONS):
-            raise RecordIntegrityError("grant requires exactly three conditions")
+        selected_conditions(self.conditions)
+        if self.phase == "prompt_comparison" and set(self.conditions) != set(CONDITIONS):
+            raise RecordIntegrityError("prompt comparison requires its three-condition design")
         if type(self.repetitions) is not tuple or not self.repetitions:
             raise RecordIntegrityError("explicit granted repetitions required")
         for repetition in self.repetitions:
@@ -511,15 +550,15 @@ class LiveRunGrant:
             raise RecordIntegrityError("live grant trial scope mismatch")
         core_ids = set(CORE_TASK_IDS)
         if self.phase == "canary":
-            if len(self.task_ids) != 1 or set(self.task_ids) & core_ids or self.repetitions != (0,) or self.max_attempts != 3 or spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values()):
-                raise RecordIntegrityError("canary grant requires three synthetic trials and zero retries")
+            if len(self.task_ids) != 1 or set(self.task_ids) & core_ids or self.repetitions != (0,) or self.max_attempts != len(self.conditions) or spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values()):
+                raise RecordIntegrityError("canary grant requires one synthetic trial per condition and zero retries")
         elif self.phase in ("public_pilot", "prompt_comparison"):
             if set(self.task_ids) != {"T1", "T2", "T10"} or self.repetitions != (0,) or spec.core_study:
-                raise RecordIntegrityError("public pilot grant requires exactly nine T1/T2/T10 trials")
+                raise RecordIntegrityError("public pilot grant requires exactly T1/T2/T10 across its selected conditions")
             if self.phase == "prompt_comparison" and (self.max_attempts != 9 or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("prompt comparison requires nine trials and zero retries per profile")
         elif not spec.core_study or set(self.task_ids) != core_ids or self.repetitions != tuple(range(5)) or not self.core_contract_risk_acknowledged:
-            raise RecordIntegrityError("core grant requires 360 trials and explicit T14/T23 contract-risk acknowledgment")
+            raise RecordIntegrityError("core grant requires all selected core trials and explicit T14/T23 contract-risk acknowledgment")
         maximum = len(spec.schedule) + sum(spec.retry_allowance((spec.identity, *entry)) for entry in spec.schedule)
         if self.max_attempts > maximum:
             raise RecordIntegrityError("grant attempts exceed frozen retry policy")

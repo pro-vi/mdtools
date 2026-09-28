@@ -15,7 +15,7 @@ from bench.agg_util import (MEASUREMENTS, TrialView, can_reserve_estimated_usd, 
                             measurement_coverage, pass_at_1_mean)
 from bench.manifest import CampaignSpec, canonical_json, sha256_file
 from bench.stats import hierarchical_bootstrap_ci
-from bench.trial_records import (AttemptStart, AttemptResult, CONDITIONS, RecordIntegrityError,
+from bench.trial_records import (AttemptStart, AttemptResult, CliCondition, RecordIntegrityError,
     AttemptKey, admission_fault, derive_trial_disposition, record_dict)
 
 
@@ -67,8 +67,10 @@ def summarize(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[At
     missing = [list(view.trial[1:]) for view in views if view.disposition.kind not in terminal]
     complete = not missing and not faults
     cells = {}
+    conditions = campaign.conditions if campaign else tuple(
+        condition.value for condition in CliCondition if any(trial[2] == condition.value for trial in schedule))
     result_by_key = {result.key: result for result in results}
-    for condition in CONDITIONS:
+    for condition in conditions:
         cell = [view for view in views if view.trial[2] == condition]
         selected = [result_by_key[view.disposition.selected] for view in cell if view.disposition.selected in result_by_key]
         graded = [result for result in selected if result.grade.kind in ("pass", "fail")]
@@ -89,8 +91,9 @@ def summarize(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[At
             {"source_commit": source, "binary_sha256": binary}
             for source, binary in sorted(identities, key=lambda item: (item[0] or "", item[1] or ""))]
     comparisons = []
-    if complete and all(cells[condition]["requested_trials"] for condition in CONDITIONS):
-        for a, b in (("legacy", "no-md"), ("current-compact", "no-md"), ("current-compact", "legacy")):
+    if complete and campaign and all(cells[condition]["requested_trials"] for condition in conditions):
+        pairs = [(conditions[right], conditions[left]) for right in range(1, len(conditions)) for left in range(right)]
+        for a, b in pairs:
             settings = next(iter(campaign.members.values())).statistical_settings if campaign else {"seed": 1729, "reps": 10000}
             comparisons.append({"condition_a": a, "condition_b": b,
                 "workflow_success_difference": asdict(hierarchical_bootstrap_ci(
@@ -101,7 +104,7 @@ def summarize(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[At
     return {"schema": "mdtools.cli-eval/1", "record": "campaign_report", "experiment_id": schedule[0][0] if schedule else None,
         "complete": complete, "exit_code": 0 if complete else 1,
         "comparative_performance_eligible": complete and bool(comparisons),
-        "core_study_complete": bool(complete and campaign and campaign.core_study and len(views) == 360 and
+        "core_study_complete": bool(complete and campaign and campaign.core_study and len(views) == len(campaign.schedule) and
             all(next(result for result in view.attempts if result.key == view.disposition.selected).live_study_evidence for view in views)),
         "faults": faults, "missing_or_unresolved_trials": missing, "cells": cells,
         "execution_counts": dict(Counter(result.execution.kind for result in results)),
@@ -167,7 +170,7 @@ def report_campaign(bundles: Sequence[Path]) -> dict[str, object]:
                     "effort": configuration.effort, "thinking_policy": configuration.thinking_policy})
     summary.update(metadata)
     summary["source_mismatches"] = mismatches
-    formats = {condition: {} for condition in CONDITIONS}
+    formats = {condition: {} for condition in spec.conditions}
     by_name = {campaign_attempt_name(result.key): result for result in results}
     for bundle in bundles:
         for path in (_root(bundle) / "attempts").iterdir():

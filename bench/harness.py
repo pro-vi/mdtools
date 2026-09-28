@@ -35,10 +35,10 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, CampaignConfig, CampaignSpec,
-    CorePreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json, sha256_file, sha256_text, serial_schedule)
+    CorePreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json, sha256_file, sha256_text, serial_schedule, selected_conditions)
 from bench.neutral_scorer import (GRADER_VERSION, SubmissionFormat, StructuralDiffPolicy,
     answer_instructions, answer_policy_snapshot, grade_submission, validate_expected, validate_policy)
-from bench.trial_records import (SCHEMA, AttemptKey, AttemptStart, AttemptResult,
+from bench.trial_records import (SCHEMA, CONDITIONS, AttemptKey, AttemptStart, AttemptResult,
     ClaudeEvent, ExecutionOutcome, Grade, PermissionDenial, RecordIntegrityError,
     RunReceipt, ToolCall, ToolResult, Usage, admission_fault, decode_record_json,
     derive_trial_disposition, model_identity_fault, permission_fault, record_dict, require_index, require_quantity, require_text)
@@ -529,13 +529,15 @@ def exercise_cli_examples(pin: ConditionPin, *, output: Path, compact_source_com
     if pin.condition == CliCondition.NO_MD:
         if run(["--help"])["exit_code"] != 1:
             raise ValueError("unavailable-md stub did not exit unavailable")
-    elif pin.condition == CliCondition.LEGACY:
-        # Recipe names must exist in this binary's producer schema.
-        if not {"schema", "outline", "section"}.issubset({item.name for item in commands}):
-            raise ValueError("legacy examples require absent producer command")
-        for argv in (["--json", "schema"], ["outline", filename], ["--json", "outline", filename], ["section", "Heading", filename]):
+    elif pin.condition in (CliCondition.LEGACY, CliCondition.ORIGINAL_MD):
+        if not {"outline", "section"}.issubset({item.name for item in commands}):
+            raise ValueError("section examples require absent producer command")
+        recipes = [["outline", filename], ["--json", "outline", filename], ["section", "Heading", filename]]
+        if pin.condition == CliCondition.LEGACY:
+            recipes.insert(0, ["--json", "schema"])
+        for argv in recipes:
             if run(argv)["exit_code"] != 0:
-                raise ValueError("legacy example failed")
+                raise ValueError("section example failed")
     else:
         if not {"schema", "map", "query", "read", "patch"}.issubset({item.name for item in commands}):
             raise ValueError("current examples require absent producer command")
@@ -1398,12 +1400,11 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
     No corpus discovery, provider call or launch authority is provided here.
     Every supplied task must already be authorized to read.
     """
-    if set(conditions) != {condition.value for condition in CliCondition}:
-        raise RecordIntegrityError("campaign requires all three explicit conditions")
+    inventory = selected_conditions(tuple(conditions))
     if any(not isinstance(pin, ConditionPin) or pin.condition.value != name for name, pin in conditions.items()):
         raise RecordIntegrityError("condition pin contradicts campaign name")
     task_ids = tuple(task.id for task in tasks)
-    schedule = serial_schedule(task_ids, repetitions=repetitions, seed=seed, core_study=core_study)
+    schedule = serial_schedule(task_ids, repetitions=repetitions, seed=seed, core_study=core_study, conditions=inventory)
     members = {}
     for task in tasks:
         for condition, pin in conditions.items():
@@ -1411,7 +1412,7 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
                 command=command, results_dir=results_dir, condition=pin, event_format=event_format,
                 timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
             members[CampaignSpec.member_name(task.id, condition)] = prepared.spec
-    return CampaignSpec(members, schedule, 6 if core_study else 0, grant_usd, reservation_usd, core_study)
+    return CampaignSpec(members, schedule, 2 * len(inventory) if core_study else 0, grant_usd, reservation_usd, core_study)
 
 
 def _load_campaign(directory: Path) -> CampaignSpec:
@@ -1487,15 +1488,17 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
     prior, starts, results, faults = load_campaign_bundles((bundle,))
     if prior.identity != prerequisite_experiment_id or faults:
         raise RecordIntegrityError("live prerequisite identity/fault mismatch")
+    if prior.conditions != spec.conditions:
+        raise RecordIntegrityError("live prerequisite selected conditions mismatch")
     from bench.report import trial_views
     views = trial_views(tuple((prior.identity, *entry) for entry in prior.schedule), starts, results, campaign=prior)
     prior_ids = {entry[0] for entry in prior.schedule}
     if phase in ("public_pilot", "prompt_comparison"):
-        if len(prior_ids) != 1 or prior_ids & set(CORE_TASK_IDS) or len(views) != 3 or len(starts) != 3 or any(
+        if len(prior_ids) != 1 or prior_ids & set(CORE_TASK_IDS) or len(views) != len(spec.conditions) or len(starts) != len(spec.conditions) or any(
                 member.retry_allowance != 0 for member in prior.members.values()) or any(not view.workflow_success for view in views):
-            raise RecordIntegrityError("public pilot requires three successful zero-retry canaries")
-    elif prior_ids != {"T1", "T2", "T10"} or len(views) != 9:
-        raise RecordIntegrityError("core study requires the separate nine-trial public pilot")
+            raise RecordIntegrityError("public pilot requires one successful zero-retry canary per condition")
+    elif prior_ids != {"T1", "T2", "T10"} or len(views) != 3 * len(spec.conditions):
+        raise RecordIntegrityError("core study requires the separate complete public pilot")
     if any(view.disposition.kind not in ("succeeded", "task_failed", "operational_failed") for view in views) or any(
             result.usage.estimated_usd is None for result in results) or len(results) != len(starts):
         raise RecordIntegrityError("live prerequisite completion/cost is unresolved")
@@ -1569,7 +1572,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
     by_task = {task.id: task for task in tasks}
     if len(by_task) != len(tasks) or set(by_task) != {entry[0] for entry in spec.schedule}:
         raise RecordIntegrityError("campaign task inventory changed")
-    if set(conditions) != {condition.value for condition in CliCondition}:
+    if set(conditions) != set(spec.conditions):
         raise RecordIntegrityError("campaign condition inventory changed")
     directory = _root(results_dir)
     if not directory.exists():
@@ -1666,10 +1669,16 @@ def offline_exercise(results_dir: Path) -> AttemptResult:
             command=[str(Path(sys.executable).resolve()), "-I", "-c", script], results_dir=results_dir)
 
 
-def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = None) -> dict[str, ConditionPin]:
-    """Load both explicit producer receipts; never fall back to installed md."""
-    conditions = {}
-    for name, condition in (("legacy", CliCondition.LEGACY), ("current", CliCondition.CURRENT_COMPACT)):
+def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = None,
+                        conditions: tuple[str, ...] = CONDITIONS) -> dict[str, ConditionPin]:
+    """Load only the declared producers; never fall back to installed md."""
+    pins = {}
+    directories = {CliCondition.LEGACY: "legacy", CliCondition.CURRENT_COMPACT: "current", CliCondition.ORIGINAL_MD: "original"}
+    for value in selected_conditions(conditions):
+        condition = CliCondition(value)
+        if condition == CliCondition.NO_MD:
+            continue
+        name = directories[condition]
         payload = decode_record_json(_read_source(_root(pin_root), name + "/pin.json"))
         if type(payload) is not dict:
             raise RecordIntegrityError("malformed condition pin")
@@ -1678,8 +1687,8 @@ def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = N
         verify_condition(pin, compact_source_commit=compact_source_commit)
         if pin.condition != condition:
             raise RecordIntegrityError("wrong explicit condition pin")
-        conditions[condition.value] = pin
-    return conditions
+        pins[condition.value] = pin
+    return pins
 
 
 def offline_campaign(results_dir: Path, pin_root: Path, *, stop_after: int | None = None) -> dict[str, object]:
@@ -1765,7 +1774,8 @@ def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) 
         expected_paths = {task.expected_output for task in tasks.values()}
         for task in tasks.values():
             context = task.id + ": worker_references"
-            if any(reference in expected_paths for reference in [*task.input_files, *(task.support_files or [])]):
+            if any(reference in expected_paths and not reference == task.expected_output == task.input_files[0]
+                   for reference in [*task.input_files, *(task.support_files or [])]):
                 raise ValueError("worker reference aliases expected answer")
     except (ValueError, TypeError, KeyError, RecordIntegrityError):
         # Task text and expected values must never escape via parser errors.
@@ -1810,7 +1820,8 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
                 raise RecordIntegrityError("changed packaged task bytes; new output directory required")
         else:
             _write_private(path, content)
-    conditions = load_condition_pins(Path(config.pin_root), compact_source_commit=config.compact_source_commit)
+    conditions = load_condition_pins(Path(config.pin_root), compact_source_commit=config.compact_source_commit,
+                                     conditions=config.conditions)
     stub = root / "stub"
     if not stub.exists():
         conditions["no-md"] = stage_condition(None, stub, toolkit=resolve_toolkit())
@@ -1843,6 +1854,8 @@ def configured_campaign(config: CampaignConfig, *, prepare_only: bool = False,
         if prerequisite_bundle is None:
             raise RecordIntegrityError("live core preparation requires its public pilot prerequisite")
         prior = _load_campaign(_root(prerequisite_bundle))
+        if prior.conditions != selected_conditions(config.conditions):
+            raise RecordIntegrityError("core preparation prerequisite selected conditions mismatch")
         assert_prerequisite(prior, phase="core_study", bundle=prerequisite_bundle,
             prerequisite_experiment_id=prior.identity)
         for member in prior.members.values():

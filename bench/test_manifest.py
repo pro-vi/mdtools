@@ -75,3 +75,54 @@ def test_one_model_identity_binds_explicit_thinking_policy_without_required_effo
     assert replace(haiku, thinking_policy="thinking-disabled").identity != haiku.identity
     with pytest.raises(RecordIntegrityError):
         replace(haiku, thinking_policy=None)
+
+
+def test_selected_condition_grid() -> None:
+    from bench.manifest import CORE_TASK_IDS, CampaignSpec, serial_schedule
+    conditions = ("no-md", "original-md")
+    schedule = serial_schedule(CORE_TASK_IDS, core_study=True, conditions=conditions)
+    members = {f"{task}/{condition}": replace(synthetic_spec(), task_sha256=sha256_text(task))
+               for task in CORE_TASK_IDS for condition in conditions}
+    spec = CampaignSpec(members, schedule, prefix_length=4, core_study=True)
+    assert spec.conditions == conditions and len(schedule) == 240
+    assert set(schedule[:4]) == {(task, condition, 0) for task in ("T14", "T23") for condition in conditions}
+    assert all(len({(task, repetition) for task, _, repetition in schedule[index:index+2]}) == 1
+               for index in range(0, len(schedule), 2))
+    assert CampaignSpec.from_dict(record_dict(spec)).identity == spec.identity
+    for change in ({"schedule": schedule[:-1]}, {"prefix_length": 6}):
+        with pytest.raises(RecordIntegrityError):
+            replace(spec, **change)
+    with pytest.raises(RecordIntegrityError):
+        serial_schedule(CORE_TASK_IDS, core_study=True, conditions=("no-md", "original-md", "legacy"))
+
+
+@pytest.mark.parametrize("field,changed", [
+    ("task_sha256", sha256_text("changed")),
+    ("expected_sha256", sha256_text("changed")),
+    ("input_sha256", {"input.md": sha256_text("changed")}),
+    ("support_sha256", {"support.md": sha256_text("changed")}),
+    ("answer_policy_sha256", sha256_text("changed")),
+    ("grader_sha256", sha256_text("changed")),
+    ("toolkit_sha256", {"cat": sha256_text("changed")}),
+    ("limits", {"timeout_seconds": 15, "max_turns": 30}),
+    ("runner_configuration_sha256", sha256_text("changed")),
+])
+def test_baseline_rejects_cross_arm_contract_or_runtime_drift(field: str, changed: object) -> None:
+    from bench.manifest import CampaignSpec
+    first = synthetic_spec()
+    other = replace(first, **{field: changed})
+    for conditions in (("no-md", "legacy", "current-compact"), ("no-md", "original-md")):
+        members = {f"task/{condition}": first for condition in conditions}
+        members[f"task/{conditions[-1]}"] = other
+        with pytest.raises(RecordIntegrityError, match="shared"):
+            CampaignSpec(members, tuple(("task", condition, 0) for condition in conditions))
+
+
+def test_baseline_allows_only_declared_producer_and_prompt_differences() -> None:
+    from bench.manifest import CampaignSpec
+    first = synthetic_spec()
+    other = replace(first, prompt_sha256=sha256_text("original reference"),
+                    condition_sha256=sha256_text("original producer"))
+    spec = CampaignSpec({"task/no-md": first, "task/original-md": other},
+                        (("task", "original-md", 0), ("task", "no-md", 0)))
+    assert spec.conditions == ("no-md", "original-md")

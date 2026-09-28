@@ -125,6 +125,35 @@ def test_three_condition_subprocess_campaign_report_parity(campaign_case: tuple)
     assert all(result["workflow_success_difference"]["estimate"] == 0 for result in summary["comparisons"])
 
 
+def test_two_condition_subprocess_campaign_report_parity(campaign_case: tuple, original_pin) -> None:
+    root, tasks, _, arguments = campaign_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"],
+                                             "original-md": original_pin}}
+    spec = freeze_campaign(tasks, results_dir=root / "baseline", repetitions=2, **arguments)
+    summary = run_campaign(spec, tasks, results_dir=root / "baseline", **arguments)
+    assert summary["complete"] and not summary["core_study_complete"]
+    assert summary["grade_counts"] == {"pass": 8}
+    assert set(summary["cells"]) == set(summary["submission_formats"]) == {"no-md", "original-md"}
+    assert [(row["condition_a"], row["condition_b"]) for row in summary["comparisons"]] == [("original-md", "no-md")]
+    assert summary == report_campaign((root / "baseline",))
+    direct = subprocess.run([sys.executable, "-I", str(Path(harness.__file__).with_name("report.py")),
+                             str(root / "baseline")], capture_output=True, timeout=30)
+    assert direct.returncode == 0 and json.loads(direct.stdout) == summary
+
+
+def test_two_condition_budget_and_missing_trials_remain_ineligible(campaign_case: tuple, original_pin) -> None:
+    root, tasks, _, arguments = campaign_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"],
+                                             "original-md": original_pin}}
+    spec = freeze_campaign(tasks, results_dir=root / "baseline", repetitions=2,
+                           grant_usd=0.015, reservation_usd=0.01, **arguments)
+    summary = run_campaign(spec, tasks, results_dir=root / "baseline", **arguments)
+    assert summary["coverage"]["estimated_usd"]["total"] == 0.01
+    assert len(summary["missing_or_unresolved_trials"]) == 7
+    assert not summary["complete"] and not summary["comparative_performance_eligible"]
+    assert summary["comparisons"] == [] and set(summary["cells"]) == {"no-md", "original-md"}
+
+
 @pytest.mark.parametrize("candidate", [False, True])
 @pytest.mark.parametrize("state", ["completed", "configuration_error", "timed_out", "interrupted", "skipped"])
 def test_paired_builds_preserve_attempt_outcomes(campaign_case: tuple, candidate_pin,
@@ -244,11 +273,9 @@ def test_resume_rejects_all_changed_content_before_spawn(campaign_case: tuple, m
                  "toolkit": "toolkit_sha256", "grader": "grader_sha256", "harness": "harness_sha256", "configuration": "runner_configuration_sha256"}[mutation]
         value = {"seed": 1729, "reps": 9999} if mutation == "statistics" else {"synthetic-tool": "0" * 64} if mutation == "toolkit" else "0" * 64
         members = dict(spec.members)
-        first = next(iter(members))
-        if mutation == "statistics":
-            members = {name: replace(member, **{field: value}) for name, member in members.items()}
-        else:
-            members[first] = replace(members[first], **{field: value})
+        # Keep the new campaign internally matched so this case reaches the
+        # saved-experiment resume check, not cross-condition validation.
+        members = {name: replace(member, **{field: value}) for name, member in members.items()}
         changed_spec = replace(spec, members=members)
     calls = []
     with pytest.raises((RecordIntegrityError, ValueError)):
@@ -705,6 +732,40 @@ def test_live_grant_closed_core_scope_and_contract_acknowledgment(live_case: tup
     replace(core_grant, core_contract_risk_acknowledged=True).assert_scope(spec)
     with pytest.raises(RecordIntegrityError, match="scope"):
         replace(core_grant, task_ids=("T1", "T2", "T10"), core_contract_risk_acknowledged=True).assert_scope(spec)
+
+
+def test_two_condition_grants_keep_exact_scope(live_case: tuple, original_pin) -> None:
+    root, tasks, _, arguments, grant = live_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"], "original-md": original_pin}}
+    canary = freeze_campaign(tasks, results_dir=root / "pair", repetitions=1, retry_allowance=0,
+                             grant_usd=0.2, reservation_usd=0.1, **arguments)
+    canary_grant = replace(grant, experiment_id=canary.identity, conditions=canary.conditions,
+                           max_attempts=2, campaign_usd=0.2)
+    canary_grant.assert_scope(canary)
+    with pytest.raises(RecordIntegrityError, match="scope"):
+        replace(canary_grant, conditions=("no-md", "legacy", "current-compact")).assert_scope(canary)
+    core_tasks = [replace(tasks[0], id=f"T{number}") for number in range(1, 25)]
+    core = freeze_campaign(core_tasks, results_dir=root / "pair-core", core_study=True,
+                           grant_usd=4, reservation_usd=0.1, **arguments)
+    core_grant = replace(canary_grant, experiment_id=core.identity, phase="core_study",
+        task_ids=tuple(task.id for task in core_tasks), repetitions=tuple(range(5)),
+        max_attempts=240, campaign_usd=4, prerequisite_experiment_id="0" * 64,
+        core_contract_risk_acknowledged=True)
+    core_grant.assert_scope(core)
+    with pytest.raises(RecordIntegrityError, match="scope"):
+        replace(core_grant, repetitions=(0,)).assert_scope(core)
+
+
+def test_prerequisite_inventory_mismatch_rejects_before_attempt_loading(live_case: tuple, original_pin,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, prior, arguments, grant = live_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"], "original-md": original_pin}}
+    pilot_tasks = [replace(tasks[0], id=name) for name in ("T1", "T2", "T10")]
+    pilot = freeze_campaign(pilot_tasks, results_dir=root / "pair-pilot", repetitions=1, retry_allowance=0,
+                             grant_usd=0.6, reservation_usd=0.1, **arguments)
+    monkeypatch.setattr(harness, "load_campaign_bundles", lambda bundles: (prior, [], [], []))
+    with pytest.raises(RecordIntegrityError, match="selected conditions mismatch"):
+        harness.assert_prerequisite(pilot, phase="public_pilot", bundle=root, prerequisite_experiment_id=prior.identity)
 
 
 @pytest.mark.parametrize("limited", [False, True])
