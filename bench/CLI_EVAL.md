@@ -688,3 +688,64 @@ Canary identity:
 `00141f92dd97d52bf8cd20154403b8a6a2d32fef1a244b223b401c0e457a9eae`.
 Raw receipts remain private and unchanged. Further trials or default adoption
 require a new explicit decision.
+
+## Original-md versus Unix baseline — 2026-09-28
+
+The observed gain favors original md, but its 95% interval includes zero.
+Treat the gain as uncertain. This establishes a matched baseline, not a result
+for the new five-command interface.
+
+All 240 trials finished: the same 24 core tasks, two conditions, five repetitions,
+and no retries. The model was `claude-haiku-4-5-20251001`, with thinking disabled,
+through Claude Code 2.1.283 on Max subscription quota. Original md was reconstructed
+from the md 0.1.0 source. Both conditions had the same Unix tools and answer
+contracts. The md-enabled condition could choose Unix tools; md use was not forced.
+
+| Measurement, all 120 trials per condition | Unix only | Original md available |
+|---|---:|---:|
+| Successful trials | 82/120 | 96/120 |
+| Success rate | 68.3% | 80.0% |
+| Graded task failures | 34 | 24 |
+| Ungraded budget stops, counted unsuccessful | 4 | 0 |
+| Total tokens, including both cache categories | 9,942,813 | 7,912,555 |
+| Reported API-equivalent USD | $3.1821604 | $2.5539392 |
+
+The success-rate difference was **+11.7 percentage points**. The task-first,
+trial-second bootstrap interval was **−3.3 to +27.5 points**, with seed 1729 and
+10,000 replicates. All failures and budget stops remained in the denominator.
+
+Across all trials, original md used 20.4% fewer total tokens and 19.7% less
+reported cost. This was not a blanket per-task cost reduction. On the 74 paired
+trials where both conditions succeeded, median cost was $0.0175092 with md and
+$0.0147830 with Unix: 18.4% higher with md.
+
+The largest observed gains were preserving shell metacharacters during section
+replacement (T17: 5/5 versus 0/5), editing several parts of one section (T6: 5/5
+versus 1/5), and extracting real pending tasks while ignoring lookalikes (T9:
+5/5 versus 1/5). These are results on those fixtures, not a general claim about
+all Markdown work.
+
+This run used the corrected common contracts described above. Its inputs were
+unchanged, but its output conventions, scoring and Claude Code configuration
+were not identical to the historical study. Do not reuse the historical 85.8%
+md score or 57.5% Unix score as controls for a new interface comparison.
+
+Two canaries and all six public pilot trials passed before the core run. A prior
+22-trial campaign was interrupted by controller defects. Its records were kept,
+not regraded or pooled into this comparison. Its cost remains in the spending
+account. Core usage was $5.7360996 equivalent; the replacement study including
+canaries and pilot was $5.8359568. Including the interrupted run and earlier
+recorded diagnostics, cumulative usage was $7.1906218 equivalent. These amounts
+are not verified cash charges.
+
+The report reproduced exactly from a separate export of the frozen source.
+All 240 trials had complete usage and the requested model. There were no
+permission or infrastructure faults. A check of 2,245 registered shell and
+parent process identities found no matching survivors.
+
+Saved evidence:
+[report](runs/original-md-unix-haiku-2026-09-28/report.json),
+[per-trial measurements](runs/original-md-unix-haiku-2026-09-28/measurements.json),
+and [protocol, provenance and spending](runs/original-md-unix-haiku-2026-09-28/run.json).
+Raw transcripts remain private. Controller source:
+`85f863bc7e8f4cd2b2019a6694c18853fae180db`.
