@@ -473,10 +473,16 @@ synthetic `cli-canary`. Core preparation requires the complete T1–T24 set,
 five repetitions, and separately supplied controller-read permission.
 Undeclared scopes fail before task content is read.
 
-The optional `conditions` field selects one of two inventories:
+The optional `conditions` field selects one of three inventories:
 `["no-md", "legacy", "current-compact"]` (the default), or
-`["no-md", "original-md"]` (the matched original-md baseline). Other combinations
-are rejected. The original producer is md 0.1.0 source commit
+`["no-md", "original-md"]` (the matched original-md baseline), or
+`["no-md", "original-md", "current-compact"]` (the original/new CLI comparison).
+Other combinations are rejected. The original/new comparison uses three canaries,
+nine public pilot trials and 360 core trials, with a six-trial core prefix.
+It does not change the older paired-prompt diagnostic's inventory.
+Set `compact_source_commit` to the exact candidate being tested; the condition
+label alone does not select the latest source or snapshot-backed edit actions.
+The original producer is md 0.1.0 source commit
 `0a02ee23fa61ae503b5d858e7440f6c22bb7a196`, built into a verified pin under
 `pin_root/original`. Its recorded help replaces schema/version inspection because
 that source supports neither invocation. This is a source reconstruction, not a claim

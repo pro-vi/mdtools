@@ -51,6 +51,21 @@ def test_paired_entrypoint_does_not_silently_replace_new_guidance(config, guidan
         comparison_configs(selected)
 
 
+def test_original_compact_inventory_does_not_change_paired_prompt_contract(campaign_case: tuple,
+        original_pin, candidate_pin) -> None:
+    root, original, _, arguments = campaign_case
+    tasks = [replace(original[0], id=name) for name in ("T1", "T2", "T10")]
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"],
+        "original-md": original_pin, "current-compact": candidate_pin},
+        "compact_source_commit": candidate_pin.source_commit}
+    children = {guidance.value: harness.freeze_campaign(tasks, results_dir=root / guidance.value,
+        repetitions=1, retry_allowance=0, guidance=guidance, **arguments)
+        for guidance in (ToolGuidance.FULL_HELP, ToolGuidance.DISCOVERY)}
+    assert all(len(child.schedule) == 9 for child in children.values())
+    with pytest.raises(RecordIntegrityError, match="nine public zero-retry"):
+        PromptComparisonSpec.create(children, seed=1729)
+
+
 @pytest.mark.parametrize("field,value", [("grader_sha256", "a" * 64),
     ("harness_sha256", "a" * 64), ("limits", {"timeout_seconds": 99, "max_turns": 30})])
 def test_nonprompt_differences_are_rejected(comparison_case: tuple, field: str, value: object) -> None:

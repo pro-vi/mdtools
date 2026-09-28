@@ -234,6 +234,49 @@ def test_two_condition_core_campaign_covers_complete_grid(core_case: tuple, orig
     assert summary == report_campaign((Path(core.output_root) / "campaign",))
 
 
+def test_original_compact_core_configuration_run_resume_and_report(core_case: tuple, original_pin,
+        candidate_pin, tmp_path: Path) -> None:
+    from bench.report import report_campaign
+    core, consent = core_case
+    pin_root = tmp_path.resolve() / "selected-pins"
+    for name, pin in (("original", original_pin), ("current", candidate_pin)):
+        directory = pin_root / name
+        directory.mkdir(parents=True)
+        (directory / "pin.json").write_text(json.dumps(record_dict(pin)))
+    assert not (pin_root / "legacy").exists()
+    core = replace(core, conditions=("no-md", "original-md", "current-compact"),
+        pin_root=str(pin_root), guidance="reference", compact_source_commit=candidate_pin.source_commit)
+    assert CampaignConfig.from_dict(record_dict(core)) == core
+    proposal = harness.configured_campaign(core, prepare_only=True, preparation_consent=consent)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert len(spec.members) == 72 and len(spec.schedule) == 360 and spec.prefix_length == 6
+    assert spec.members["T1/current-compact"].condition_source_commit == candidate_pin.source_commit
+    assert spec.members["T1/current-compact"].condition_binary_sha256 == candidate_pin.binary_sha256
+    assert spec.members["T1/original-md"].condition_binary_sha256 == original_pin.binary_sha256
+    with pytest.raises(ValueError, match="condition source pin mismatch"):
+        harness.configured_campaign(replace(core, compact_source_commit=None), prepare_only=True,
+                                    preparation_consent=consent)
+    stopped = harness.configured_campaign(core, preparation_consent=consent, stop_after=6)
+    assert stopped["admission_hold"] == "operator_stop"
+    assert not stopped["comparative_performance_eligible"] and stopped["comparisons"] == []
+    campaign = Path(core.output_root) / "campaign"
+    first = {p: p.read_bytes() for p in (campaign / "attempts").glob("*/result.json")}
+    assert len(first) == 6
+    summary = harness.configured_campaign(core, preparation_consent=consent)
+    assert summary["complete"] and summary["backend"] == "synthetic"
+    assert not summary["core_study_complete"]
+    assert summary["grade_counts"] == {"pass": 360}
+    assert {name: cell["requested_trials"] for name, cell in summary["cells"].items()} == {
+        "no-md": 120, "original-md": 120, "current-compact": 120}
+    assert [(r["condition_a"], r["condition_b"]) for r in summary["comparisons"]] == [
+        ("original-md", "no-md"), ("current-compact", "no-md"), ("current-compact", "original-md")]
+    assert all(p.read_bytes() == data for p, data in first.items())
+    assert summary == report_campaign((campaign,))
+    replayed = subprocess.run([sys.executable, "-I", str(Path(harness.__file__).with_name("report.py")),
+                              str(campaign)], capture_output=True, timeout=30)
+    assert replayed.returncode == 0 and json.loads(replayed.stdout) == summary
+
+
 def test_core_preparation_rejects_changed_corpus_before_output(core_case: tuple) -> None:
     core, consent = core_case
     (Path(core.source_root) / "bench/expected/file.md").write_text("changed")

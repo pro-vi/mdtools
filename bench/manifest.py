@@ -26,7 +26,8 @@ def selected_conditions(value: object) -> tuple[str, ...]:
     """Admit a declared comparison, not every producer known to the reader."""
     if type(value) is not tuple or any(type(name) is not str for name in value) or len(set(value)) != len(value):
         raise RecordIntegrityError("invalid selected conditions")
-    for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value)):
+    for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value),
+                      (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COMPACT.value)):
         if set(value) == set(inventory):
             return inventory
     raise RecordIntegrityError("unsupported selected conditions")

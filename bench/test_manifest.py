@@ -126,3 +126,39 @@ def test_baseline_allows_only_declared_producer_and_prompt_differences() -> None
     spec = CampaignSpec({"task/no-md": first, "task/original-md": other},
                         (("task", "original-md", 0), ("task", "no-md", 0)))
     assert spec.conditions == ("no-md", "original-md")
+
+
+def test_original_compact_core_grid_and_inventory_boundaries() -> None:
+    from itertools import permutations
+    from bench.manifest import CORE_TASK_IDS, CampaignSpec, selected_conditions, serial_schedule
+    from bench.trial_records import CONDITIONS
+    conditions = ("no-md", "original-md", "current-compact")
+    for requested in permutations(conditions):
+        assert selected_conditions(requested) == conditions
+    schedule = serial_schedule(CORE_TASK_IDS, core_study=True, conditions=conditions)
+    members = {f"{task}/{condition}": replace(synthetic_spec(), task_sha256=sha256_text(task))
+               for task in CORE_TASK_IDS for condition in conditions}
+    spec = CampaignSpec(members, schedule, prefix_length=6, core_study=True)
+    assert len(members) == 72 and len(schedule) == len(set(schedule)) == 360
+    assert set(schedule) == {(task, condition, repetition) for task in CORE_TASK_IDS
+                             for condition in conditions for repetition in range(5)}
+    assert set(schedule[:6]) == {(task, condition, 0) for task in ("T14", "T23") for condition in conditions}
+    assert all(len({(task, repetition) for task, _, repetition in schedule[index:index + 3]}) == 1
+               for index in range(0, len(schedule), 3))
+    assert serial_schedule(CORE_TASK_IDS, core_study=True, conditions=conditions) == schedule
+    assert CampaignSpec.from_dict(record_dict(spec)).identity == spec.identity
+    for invalid in ((), (*conditions, "legacy"), (*conditions, "no-md"),
+                    ("original-md", "current-compact"), ("no-md", "unknown")):
+        with pytest.raises(RecordIntegrityError, match="conditions"):
+            selected_conditions(invalid)
+    for change in ({"schedule": schedule[:-1]}, {"prefix_length": 4}):
+        with pytest.raises(RecordIntegrityError):
+            replace(spec, **change)
+    for field in ("task_sha256", "grader_sha256", "expected_sha256", "runner_configuration_sha256"):
+        changed = dict(members)
+        changed["T1/current-compact"] = replace(changed["T1/current-compact"], **{field: sha256_text("changed")})
+        with pytest.raises(RecordIntegrityError, match="shared"):
+            replace(spec, members=changed)
+    assert CONDITIONS == ("no-md", "legacy", "current-compact")
+    assert selected_conditions(CONDITIONS) == CONDITIONS
+    assert selected_conditions(("no-md", "original-md")) == ("no-md", "original-md")

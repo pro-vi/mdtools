@@ -386,6 +386,30 @@ def local_test_actual_cli_model_configuration_and_native_path(tmp_path: Path, mo
     assert harness.AttemptStore(root / "result").load()[1] == result
 
 
+@pytest.mark.parametrize("commit_edit", [False, True])
+def local_test_actual_cli_candidate_snapshot_edit(tmp_path: Path, candidate_pin, commit_edit: bool) -> None:
+    executable = os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable, "explicit preserved runner required; no PATH fallback"
+    root = tmp_path.resolve()
+    task, inputs, expected = synthetic_task(root)
+    command = ("md read input.md --query '{\"type\":\"kind\",\"kind\":\"block\"}' "
+        '--save-snapshot "$TMPDIR/selected.json" && '
+        "printf 'after\\n' > \"$TMPDIR/replacement.md\" && "
+        'md patch input.md replace-block --target "$TMPDIR/selected.json" '
+        '--from "$TMPDIR/replacement.md"' + (" --in-place" if commit_edit else ""))
+    with scripted_provider(command) as (endpoint, observations):
+        runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled")
+        result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
+            condition=candidate_pin, compact_source_commit=candidate_pin.source_commit,
+            guidance=command_policy.ToolGuidance.REFERENCE, claude=runner,
+            results_dir=root / "result", timeout_seconds=20)
+    assert result.execution.kind == "completed" and not result.live_study_evidence
+    assert result.grade.kind == ("pass" if commit_edit else "fail")
+    assert (root / "result/artifacts/final/input.md").read_bytes() == (b"after\n" if commit_edit else b"before\n")
+    assert observations[-1]["tool_errors"] == [False]
+    assert harness.AttemptStore(root / "result").load()[1] == result
+
+
 @pytest.mark.parametrize("system_auth_environment", [False, True])
 def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         system_auth_environment: bool) -> None:

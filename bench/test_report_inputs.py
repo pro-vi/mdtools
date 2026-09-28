@@ -819,6 +819,62 @@ def test_prerequisite_inventory_mismatch_rejects_before_attempt_loading(live_cas
         harness.assert_prerequisite(pilot, phase="public_pilot", bundle=root, prerequisite_experiment_id=prior.identity)
 
 
+def test_original_compact_grants_and_prerequisites_keep_exact_inventory(live_case: tuple, original_pin,
+        candidate_pin, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, prior, arguments, grant = live_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"],
+        "original-md": original_pin, "current-compact": candidate_pin},
+        "compact_source_commit": candidate_pin.source_commit}
+    canary = freeze_campaign(tasks, results_dir=root / "selected", repetitions=1,
+        retry_allowance=0, grant_usd=0.3, reservation_usd=0.1, **arguments)
+    selected_grant = replace(grant, experiment_id=canary.identity, conditions=canary.conditions)
+    selected_grant.assert_scope(canary)
+    with pytest.raises(RecordIntegrityError, match="scope"):
+        replace(selected_grant, conditions=("no-md", "legacy", "current-compact")).assert_scope(canary)
+    with pytest.raises(RecordIntegrityError, match="prompt comparison"):
+        replace(selected_grant, phase="prompt_comparison", prerequisite_experiment_id="0" * 64)
+    pilot_tasks = [replace(tasks[0], id=name) for name in ("T1", "T2", "T10")]
+    pilot = freeze_campaign(pilot_tasks, results_dir=root / "selected-pilot", repetitions=1,
+        retry_allowance=0, grant_usd=0.9, reservation_usd=0.1, **arguments)
+    pilot_grant = replace(selected_grant, experiment_id=pilot.identity, phase="public_pilot",
+        task_ids=("T1", "T2", "T10"), campaign_usd=0.9, max_attempts=9,
+        prerequisite_experiment_id=canary.identity)
+    pilot_grant.assert_scope(pilot)
+    for inventory in (("no-md", "legacy", "current-compact"), ("no-md", "original-md")):
+        old = CampaignSpec({f"synthetic-canary/{condition}": next(iter(prior.members.values())) for condition in inventory},
+            tuple(("synthetic-canary", condition, 0) for condition in inventory))
+        monkeypatch.setattr(harness, "load_campaign_bundles", lambda bundles: (old, [], [], []))
+        with pytest.raises(RecordIntegrityError, match="selected conditions mismatch"):
+            harness.assert_prerequisite(pilot, phase="public_pilot", bundle=root,
+                                       prerequisite_experiment_id=old.identity)
+    core_tasks = [replace(tasks[0], id=f"T{number}") for number in range(1, 25)]
+    core = freeze_campaign(core_tasks, results_dir=root / "selected-core", core_study=True,
+        retry_allowance=0, grant_usd=11.6, reservation_usd=0.1, **arguments)
+    core_grant = replace(selected_grant, experiment_id=core.identity, phase="core_study",
+        task_ids=tuple(task.id for task in core_tasks), repetitions=tuple(range(5)),
+        max_attempts=360, campaign_usd=11.6, prerequisite_experiment_id=pilot.identity,
+        core_contract_risk_acknowledged=True)
+    core_grant.assert_scope(core)
+    with pytest.raises(RecordIntegrityError, match="scope"):
+        replace(core_grant, repetitions=(0,)).assert_scope(core)
+
+
+def test_original_compact_budget_hold_keeps_missing_trials_ineligible(campaign_case: tuple, original_pin,
+        candidate_pin) -> None:
+    root, tasks, _, arguments = campaign_case
+    arguments = {**arguments, "conditions": {"no-md": arguments["conditions"]["no-md"],
+        "original-md": original_pin, "current-compact": candidate_pin},
+        "compact_source_commit": candidate_pin.source_commit}
+    spec = freeze_campaign(tasks, results_dir=root / "selected-budget", repetitions=1,
+        grant_usd=0.015, reservation_usd=0.01, **arguments)
+    summary = run_campaign(spec, tasks, results_dir=root / "selected-budget", **arguments)
+    assert summary["admission_hold"] == "grant_exhausted"
+    assert summary["coverage"]["estimated_usd"]["total"] == 0.01
+    assert len(summary["missing_or_unresolved_trials"]) == 5
+    assert not summary["complete"] and not summary["comparative_performance_eligible"]
+    assert summary["comparisons"] == [] and set(summary["cells"]) == set(spec.conditions)
+
+
 @pytest.mark.parametrize("limited", [False, True])
 def test_synthetic_live_shape_core_selection_retains_retry_cost(live_case: tuple, limited: bool) -> None:
     """Invented live-shaped records test selection only, not provider evidence."""
