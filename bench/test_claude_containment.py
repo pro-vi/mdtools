@@ -416,11 +416,14 @@ def local_test_actual_cli_reference_edit(tmp_path: Path, candidate_pin, commit_e
     assert executable, "explicit preserved runner required; no PATH fallback"
     root = tmp_path.resolve()
     task, inputs, expected = synthetic_task(root)
-    command = ("observation=$(md read input.md --query '{\"type\":\"kind\",\"kind\":\"block\"}' --refs) && "
+    command = ("printf 'after\\n' > \"$TMPDIR/replacement.md\" && "
+        'before_paths=$(printf \'%s\\n\' "$TMPDIR"/* "$TMPDIR"/.[!.]* "$TMPDIR"/..?*) && '
+        "observation=$(md read input.md --query '{\"type\":\"kind\",\"kind\":\"block\"}' --refs) && "
         "reference=$(printf '%s' \"$observation\" | jq -er '.ref') && "
-        "printf 'after\\n' > \"$TMPDIR/replacement.md\" && "
         'md patch input.md replace-block --target "$reference" --from "$TMPDIR/replacement.md"'
-        + (" --in-place" if commit_edit else ""))
+        + (" --in-place" if commit_edit else "")
+        + ' && after_paths=$(printf \'%s\\n\' "$TMPDIR"/* "$TMPDIR"/.[!.]* "$TMPDIR"/..?*)'
+        + ' && test "$before_paths" = "$after_paths"')
     with scripted_provider(command) as (endpoint, observations):
         runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled")
         result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
@@ -430,7 +433,7 @@ def local_test_actual_cli_reference_edit(tmp_path: Path, candidate_pin, commit_e
     assert result.execution.kind == "completed" and not result.live_study_evidence
     assert result.grade.kind == ("pass" if commit_edit else "fail")
     assert (root / "result/artifacts/final/input.md").read_bytes() == (b"after\n" if commit_edit else b"before\n")
-    assert {path.name for path in (root / "result/workspace/scratch").iterdir()} == {"replacement.md"}
+    assert (root / "result/workspace/scratch/replacement.md").read_bytes() == b"after\n"
     assert observations[-1]["tool_errors"] == [False]
     assert harness.AttemptStore(root / "result").load()[1] == result
 
