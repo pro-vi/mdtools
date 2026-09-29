@@ -100,6 +100,15 @@ TargetSnapshot. No cache or evidence file is created. Changed source or snapshot
 meaning rejects; byte-identical documents may share references. References never
 replace existing patch preflight or verified file commit checks.
 
+Action evidence operands accept references or saved snapshot JSON paths, with
+`-` for snapshot stdin. A malformed reference-shaped operand rejects rather
+than being opened as a file. A payload filename may start with `@` and still
+participates in input-path protection. Both targets of a move are verified against
+one loaded Document. A frontmatter container observation plus an explicit key
+path refines by copying its revision and guard; a field observation cannot be
+reinterpreted as a different field. `--value` parses JSON values explicitly and
+is mutually exclusive with a payload `--from` file.
+
 `map` and `query` default to compact JSON views derived from the same targets:
 addresses and summaries for discovery, previews and spans for search evidence.
 These views carry no revision, etag, or guard. Source evidence remains tagged

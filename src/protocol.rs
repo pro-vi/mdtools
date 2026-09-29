@@ -59,7 +59,7 @@ pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
     CliCommandMetadata {
         name: "patch",
         summary: PATCH_SUMMARY,
-        input: "Patch (--patch/--from), or an edit action using saved TargetSnapshot files",
+        input: "Patch (--patch/--from), or an edit action consuming observed refs or saved TargetSnapshot files; frontmatter --key/--key-path selects a field from a container observation and --value accepts inline JSON",
         output: "PatchReceipt[], PatchPreview, or Markdown",
         mutating: true,
     },

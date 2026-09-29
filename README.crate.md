@@ -34,7 +34,12 @@ snapshots. `resolve_reference` rejects changed source or target evidence before
 returning the current target. Data commands omit references by default; `--refs`
 includes them without creating a snapshot file or cache.
 
-The CLI can save a `TargetSnapshot` during a normal content read with
+CLI actions accept an emitted reference directly in `--target`, `--source` or
+placement arguments, verify it against the loaded document, and refine the
+observed snapshot into existing Patch targets. Frontmatter container observations
+can select an explicit field path without obtaining a new guard.
+
+The CLI can also save a `TargetSnapshot` during a normal content read with
 `--save-snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that
 evidence into the same guarded Patch types; raw JSON batches remain supported.
 `InsertSection` appends a child, while `InsertSectionSibling` inserts before or

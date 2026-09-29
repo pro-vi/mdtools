@@ -28,7 +28,7 @@ fn main() -> ExitCode {
                     .and_then(|m| m.subcommand_name())
                 {
                     e.hint = Some(if matches!(e.code, errors::DiagnosticCode::Conflict) {
-                        "read fresh snapshots with md read FILE --save-snapshot PATH; inspect the current content before retrying".into()
+                        "repeat the original read with --refs and inspect the current content before using its new reference; snapshot-file callers can repeat --save-snapshot with a new path".into()
                     } else {
                         format!("md patch FILE {action} --help")
                     });

@@ -331,6 +331,7 @@ pub fn run_patch(
     output.protect_inputs(&arguments.file, arguments.from.as_deref());
     if let Some(action) = &arguments.action {
         action.protect_inputs(output);
+        action.validate_inputs()?;
     }
     output.format(if arguments.in_place {
         "receipts"
@@ -340,13 +341,13 @@ pub fn run_patch(
         "content"
     });
     let raw = arguments.patch.is_some() || arguments.from.is_some();
-    let patch = match (&arguments.action, raw) {
-        (Some(action), false) => action.patch()?,
-        (None, true) => decode_json(
+    let raw_patch = match (&arguments.action, raw) {
+        (Some(_), false) => None,
+        (None, true) => Some(decode_json(
             arguments.patch.as_deref(),
             arguments.from.as_deref(),
             "Patch",
-        )?,
+        )?),
         _ => {
             return Err(CommandError::new(
                 DiagnosticCode::InvalidInput,
@@ -356,6 +357,14 @@ pub fn run_patch(
         }
     };
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
+    let patch = match raw_patch {
+        Some(patch) => patch,
+        None => arguments
+            .action
+            .as_ref()
+            .expect("action selected before loading")
+            .patch(loaded.document())?,
+    };
     let prepared = loaded
         .prepare_patch(&patch)
         .map_err(output::persistence_error)?;

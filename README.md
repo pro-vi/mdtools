@@ -50,8 +50,8 @@ so a missing field remains distinct from a present `null`.
 
 On structural commands, use `--json` for full protocol results, including snapshots, guards, and typed
 reads. Scripts that previously parsed the default full results must add this
-flag. Agent discovery and content reads should omit it. For an edit, save the
-snapshot alongside the content read with `--save-snapshot NEW_PATH`.
+flag. Agent discovery and content reads should omit it. For an edit, request a
+reference with `--refs`; saved snapshot files remain available for scripts.
 
 `map/query --refs` add observation references to compact target results; search
 evidence never gains a reference. `read --refs` returns `{ref, content}`.
@@ -84,7 +84,27 @@ field query has no match, while its exact address can report `present: false`.
 
 ## Examples
 
-For edits, save the evidence without making the agent construct guards:
+Common edits use the reference from an earlier read. Copy it unchanged where
+`REF` appears below:
+
+```sh
+md tasks notes.md --contains Ship --refs
+md patch notes.md set-task-status --target REF --status done -i
+
+md read notes.md --section Config --refs
+md patch notes.md replace-section --target REF --from replacement.md --literal -i
+
+md frontmatter notes.md --refs
+md patch notes.md set-frontmatter --target REF --key release.channel --value '"stable"' -i
+```
+
+These workflows create no evidence files. A source change makes the reference
+stale; read and inspect the document again before trying a new edit. `--key`
+uses dot-separated segments; `--key-path '["literal.key"]'` names a literal key.
+Inline `--value` and file-based `--from` both consume JSON values. Whole-frontmatter
+references support missing fields; field references already select their key.
+
+For scripts that retain snapshot files, the existing path remains available:
 
 ```sh
 edit_dir=$(mktemp -d "${TMPDIR:-/tmp}/md-edit.XXXXXX") &&

@@ -48,11 +48,15 @@ or source-revision-only checks. They create no files and do not auto-refresh.
 
 `read --save-snapshot NEW_PATH` saves the same read's TargetSnapshot without
 changing stdout. Snapshot publication never replaces an existing entry.
-Patch actions decode that evidence and use the existing typed refinements;
+Patch actions accept stateless references or decode saved evidence and use the existing typed refinements;
 they must not refresh revisions or bypass Patch preflight or file commit.
 `InsertSection` remains child insertion; `InsertSectionSibling` owns explicit
 before/after placement. Action payloads use `--from`, so its format depends on
-the action. At most one snapshot or payload may read stdin.
+the action. Frontmatter `--value` takes an inline JSON value; its explicit
+parser must not rely on Clap's inferred string conversion for serde_json::Value.
+Container references with `--key`/`--key-path` copy the observed frontmatter guard.
+Evidence operands beginning with `@` are references; payload operands remain
+paths regardless of their spelling. At most one snapshot or payload may read stdin.
 
 Default `map` and `query` output is compact discovery JSON. Default `read`
 output is original content (or `{present, value}` for frontmatter fields).

@@ -1,6 +1,6 @@
 #![cfg(feature = "cli")]
 
-use mdtools::patch::{Patch, PatchOp, TaskPatchTarget};
+use mdtools::patch::{HeadingPatchTarget, Patch, PatchOp, SectionMovePosition, TaskPatchTarget};
 use mdtools::target::TargetSnapshot;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -52,6 +52,511 @@ fn observe_task(root: &Path) -> TargetSnapshot {
     );
     success(&output);
     serde_json::from_slice(&std::fs::read(root.join("task.json")).unwrap()).unwrap()
+}
+
+fn reference(root: &Path, command: &str, extra: &[&str]) -> String {
+    let mut args = vec![command, "doc.md", "--refs"];
+    args.extend_from_slice(extra);
+    let output = md(root, &args);
+    success(&output);
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let selected = if value.is_array() { &value[0] } else { &value };
+    selected["ref"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn task_reference_edits_without_snapshot_files_and_rejects_stale_reuse() {
+    let root = directory();
+    let original = "# Work\n\n- [ ] Ship\n";
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    let observed = reference(&root, "tasks", &[]);
+    let preview = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            &observed,
+            "--status",
+            "done",
+        ],
+    );
+    success(&preview);
+    assert_eq!(preview.stdout, b"# Work\n\n- [x] Ship\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        original
+    );
+    let edit = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            &observed,
+            "--status",
+            "done",
+            "-i",
+        ],
+    );
+    success(&edit);
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        1,
+        "no evidence file or cache"
+    );
+    let stale = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            &observed,
+            "--status",
+            "pending",
+            "-i",
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        "# Work\n\n- [x] Ship\n"
+    );
+}
+
+#[test]
+fn section_reference_replacement_keeps_literal_and_semantic_modes_distinct() {
+    let root = directory();
+    let original = "# Parent\n\n## Config\n\nold\n\n## Next\n\nkeep\n";
+    let payload = "## Config\n\nnew $(literal) ${VALUE} `ticks`\\path\n";
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    std::fs::write(root.join("payload.md"), payload).unwrap();
+    let observed = reference(&root, "read", &["--section", "Config"]);
+    let args = [
+        "patch",
+        "doc.md",
+        "replace-section",
+        "--target",
+        &observed,
+        "--from",
+        "payload.md",
+    ];
+    let semantic = md(&root, &args);
+    success(&semantic);
+    let mut literal_args = args.to_vec();
+    literal_args.push("--literal");
+    let literal = md(&root, &literal_args);
+    success(&literal);
+    assert_eq!(
+        String::from_utf8(literal.stdout).unwrap(),
+        format!("# Parent\n\n{payload}## Next\n\nkeep\n")
+    );
+    assert_eq!(
+        String::from_utf8(semantic.stdout).unwrap(),
+        format!("# Parent\n\n{payload}\n## Next\n\nkeep\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn frontmatter_container_reference_supports_inline_values_and_explicit_key_paths() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "# Body\n").unwrap();
+    let observed = reference(&root, "frontmatter", &[]);
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &observed,
+            "--key",
+            "release.channel",
+            "--value",
+            "\"stable\"",
+            "-i",
+        ],
+    ));
+    let observed = reference(&root, "frontmatter", &[]);
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &observed,
+            "--key-path",
+            "[\"literal.dot/文\"]",
+            "--value",
+            "true",
+            "-i",
+        ],
+    ));
+    let data: serde_json::Value =
+        serde_json::from_slice(&md(&root, &["frontmatter", "doc.md"]).stdout).unwrap();
+    assert_eq!(data["value"]["release"]["channel"], "stable");
+    assert_eq!(data["value"]["literal.dot/文"], true);
+    let observed = reference(&root, "frontmatter", &[]);
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "delete-frontmatter",
+            "--target",
+            &observed,
+            "--key-path",
+            "[\"literal.dot/文\"]",
+            "-i",
+        ],
+    ));
+    let data: serde_json::Value =
+        serde_json::from_slice(&md(&root, &["frontmatter", "doc.md"]).stdout).unwrap();
+    assert!(data["value"].get("literal.dot/文").is_none());
+}
+
+#[test]
+fn inline_frontmatter_values_are_json_not_argument_strings() {
+    for value in [
+        serde_json::json!("stable"),
+        serde_json::json!(true),
+        serde_json::json!(-2),
+        serde_json::json!([1, "two"]),
+        serde_json::json!({"nested":false}),
+        serde_json::Value::Null,
+    ] {
+        let root = directory();
+        std::fs::write(root.join("doc.md"), "# Body\n").unwrap();
+        let observed = reference(&root, "frontmatter", &[]);
+        success(&md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "set-frontmatter",
+                "--target",
+                &observed,
+                "--key",
+                "value",
+                "--value",
+                &value.to_string(),
+                "-i",
+            ],
+        ));
+        let actual: serde_json::Value =
+            serde_json::from_slice(&md(&root, &["frontmatter", "doc.md"]).stdout).unwrap();
+        assert_eq!(actual["value"]["value"], value);
+    }
+    let root = directory();
+    let invalid = md(
+        &root,
+        &[
+            "patch",
+            "missing.md",
+            "set-frontmatter",
+            "--target",
+            "missing.json",
+            "--value",
+            "not JSON",
+        ],
+    );
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("expected a JSON value"));
+}
+
+#[test]
+fn reference_action_rejects_malformed_wrong_kind_and_conflicting_field_inputs() {
+    let root = directory();
+    let original = "---\ntitle: Before\n---\n\n# Body\n";
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    let container = reference(&root, "frontmatter", &[]);
+    for key in ["", ".title", "title.", "release..channel"] {
+        let result = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "set-frontmatter",
+                "--target",
+                &container,
+                "--key",
+                key,
+                "--value",
+                "true",
+                "-i",
+            ],
+        );
+        assert!(!result.status.success());
+    }
+    let wrong_kind = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            &container,
+            "--status",
+            "done",
+            "-i",
+        ],
+    );
+    assert_eq!(wrong_kind.status.code(), Some(3));
+    let invalid_ref = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "delete-section",
+            "--target",
+            "@bad",
+            "-i",
+        ],
+    );
+    assert_eq!(invalid_ref.status.code(), Some(3));
+    assert!(!String::from_utf8_lossy(&invalid_ref.stderr).contains("cannot read protocol file"));
+    let conflict = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &container,
+            "--key",
+            "title",
+            "--key-path",
+            "[\"title\"]",
+            "--value",
+            "true",
+            "-i",
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn reference_pair_move_and_table_row_edit_keep_existing_patch_authority() {
+    let root = directory();
+    let original = "# One\n\nfirst\n\n# Two\n\nsecond\n";
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    let first = reference(&root, "read", &["--section", "One"]);
+    let second = reference(&root, "read", &["--section", "Two"]);
+    let document = mdtools::document::Document::parse(original).unwrap();
+    let expected = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![PatchOp::MoveSection {
+            source: HeadingPatchTarget::try_from(
+                document
+                    .resolve_reference(&second.parse().unwrap())
+                    .unwrap()
+                    .snapshot(),
+            )
+            .unwrap(),
+            destination: HeadingPatchTarget::try_from(
+                document
+                    .resolve_reference(&first.parse().unwrap())
+                    .unwrap()
+                    .snapshot(),
+            )
+            .unwrap(),
+            position: SectionMovePosition::BeforeSibling,
+            keep_level: false,
+        }],
+    }
+    .apply(&document)
+    .unwrap()
+    .document;
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "move-section",
+            "--source",
+            &second,
+            "--before",
+            &first,
+            "-i",
+        ],
+    ));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected.source()
+    );
+    std::fs::write(
+        root.join("doc.md"),
+        "| Key | Value |\n| --- | --- |\n| a | before |\n",
+    )
+    .unwrap();
+    let query = r#"{"type":"kind","kind":"table_row"}"#;
+    let row = reference(&root, "read", &["--query", query]);
+    std::fs::write(root.join("row.md"), "| a | after |\n").unwrap();
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "replace-table-row",
+            "--target",
+            &row,
+            "--from",
+            "row.md",
+            "-i",
+        ],
+    ));
+    assert!(std::fs::read_to_string(root.join("doc.md"))
+        .unwrap()
+        .contains("| a | after |"));
+    let stale = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "delete-table-row",
+            "--target",
+            &row,
+            "-i",
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(4));
+}
+
+#[test]
+fn reference_operands_do_not_hide_payload_paths_from_usage_protection() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "before\n").unwrap();
+    let block = reference(
+        &root,
+        "read",
+        &["--query", r#"{"type":"kind","kind":"block"}"#],
+    );
+    // The same text is a reference in --target and an actual filename in --from.
+    let payload = root.join(&block);
+    std::fs::write(&payload, "after\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_md"))
+        .current_dir(&root)
+        .env("MD_USAGE_LOG", &payload)
+        .args([
+            "patch",
+            "doc.md",
+            "replace-block",
+            "--target",
+            &block,
+            "--from",
+            &block,
+            "-i",
+        ])
+        .output()
+        .unwrap();
+    success(&output);
+    assert_eq!(std::fs::read_to_string(&payload).unwrap(), "after\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        "after\n"
+    );
+}
+
+#[test]
+fn reference_commit_survives_receipt_output_failure_without_retry() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "- [ ] Ship\n").unwrap();
+    let observed = reference(&root, "tasks", &[]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_md"))
+        .current_dir(&root)
+        .env_remove("MD_USAGE_LOG")
+        .args([
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            &observed,
+            "--status",
+            "done",
+            "-i",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    success(&result);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("file commit succeeded"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        "- [x] Ship\n"
+    );
+}
+
+#[test]
+fn reference_edits_reject_mixed_revisions_and_field_snapshot_key_reinterpretation() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "# One\n\nfirst\n\n# Two\n\nsecond\n").unwrap();
+    let before = reference(&root, "read", &["--section", "One"]);
+    let current = "# One\n\nchanged\n\n# Two\n\nsecond\n";
+    std::fs::write(root.join("doc.md"), current).unwrap();
+    let source = reference(&root, "read", &["--section", "Two"]);
+    let mixed = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "move-section",
+            "--source",
+            &source,
+            "--before",
+            &before,
+            "-i",
+        ],
+    );
+    assert_eq!(mixed.status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        current
+    );
+    let current = "---\ntitle: Before\n---\n\n# Body\n";
+    std::fs::write(root.join("doc.md"), current).unwrap();
+    let field = reference(
+        &root,
+        "read",
+        &[
+            "--address",
+            r#"{"kind":"frontmatter_field","path":["title"]}"#,
+        ],
+    );
+    let result = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &field,
+            "--key",
+            "another",
+            "--value",
+            "true",
+            "-i",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        current
+    );
 }
 
 #[test]
@@ -1013,7 +1518,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
     assert_eq!(actual, expected);
     for action in expected {
         let root = directory();
-        let source = "---\nkey: old\n---\n\nintro\n\n# First\n\nfirst\n\nsecond\n\n- [ ] Ship\n\n| A | B |\n|---|---|\n| one | two |\n\n# v1.0\n\nlast\n";
+        let source = "---\nkey: old\nrelease:\n  channel: beta\n---\n\nintro\n\n# Config\n\nfirst\n\nsecond\n\n- [ ] Ship\n\n| A | B |\n|---|---|\n| one | two |\n\n# v1.0\n\nlast\n";
         for name in ["doc.md", "tasks.md", "changelog.md"] {
             std::fs::write(root.join(name), source).unwrap();
         }
@@ -1021,7 +1526,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
         let targets = document.map().unwrap();
         let block = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Block { kind: BlockKind::Paragraph, preview } if preview == "first")).unwrap();
         let second = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Block { kind: BlockKind::Paragraph, preview } if preview == "second")).unwrap();
-        let section = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Section { heading, .. } if heading == "First")).unwrap();
+        let section = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Section { heading, .. } if heading == "Config")).unwrap();
         let anchor = targets.iter().find(|s| matches!(&s.summary, TargetSummary::Section { heading, .. } if heading == "v1.0")).unwrap();
         let field = document
             .resolve(&TargetAddress::FrontmatterField {
@@ -1094,7 +1599,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
             (
                 "replacement.md",
                 if action == "replace-section" {
-                    "# Replaced\n\nbody"
+                    "# Replaced\n\nbody\n"
                 } else {
                     "replaced\n\n"
                 },
@@ -1114,7 +1619,30 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
             .map(str::trim)
             .find(|line| line.starts_with("md patch "))
             .unwrap();
-        let argv: Vec<_> = example.split_whitespace().skip(1).collect();
-        success(&md(&root, &argv));
+        let reference_address = match action.as_str() {
+            "set-frontmatter" | "delete-frontmatter" => &TargetAddress::Frontmatter,
+            "set-task-status" => {
+                &targets
+                    .iter()
+                    .find(|s| s.kind == TargetKind::Task)
+                    .unwrap()
+                    .address
+            }
+            _ => &section.address,
+        };
+        let reference = document.reference(reference_address).unwrap().to_string();
+        // Run the shown shell quoting, substituting only the emitted observation.
+        let script = example
+            .replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1)
+            .replace(" REF ", " \"$MD_EXAMPLE_REF\" ");
+        let output = Command::new("/bin/bash")
+            .current_dir(&root)
+            .env_remove("MD_USAGE_LOG")
+            .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+            .env("MD_EXAMPLE_REF", reference)
+            .args(["--noprofile", "--norc", "-c", &script])
+            .output()
+            .unwrap();
+        success(&output);
     }
 }
