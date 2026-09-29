@@ -231,3 +231,81 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
         Some(2)
     );
 }
+
+#[test]
+fn schema_agent_reference_is_usable_without_snapshot_files() {
+    let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"]
+        .as_str()
+        .expect("producer owns its usage guidance");
+    assert!(!reference.contains("--save-snapshot"));
+    for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
+        let example = reference
+            .lines()
+            .find(|line| line.starts_with(&format!("md {command} ")))
+            .unwrap();
+        let output = Command::new("/bin/bash")
+            .current_dir(&root)
+            .env_remove("MD_USAGE_LOG")
+            .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                &example.replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1),
+            ])
+            .output()
+            .unwrap();
+        value(output);
+    }
+    for action in ["set-task-status", "replace-section", "set-frontmatter"] {
+        let root =
+            fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n# Last\n\nkeep\n");
+        std::fs::write(root.join("replacement.md"), "# Config\n\nreplacement\n").unwrap();
+        let observation = match action {
+            "set-task-status" => value(md(&root, &["tasks", "doc.md", "--refs"]))[0].clone(),
+            "replace-section" => value(md(
+                &root,
+                &["read", "doc.md", "--section", "Config", "--refs"],
+            )),
+            _ => value(md(&root, &["frontmatter", "doc.md", "--refs"])),
+        };
+        let example = reference
+            .lines()
+            .find(|line| line.starts_with(&format!("md patch doc.md {action} ")))
+            .unwrap();
+        let script = example
+            .replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1)
+            .replace(" REF ", " \"$MD_EXAMPLE_REF\" ");
+        let output = Command::new("/bin/bash")
+            .current_dir(&root)
+            .env_remove("MD_USAGE_LOG")
+            .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+            .env("MD_EXAMPLE_REF", observation["ref"].as_str().unwrap())
+            .args(["--noprofile", "--norc", "-c", &script])
+            .output()
+            .unwrap();
+        let receipts = value(output);
+        assert_eq!(receipts.as_array().unwrap().len(), 1);
+        assert_eq!(receipts[0]["outcome"]["disposition"], "replaced");
+    }
+    for example in reference
+        .lines()
+        .filter(|line| line.starts_with("md query "))
+    {
+        let output = Command::new("/bin/bash")
+            .current_dir(&root)
+            .env_remove("MD_USAGE_LOG")
+            .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+            .args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                &example.replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1),
+            ])
+            .output()
+            .unwrap();
+        assert!(!value(output).as_array().unwrap().is_empty());
+    }
+}

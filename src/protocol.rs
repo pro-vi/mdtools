@@ -20,6 +20,26 @@ pub const FRONTMATTER_SUMMARY: &str = "Read parsed frontmatter data and its form
 pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and text";
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
+/// Concise executable examples for agents, published with the producer schema.
+pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
+md tasks doc.md --status pending
+md links doc.md
+md frontmatter doc.md
+md outline doc.md
+md tables doc.md
+Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
+Read original Markdown with md read FILE, or md read FILE --section HEADING.
+For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
+md patch doc.md set-task-status --target REF --status done -i
+md patch doc.md replace-section --target REF --from replacement.md --literal -i
+md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
+For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
+--literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.
+Other operations: md patch --help, then md patch FILE ACTION --help. Find exact block or row refs with:
+md query doc.md --kind block --refs
+md query doc.md --kind table_row --refs
+--json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
+
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {
     pub name: &'static str,
@@ -316,6 +336,7 @@ pub fn patch_receipt_schema() -> serde_json::Value {
 pub fn protocol_schema() -> serde_json::Value {
     serde_json::json!({
         "schema_version": crate::model::SCHEMA_VERSION,
+        "agent_reference": AGENT_REFERENCE,
         "commands": CLI_COMMANDS,
         "target_address": serde_json::to_value(schema_for!(TargetAddress)).expect("target address schema serializes"),
         "target_query": target_query_schema(),
