@@ -12,6 +12,7 @@ fn protocol_schema_covers_every_authoritative_surface() {
         "target_query",
         "query_result",
         "target_snapshot",
+        "target_reference",
         "target_read",
         "target_overview",
         "query_overview",

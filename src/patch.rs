@@ -870,6 +870,43 @@ impl TryFrom<&TargetSnapshot> for FrontmatterPatchTarget {
     }
 }
 
+impl FrontmatterPatchTarget {
+    /// Select a field using the authority of an already observed frontmatter container.
+    /// The supplied path does not cause a new read or replace the saved guard.
+    pub fn from_container(snapshot: &TargetSnapshot, path: Vec<String>) -> Result<Self, CoreError> {
+        if snapshot.address != TargetAddress::Frontmatter
+            || snapshot.kind != TargetKind::Frontmatter
+        {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter field selection requires frontmatter container evidence".into(),
+            ));
+        }
+        if path.is_empty() {
+            return Err(CoreError::InvalidTargetAddress {
+                reason: "frontmatter field paths must contain at least one key segment".into(),
+            });
+        }
+        let GuardAuthority::Frontmatter { span, etag } = &snapshot.guard else {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter field selection requires frontmatter authority".into(),
+            ));
+        };
+        if snapshot.selection_span != *span {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter selection and guard spans must agree".into(),
+            ));
+        }
+        Ok(Self {
+            path,
+            revision: snapshot.revision.clone(),
+            guard: FrontmatterGuard {
+                span: *span,
+                etag: etag.clone(),
+            },
+        })
+    }
+}
+
 impl TryFrom<&TargetSnapshot> for ReplaceBlockState {
     type Error = CoreError;
 

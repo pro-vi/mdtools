@@ -234,6 +234,7 @@ pub fn protocol_schema() -> serde_json::Value {
         "target_query": target_query_schema(),
         "query_result": serde_json::to_value(schema_for!(QueryResult)).expect("query result schema serializes"),
         "target_snapshot": serde_json::to_value(schema_for!(TargetSnapshot)).expect("target snapshot schema serializes"),
+        "target_reference": serde_json::to_value(schema_for!(crate::target_reference::TargetReference)).expect("target reference schema serializes"),
         "target_read": serde_json::to_value(schema_for!(TargetRead)).expect("target read schema serializes"),
         "target_overview": output_schema::<TargetOverview<'static>>(),
         "query_overview": output_schema::<QueryOverview<'static>>(),
