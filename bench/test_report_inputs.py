@@ -752,6 +752,58 @@ def test_live_single_task_cannot_launch_outside_campaign(live_case: tuple, monke
     assert calls == []
 
 
+@pytest.mark.parametrize("fault", [None, "missing", "failed_canary", "synthetic", "wrong_inventory", "source_drift", "partial_usage"])
+def test_interface_diagnostic_grants_require_matching_successful_canaries(live_case: tuple,
+        original_pin, candidate_pin, redesigned_pin, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
+    from bench.manifest import INTERFACE_CONDITIONS, INTERFACE_TASK_IDS
+    root, tasks, _, arguments, old_grant = live_case
+    arguments = {**arguments, "conditions": {"original-md": original_pin, "current-compact": candidate_pin,
+        "redesigned": redesigned_pin}, "compact_source_commit": candidate_pin.source_commit}
+    canary = freeze_campaign(tasks, results_dir=root / "fresh-canary", repetitions=1, retry_allowance=0,
+        grant_usd=0.3, reservation_usd=0.1, **arguments)
+    canary_grant = replace(old_grant, experiment_id=canary.identity, conditions=INTERFACE_CONDITIONS)
+    diagnostic_tasks = [replace(tasks[0], id=name) for name in INTERFACE_TASK_IDS]
+    diagnostic = freeze_campaign(diagnostic_tasks, results_dir=root / "diagnostic", repetitions=1,
+        retry_allowance=0, grant_usd=1.8, reservation_usd=0.1, **arguments)
+    grant = replace(canary_grant, experiment_id=diagnostic.identity, phase="interface_diagnostic",
+        task_ids=INTERFACE_TASK_IDS, campaign_usd=1.8, max_attempts=18, prerequisite_experiment_id=canary.identity)
+    grant.assert_scope(diagnostic)
+    for changes in ({"max_attempts": 17}, {"task_ids": INTERFACE_TASK_IDS[:-1]},
+            {"repetitions": (0, 1)}, {"phase": "public_pilot"}):
+        with pytest.raises(RecordIntegrityError):
+            replace(grant, **changes).assert_scope(diagnostic)
+    results = [replace(synthetic_result(), key=AttemptKey(canary.identity, *entry, 0),
+        backend="claude_cli", requested_model=grant.model, observed_model=grant.model,
+        usage=Usage(1, 1, 0, 0, 0.01, 1, 0, "claude_terminal", "complete")) for entry in canary.schedule]
+    if fault == "failed_canary":
+        results[0] = replace(results[0], grade=Grade("fail", "synthetic_mismatch"))
+    elif fault == "synthetic":
+        results[0] = replace(results[0], backend="synthetic", usage=replace(results[0].usage, source="synthetic_receipt"))
+    elif fault == "partial_usage":
+        results[0] = replace(results[0], usage=Usage(input_tokens=1, source="claude_terminal", completeness="partial"))
+    elif fault in ("wrong_inventory", "source_drift"):
+        if fault == "wrong_inventory":
+            members = {name.replace("redesigned", "no-md"): member for name, member in canary.members.items()}
+            schedule = tuple((task, "no-md" if condition == "redesigned" else condition, rep)
+                             for task, condition, rep in canary.schedule)
+            canary = replace(canary, members=members, schedule=schedule)
+        else:
+            canary = replace(canary, members={name: replace(member, harness_sha256="f" * 64)
+                for name, member in canary.members.items()})
+        grant = replace(grant, prerequisite_experiment_id=canary.identity)
+        results = [replace(result, key=AttemptKey(canary.identity, *entry, 0))
+                   for result, entry in zip(results, canary.schedule)]
+    starts = [AttemptStart(result.key, result.backend, reservation_usd=0.1, requested_model=result.requested_model)
+              for result in results]
+    monkeypatch.setattr(harness, "load_campaign_bundles", lambda bundles: (canary, starts, results, []))
+    monkeypatch.setattr(harness, "load_authorization_evidence", lambda directory, spec: (canary_grant, None))
+    if fault is None:
+        harness._assert_live_prerequisite(grant, root, diagnostic)
+    else:
+        with pytest.raises(RecordIntegrityError):
+            harness._assert_live_prerequisite(grant, None if fault == "missing" else root, diagnostic)
+
+
 def test_live_pilot_cannot_inherit_missing_or_synthetic_canaries(live_case: tuple, campaign_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
     root, tasks, _, arguments, grant = live_case
     public = [replace(tasks[0], id=name) for name in ("T1", "T2", "T10")]

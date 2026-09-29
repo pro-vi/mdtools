@@ -22,6 +22,7 @@ class CliCondition(str, Enum):
     LEGACY = "legacy"
     CURRENT_COMPACT = "current-compact"
     ORIGINAL_MD = "original-md"
+    REDESIGNED = "redesigned"
 
 
 # The existing comparison's default inventory is not the set of known labels.

@@ -50,6 +50,24 @@ def candidate_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
 
 
 @pytest.fixture(scope="session")
+def redesigned_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
+    root = os.environ.get("MDTOOLS_REDESIGNED_PIN_ROOT")
+    if root:
+        payload = json.loads((Path(root) / "redesigned/pin.json").read_bytes())
+        payload["condition"] = CliCondition(payload["condition"])
+        pin = ConditionPin(**payload)
+        assert pin.condition == CliCondition.REDESIGNED
+        verify_condition(pin)
+        return pin
+    repo = Path(__file__).resolve().parent.parent
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.fail("redesign source build requires cargo")
+    return build_pinned_condition(repo, CliCondition.REDESIGNED,
+        tmp_path_factory.mktemp("redesigned-cli") / "redesigned", cargo=Path(cargo))
+
+
+@pytest.fixture(scope="session")
 def cli_pins(tmp_path_factory: pytest.TempPathFactory) -> dict[CliCondition, ConditionPin]:
     root = os.environ.get("MDTOOLS_U3_PIN_ROOT")
     if root:

@@ -17,6 +17,19 @@ the minor.
 
 ## v0.4.1 — Unreleased
 
+- Add direct task, link, frontmatter, outline and table data commands. Their
+  default JSON omits edit evidence; `--refs` includes an observation reference.
+- Add stateless full-snapshot references for reads and patch actions, retaining
+  stale-target checks without requiring temporary snapshot files. Existing
+  snapshot files and raw Patch batches remain supported.
+- Allow frontmatter container references with explicit keys and inline JSON values.
+- Preserve unrelated TOML source during existing-value updates; additions and
+  deletions retain a lossless-layout check. Reject unsupported values without
+  coercing integers through floating point.
+- Publish executable agent workflow guidance with the producer schema. Add a
+  separate original/current/redesigned public diagnostic through the existing
+  benchmark runner; earlier evaluation records remain unchanged.
+
 This preserves the Rust library API and the full `mdtools.v3` JSON protocol.
 The default CLI presentation changes: scripts consuming full `map`, `query`,
 or `read` results must pass `--json`.

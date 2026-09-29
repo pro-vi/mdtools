@@ -15,6 +15,34 @@ from bench.command_policy import (CliCondition, ORDINARY_TOOLS,
 from bench.harness import ReadRequest, exercise_cli_examples, replay_read_pair
 
 
+def test_redesigned_pin_and_producer_reference_are_explicit(redesigned_pin, original_pin, candidate_pin) -> None:
+    import hashlib
+    from bench.command_policy import ToolGuidance, SOURCE_PINS
+    pin = redesigned_pin
+    assert pin.source_commit == SOURCE_PINS[CliCondition.REDESIGNED]
+    commands = verify_condition(pin)
+    assert {"tasks", "links", "frontmatter", "outline", "tables", "patch"} <= {row.name for row in commands}
+    producer = json.loads(Path(pin.schema_path).read_bytes())
+    reference = tool_reference(pin, guidance=ToolGuidance.REFERENCE)
+    assert producer["agent_reference"] in reference and "--save-snapshot" not in reference
+    for previous in (original_pin, candidate_pin):
+        with pytest.raises(ValueError, match="source pin mismatch"):
+            verify_condition(replace(previous, condition=CliCondition.REDESIGNED))
+    original = tool_reference(original_pin, guidance=ToolGuidance.REFERENCE)
+    assert hashlib.sha256(original.encode()).hexdigest() == "76282bb53a7666b30401755e9dbd2ef70f63331766854750fbf36c3bb6d21642"
+
+
+def test_invalid_producer_reference_cannot_fall_back_to_other_instructions(redesigned_pin, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    monkeypatch.setattr(command_policy, "verify_condition", lambda *args, **kwargs: ())
+    for invalid in (None, "", [], {}):
+        path = tmp_path / "schema.json"
+        path.write_text(json.dumps({"agent_reference": invalid}))
+        with pytest.raises(ValueError, match="agent_reference"):
+            tool_reference(replace(redesigned_pin, schema_path=str(path)), guidance=command_policy.ToolGuidance.REFERENCE)
+
+
 def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
     from bench.command_policy import ToolGuidance
     from bench.trial_records import AttemptKey

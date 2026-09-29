@@ -42,6 +42,7 @@ SOURCE_PINS = {
     CliCondition.ORIGINAL_MD: "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
     CliCondition.LEGACY: "4d857d2d8ab39d60613498e4a732c66a4494f4be",
     CliCondition.CURRENT_COMPACT: "3853f024eaebe5957c4f4ca60ddc109076dcd8c8",
+    CliCondition.REDESIGNED: "df2a14ec51e36b295c8fc600e6152724b0327061",
 }
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
@@ -134,7 +135,7 @@ def decode_schema(payload: bytes, condition: CliCondition) -> tuple[CommandMetad
             if not isinstance(entry.get("args"), list) or not isinstance(entry.get("flags"), list):
                 raise ValueError("invalid legacy command arguments")
             kind, summary = entry["kind"], ""
-        elif condition == CliCondition.CURRENT_COMPACT:
+        elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED):
             if raw["schema_version"] != "mdtools.v3" or type(entry.get("mutating")) is not bool:
                 raise ValueError("invalid current command metadata")
             if any(not isinstance(entry.get(key), str) for key in ("summary", "input", "output")):
@@ -334,6 +335,13 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
             lines.append("Guided md exercise: read/select Markdown structure and perform requested Markdown edits through md. "
                 "POSIX tools may prepare payload files and project JSON, but must not replace md's structural operations. "
                 "If blocked, stop rather than silently substitute a text-editing command.")
+        if pin.schema_path is not None:
+            producer = decode_record_json(Path(pin.schema_path).read_bytes())
+            if "agent_reference" in producer:
+                reference = producer["agent_reference"]
+                if type(reference) is not str or not reference.strip():
+                    raise ValueError("producer agent_reference must be nonempty text")
+                return "\n".join([*lines, reference, *context])
         lines.extend(["md selects structural objects rather than text lookalikes or guessed line numbers. "
             "Its query results supply exact target addresses or locators for subsequent reads and edits.",
             "Use md <command> --help for flags and examples before an unfamiliar operation; do not guess its arguments. "

@@ -438,6 +438,31 @@ def local_test_actual_cli_reference_edit(tmp_path: Path, candidate_pin, commit_e
     assert harness.AttemptStore(root / "result").load()[1] == result
 
 
+def local_test_actual_cli_redesigned_domain_workflows(tmp_path: Path, redesigned_pin) -> None:
+    executable = os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable, "explicit preserved runner required; no PATH fallback"
+    root = tmp_path.resolve()
+    task, inputs, expected = synthetic_task(root)
+    source = b'---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.invalid)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n'
+    (inputs / "input.md").write_bytes(source)
+    (expected / "answer.md").write_bytes(source.replace(b"[ ] Publish", b"[x] Publish"))
+    task = replace(task, description="Mark Publish done while preserving all other content.")
+    command = ('md links input.md && md frontmatter input.md && md outline input.md && md tables input.md && '
+        'md read input.md --section Config --refs && md query input.md --kind table_row --refs && '
+        'tasks=$(md tasks input.md --status pending --refs) && '
+        "reference=$(printf '%s' \"$tasks\" | jq -er '.[0].ref') && "
+        'md patch input.md set-task-status --target "$reference" --status done -i')
+    with scripted_provider(command) as (endpoint, observations):
+        runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled")
+        result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
+            condition=redesigned_pin, guidance=command_policy.ToolGuidance.REFERENCE, claude=runner,
+            results_dir=root / "result", timeout_seconds=20)
+    assert result.execution.kind == "completed" and result.grade.kind == "pass"
+    assert not result.live_study_evidence
+    assert observations[-1]["tool_errors"] == [False]
+    assert harness.AttemptStore(root / "result").load()[1] == result
+
+
 @pytest.mark.parametrize("system_auth_environment", [False, True])
 def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         system_auth_environment: bool) -> None:

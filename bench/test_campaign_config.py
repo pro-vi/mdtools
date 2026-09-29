@@ -67,6 +67,131 @@ def test_config_roundtrip_and_subprocess_prepare_run(config: CampaignConfig, tmp
     assert resumed.returncode == 0 and decode_record_json(resumed.stdout) == summary
 
 
+def test_interface_diagnostic_configuration_runs_complete_grid_and_resumes(config: CampaignConfig,
+        original_pin, candidate_pin, redesigned_pin, tmp_path: Path) -> None:
+    from bench.manifest import INTERFACE_CONDITIONS, INTERFACE_TASK_IDS
+    from bench.report import report_campaign
+    pins = tmp_path / "interface-pins"
+    for name, pin in (("original", original_pin), ("current", candidate_pin), ("redesigned", redesigned_pin)):
+        path = pins / name
+        path.mkdir(parents=True)
+        (path / "pin.json").write_text(json.dumps(record_dict(pin)))
+    selected = replace(config, task_ids=INTERFACE_TASK_IDS, pin_root=str(pins), conditions=INTERFACE_CONDITIONS,
+        compact_source_commit=candidate_pin.source_commit, guidance="reference")
+    assert selected.interface_diagnostic and selected.phase == "interface_diagnostic" and not selected.core_study
+    assert CampaignConfig.from_dict(record_dict(selected)) == selected
+    proposal = harness.configured_campaign(selected, prepare_only=True)
+    assert len(proposal["spec"]["members"]) == len(proposal["spec"]["schedule"]) == 18
+    assert not (Path(selected.output_root) / "stub").exists()
+    stopped = harness.configured_campaign(selected, stop_after=3)
+    assert stopped["admission_hold"] == "operator_stop" and not stopped["complete"]
+    root = Path(selected.output_root) / "campaign"
+    first = {path: path.read_bytes() for path in (root / "attempts").glob("*/result.json")}
+    assert len(first) == 3
+    summary = harness.configured_campaign(selected)
+    assert summary["complete"] and not summary["core_study_complete"]
+    assert summary["grade_counts"] == {"fail": 18}
+    assert all(cell["requested_trials"] == 6 for cell in summary["cells"].values())
+    assert len(summary["comparisons"]) == 3
+    assert all(path.read_bytes() == before for path, before in first.items())
+    assert summary == report_campaign((root,))
+
+
+def test_interface_diagnostic_config_rejects_partial_mixed_and_repeated_scope(config: CampaignConfig) -> None:
+    from bench.manifest import INTERFACE_CONDITIONS, INTERFACE_TASK_IDS
+    selected = replace(config, task_ids=INTERFACE_TASK_IDS, conditions=INTERFACE_CONDITIONS)
+    for changes in ({"task_ids": INTERFACE_TASK_IDS[:-1]}, {"task_ids": (*INTERFACE_TASK_IDS, "T1")},
+            {"conditions": ("no-md", "original-md", "current-compact")}, {"repetitions": 2}, {"retry_allowance": 1}):
+        with pytest.raises(RecordIntegrityError, match="interface diagnostic"):
+            replace(selected, **changes)
+    assert not Path(config.output_root).exists()
+
+
+def test_interface_public_task_packaging_rejects_core_identifiers() -> None:
+    from bench.manifest import INTERFACE_TASK_IDS
+    from bench.neutral_scorer import validate_expected
+    root = Path(harness.__file__).resolve().parent.parent
+    for task_id in INTERFACE_TASK_IDS:
+        task = harness.public_task(task_id)
+        assert task.expected_output.startswith("bench/redesign/expected/")
+        assert all(path.startswith("bench/redesign/inputs/") for path in task.input_files)
+        validate_expected(task.scorer, (root / task.expected_output).read_bytes(), artifact=task.expected_artifact)
+    with pytest.raises(ValueError, match="allowlisted"):
+        harness.public_task("T14")
+
+
+def test_interface_live_run_requires_grant_before_preparation(config: CampaignConfig,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench.manifest import INTERFACE_CONDITIONS, INTERFACE_TASK_IDS
+    live = replace(config, task_ids=INTERFACE_TASK_IDS, conditions=INTERFACE_CONDITIONS,
+        command=(), claude_executable="/usr/bin/false", model="claude-haiku-4-5-20251001",
+        effort=None, thinking_policy="disabled")
+    calls = []
+    monkeypatch.setattr(harness, "prepare_campaign_config", lambda *args, **kwargs: calls.append("prepare"))
+    with pytest.raises(RecordIntegrityError, match="explicitly supplied grant"):
+        harness.configured_campaign(live)
+    assert calls == [] and not Path(config.output_root).exists()
+
+
+@pytest.mark.parametrize("task_id", ["public-tasks", "public-links", "public-frontmatter",
+    "public-checkbox", "public-section-replacement", "public-toml-field"])
+def test_interface_public_fixture_has_executable_answer_and_rejects_wrong_answer(
+        task_id: str, redesigned_pin, tmp_path: Path) -> None:
+    from bench.neutral_scorer import grade_submission
+    task = harness.public_task(task_id)
+    source = Path(harness.__file__).resolve().parent.parent
+    document = tmp_path / "input.md"
+    document.write_bytes((source / task.input_files[0]).read_bytes())
+
+    def md(*arguments: str) -> bytes:
+        return subprocess.run([redesigned_pin.executable, *arguments],
+            capture_output=True, check=True, timeout=10).stdout
+
+    final_text = b""
+    if task_id == "public-tasks":
+        rows = json.loads(md("tasks", str(document), "--status", "pending"))
+        final_text = json.dumps([{"line": row["line"], "heading": row["nearest_heading"],
+            "text": row["text"]} for row in rows]).encode()
+    elif task_id in ("public-links", "public-frontmatter"):
+        final_text = md(task_id.removeprefix("public-"), str(document))
+    else:
+        if task_id == "public-checkbox":
+            rows = json.loads(md("tasks", str(document), "--section", "Desktop",
+                "--contains", "Archive signed bundle", "--refs"))
+            assert len(rows) == 1
+            reference, action = rows[0]["ref"], ["set-task-status", "--status", "done"]
+        elif task_id == "public-section-replacement":
+            observed = json.loads(md("read", str(document), "--section", "Build environment", "--refs"))
+            reference = observed["ref"]
+            action = ["replace-section", "--from", str(source / task.support_files[0]), "--literal"]
+        else:
+            reference = json.loads(md("frontmatter", str(document), "--refs"))["ref"]
+            action = ["set-frontmatter", "--key", "publish.track", "--value", '"stable"']
+        md("patch", str(document), *action, "--target", reference, "-i")
+    expected = (source / task.expected_output).read_bytes()
+    actual = document.read_bytes()
+    grade = grade_submission(task.scorer, artifact=task.expected_artifact,
+        final_text=final_text, actual_file=actual, expected=expected)
+    assert grade.kind == "pass", grade.reason
+
+    if task.expected_artifact == "json_envelope":
+        answer = json.loads(final_text)
+        if isinstance(answer, list):
+            answer.pop()
+        else:
+            answer["value"]["release"]["enabled"] = True
+        final_text = json.dumps(answer).encode()
+    elif task_id == "public-checkbox":
+        actual = actual.replace(b"[x] Archive signed bundle", b"[ ] Archive signed bundle", 1)
+    elif task_id == "public-section-replacement":
+        actual = actual.replace(b"## Rollback", b"\n## Rollback", 1)
+    else:
+        actual = actual.replace(b'"stable"', b'"canary"', 1)
+    grade = grade_submission(task.scorer, artifact=task.expected_artifact,
+        final_text=final_text, actual_file=actual, expected=expected)
+    assert grade.kind == "fail", grade.reason
+
+
 @pytest.mark.parametrize("field,value", [("task_ids", ["T14"]), ("guidance", "other"),
     ("repetitions", True), ("timeout_seconds", 0), ("unknown", 1)])
 def test_config_rejects_invalid_input_before_reads(config: CampaignConfig, field: str, value: object) -> None:

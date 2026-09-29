@@ -162,3 +162,22 @@ def test_original_compact_core_grid_and_inventory_boundaries() -> None:
     assert CONDITIONS == ("no-md", "legacy", "current-compact")
     assert selected_conditions(CONDITIONS) == CONDITIONS
     assert selected_conditions(("no-md", "original-md")) == ("no-md", "original-md")
+
+
+def test_interface_diagnostic_grid_is_separate_from_core_and_existing_defaults() -> None:
+    from bench.manifest import CampaignSpec, selected_conditions, serial_schedule
+    from bench.trial_records import CONDITIONS
+    conditions = ("original-md", "current-compact", "redesigned")
+    tasks = ("public-tasks", "public-links", "public-frontmatter", "public-checkbox",
+             "public-section-replacement", "public-toml-field")
+    assert selected_conditions(tuple(reversed(conditions))) == conditions
+    schedule = serial_schedule(tasks, repetitions=1, seed=1729, conditions=conditions)
+    members = {f"{task}/{condition}": replace(synthetic_spec(), task_sha256=sha256_text(task))
+               for task in tasks for condition in conditions}
+    spec = CampaignSpec(members, schedule)
+    assert len(spec.schedule) == len(set(spec.schedule)) == 18
+    assert spec.conditions == conditions and not spec.core_study and spec.prefix_length == 0
+    assert set(spec.schedule) == {(task, condition, 0) for task in tasks for condition in conditions}
+    assert CONDITIONS == ("no-md", "legacy", "current-compact")
+    with pytest.raises(RecordIntegrityError, match="conditions"):
+        selected_conditions((*conditions, "no-md"))
