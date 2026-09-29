@@ -580,7 +580,7 @@ class LiveRunGrant:
             if self.phase == "prompt_comparison" and (self.max_attempts != 9 or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("prompt comparison requires nine trials and zero retries per profile")
         elif self.phase == "interface_diagnostic":
-            if (set(self.task_ids) != set(INTERFACE_TASK_IDS) or self.conditions != INTERFACE_CONDITIONS or
+            if (set(self.task_ids) != set(INTERFACE_TASK_IDS) or set(self.conditions) != set(INTERFACE_CONDITIONS) or
                     self.repetitions != (0,) or self.max_attempts != len(INTERFACE_TASK_IDS) * len(INTERFACE_CONDITIONS) or
                     spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("interface diagnostic grant requires the complete public zero-retry grid")

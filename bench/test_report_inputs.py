@@ -768,6 +768,7 @@ def test_interface_diagnostic_grants_require_matching_successful_canaries(live_c
     grant = replace(canary_grant, experiment_id=diagnostic.identity, phase="interface_diagnostic",
         task_ids=INTERFACE_TASK_IDS, campaign_usd=1.8, max_attempts=18, prerequisite_experiment_id=canary.identity)
     grant.assert_scope(diagnostic)
+    replace(grant, conditions=tuple(reversed(INTERFACE_CONDITIONS))).assert_scope(diagnostic)
     for changes in ({"max_attempts": 17}, {"task_ids": INTERFACE_TASK_IDS[:-1]},
             {"repetitions": (0, 1)}, {"phase": "public_pilot"}):
         with pytest.raises(RecordIntegrityError):

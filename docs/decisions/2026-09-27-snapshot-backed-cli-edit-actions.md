@@ -3,6 +3,10 @@
 **Date:** 2026-09-27
 **Status:** Proposed
 
+**Amendment:** [Domain data and stateless observed references](2026-09-29-domain-data-and-observed-references.md)
+adds reference transport while retaining this decision's patch authority and
+saved-snapshot route.
+
 ## Context
 
 Raw Patch callers must translate read snapshots into operation-specific targets.
