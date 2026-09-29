@@ -14,13 +14,18 @@
   reparsed once before receipts are finalized.
 - Core code performs no filesystem I/O. The `file` feature owns verified atomic
   commit safety.
-- Rust protocol types generate JSON Schema and shared five-command metadata.
+- Rust protocol types generate JSON Schema and shared command metadata.
 
 ## CLI
 
-The public binary has exactly five commands:
+Domain commands return useful JSON. Structural commands expose the underlying protocol:
 
 ```text
+md tasks <FILE> [--status <STATUS>] [--contains <TEXT>] [--section <HEADING>] [--refs]
+md links <FILE> [--refs]
+md frontmatter <FILE> [--refs]
+md outline <FILE> [--refs]
+md tables <FILE> [--section <HEADING>] [--refs]
 md map <FILE>
 md read <FILE> [--section <HEADING> | --address <JSON> | --from <PATH|-> | --query <JSON>]
 md query <FILE> --kind <KIND> | --query <JSON> | --from <PATH|->
@@ -34,6 +39,13 @@ not contain Markdown traversal or mutation semantics. Read without a selector
 uses `TargetAddress::Document`; `--section` and `--kind` construct existing
 `TargetQuery` values. Kind spellings come from `TargetKind`'s Serde decoder.
 
+Domain commands project data in `src/data.rs`; they must reuse indexed facts
+and shared query predicates. Their default output and `--json` are the same
+data shape. `--refs` adds optional references. Structural `read --refs` emits
+`{ref, content}`; `read --ref REF` verifies the complete observation. References
+use full-map ordinals and full snapshot fingerprints, never filtered ordinals
+or source-revision-only checks. They create no files and do not auto-refresh.
+
 `read --save-snapshot NEW_PATH` saves the same read's TargetSnapshot without
 changing stdout. Snapshot publication never replaces an existing entry.
 Patch actions decode that evidence and use the existing typed refinements;
@@ -44,7 +56,7 @@ the action. At most one snapshot or payload may read stdin.
 
 Default `map` and `query` output is compact discovery JSON. Default `read`
 output is original content (or `{present, value}` for frontmatter fields).
-`--json` selects full protocol results, including snapshots and guards, for
+On structural commands, `--json` selects full protocol results, including snapshots and guards, for
 patch preparation and programmatic consumers. Keep both output shapes in the
 generated protocol schema; do not make agents read patch evidence for discovery.
 Query reads use `Document::query_one` and the selected document's existing parse

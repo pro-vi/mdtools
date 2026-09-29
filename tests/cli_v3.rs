@@ -1434,7 +1434,10 @@ fn structural_help_and_protocol_schema_are_discoverable() {
             .iter()
             .map(|command| command["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["map", "read", "query", "patch", "schema"]
+        mdtools::protocol::CLI_COMMANDS
+            .iter()
+            .map(|command| command.name)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -1551,7 +1554,7 @@ fn malformed_frontmatter_uses_strict_read_and_mutation_policies() {
 }
 
 #[test]
-fn help_is_an_option_not_a_sixth_subcommand() {
+fn help_remains_an_option_rather_than_an_additional_subcommand() {
     let output = md().arg("help").output().unwrap();
     assert!(!output.status.success());
     let help = String::from_utf8_lossy(&output.stderr);

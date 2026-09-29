@@ -13,15 +13,24 @@ use mdtools::HeadingMatchMode;
 )]
 pub struct MapArgs {
     pub file: PathBuf,
+    /// Include references for guarded reads and edits without snapshot files.
+    #[arg(long, conflicts_with = "json")]
+    pub refs: bool,
 }
 
 #[derive(Args)]
-#[command(group = ArgGroup::new("address_input").args(["address", "from", "query", "section"]))]
+#[command(group = ArgGroup::new("address_input").args(["address", "from", "query", "section", "reference"]))]
 #[command(
     after_help = "Examples:\n  md read README.md\n  md read README.md --section Install\n  md read README.md --address '{\"kind\":\"preamble\"}'\n\nWithout a selector, reads the whole document. Reads return original content.\nUse --json for the typed view and snapshot.\n--section matches visible heading text exactly, including case, and includes descendants.\n--section and --query must match exactly one target; search evidence is not a read target.\n--from accepts TargetAddress JSON only."
 )]
 pub struct ReadTargetArgs {
     pub file: PathBuf,
+    /// Read a target using its previously emitted observation reference.
+    #[arg(long = "ref", value_name = "REF")]
+    pub reference: Option<mdtools::target_reference::TargetReference>,
+    /// Emit JSON containing content and a reference, without creating a file.
+    #[arg(long, conflicts_with_all = ["json", "save_snapshot"])]
+    pub refs: bool,
     /// Inline TargetAddress JSON.
     #[arg(long, value_name = "JSON")]
     pub address: Option<String>,
@@ -54,6 +63,9 @@ fn snapshot_destination(value: &str) -> Result<PathBuf, String> {
 )]
 pub struct QueryTargetsArgs {
     pub file: PathBuf,
+    /// Include target references; search evidence remains non-editable.
+    #[arg(long, conflicts_with = "json")]
+    pub refs: bool,
     /// Inline TargetQuery JSON.
     #[arg(long, value_name = "JSON")]
     pub query: Option<String>,
@@ -97,6 +109,20 @@ pub fn run_map(
     output.protect_inputs(&arguments.file, None);
     output.format(if json { "full_json" } else { "compact_json" });
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
+    if arguments.refs {
+        let targets = loaded.document().map_with_references()?;
+        return output.json(
+            &targets
+                .iter()
+                .map(
+                    |(reference, snapshot)| mdtools::protocol::ReferencedTargetOverview {
+                        target: snapshot.into(),
+                        reference: reference.clone(),
+                    },
+                )
+                .collect::<Vec<_>>(),
+        );
+    }
     let targets = loaded.document().map()?;
     if json {
         output.json(&targets)
@@ -119,7 +145,13 @@ pub fn run_read(
     if let Some(path) = &arguments.save_snapshot {
         output.protect_destination(path);
     }
-    output.format(if json { "full_json" } else { "content" });
+    output.format(if json {
+        "full_json"
+    } else if arguments.refs {
+        "referenced_content"
+    } else {
+        "content"
+    });
     let query: Option<TargetQuery> = match &arguments.section {
         Some(text) => Some(TargetQuery::Section {
             text: text.clone(),
@@ -134,7 +166,7 @@ pub fn run_read(
     if let Some(query) = &query {
         output.query_kind(query);
     }
-    let address: Option<TargetAddress> = if query.is_none() {
+    let address: Option<TargetAddress> = if query.is_none() && arguments.reference.is_none() {
         Some(if arguments.address.is_none() && arguments.from.is_none() {
             TargetAddress::Document
         } else {
@@ -160,19 +192,25 @@ pub fn run_read(
         mdtools::file::load(&arguments.file)
     }
     .map_err(output::persistence_error)?;
-    let resolved = match (&query, &address) {
-        (Some(query), None) => loaded
+    let resolved = match (&query, &address, &arguments.reference) {
+        (Some(query), None, None) => loaded
             .document()
             .query_one(query)
             .map_err(|error| read_query_error(error, query, &arguments.file))?,
-        (None, Some(address)) => loaded.document().resolve(address)?,
+        (None, Some(address), None) => loaded.document().resolve(address)?,
+        (None, None, Some(reference)) => loaded.document().resolve_reference(reference)?,
         _ => unreachable!("read selects either an address or a query"),
     };
     let read = resolved.read(loaded.document())?;
     if let Some(path) = &arguments.save_snapshot {
         mdtools::file::save_snapshot(path, read.snapshot()).map_err(output::persistence_error)?;
     }
-    let result = if json {
+    let result = if arguments.refs {
+        output.json(&mdtools::protocol::ReferencedRead {
+            reference: loaded.document().reference(resolved.address())?,
+            content: (&read).into(),
+        })
+    } else if json {
         output.json(&read)
     } else {
         output.read(&read)
@@ -262,6 +300,16 @@ pub fn run_query(
     };
     output.query_kind(&query);
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
+    if arguments.refs {
+        let results = loaded.document().query_with_references(&query)?;
+        let overview = results
+            .iter()
+            .map(|(result, reference)| {
+                mdtools::protocol::QueryOverview::referenced(result, reference.clone())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return output.json(&overview);
+    }
     let results = loaded.document().query(&query)?;
     if json {
         output.json(&results)

@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.crate.md")]
 
 pub mod core_error;
+pub mod data;
 pub mod document;
 mod edit;
 #[cfg(feature = "file")]

@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+pub(crate) mod data;
 mod patch_actions;
 pub(crate) mod structural;
 pub use structural::{ApplyPatchArgs, MapArgs, QueryTargetsArgs, ReadTargetArgs};
@@ -22,6 +23,16 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    #[command(about = mdtools::protocol::TASKS_SUMMARY)]
+    Tasks(data::TasksArgs),
+    #[command(about = mdtools::protocol::LINKS_SUMMARY, after_help = "Example:\n  md links notes.md")]
+    Links(data::DataArgs),
+    #[command(about = mdtools::protocol::FRONTMATTER_SUMMARY, after_help = "Examples:\n  md frontmatter notes.md\n  md frontmatter notes.md --refs")]
+    Frontmatter(data::DataArgs),
+    #[command(about = mdtools::protocol::OUTLINE_SUMMARY, after_help = "Example:\n  md outline notes.md")]
+    Outline(data::DataArgs),
+    #[command(about = mdtools::protocol::TABLES_SUMMARY)]
+    Tables(data::TablesArgs),
     #[command(about = mdtools::protocol::MAP_SUMMARY)]
     Map(MapArgs),
     #[command(about = mdtools::protocol::READ_SUMMARY)]

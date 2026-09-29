@@ -10,12 +10,30 @@ thin adapter over the same Rust protocol, with compact output for agent reads.
 cargo install --path .
 ```
 
-The binary exposes five commands:
+For data extraction, use the domain commands. They return JSON without guard
+metadata; `--json` gives the same data on these commands:
+
+```sh
+md tasks notes.md --status pending
+md links notes.md
+md frontmatter notes.md
+md outline notes.md
+md tables notes.md --section Results
+```
+
+Add `--refs` when you need to carry an observation into a later operation.
+For example, `md tasks notes.md --refs` includes a `ref` on each task; copy it
+unchanged into `md read notes.md --ref REF`. No snapshot file or cache is created.
+Any source change invalidates the reference. References commit the complete
+target snapshot, including its container guard, rather than only source bytes.
+
+The structural protocol remains available:
 
 ```text
 md map <FILE>
 md read <FILE>
 md read <FILE> --section <HEADING>
+md read <FILE> --ref <REF>
 md query <FILE> --kind <KIND>
 md read <FILE> --address <TARGET_ADDRESS_JSON>
 md read <FILE> --query <TARGET_QUERY_JSON>
@@ -30,10 +48,14 @@ or search previews and spans. `read` returns the selected original Markdown
 once, without a JSON wrapper. Frontmatter field reads return `{present, value}`
 so a missing field remains distinct from a present `null`.
 
-Use `--json` for full protocol results, including snapshots, guards, and typed
+On structural commands, use `--json` for full protocol results, including snapshots, guards, and typed
 reads. Scripts that previously parsed the default full results must add this
 flag. Agent discovery and content reads should omit it. For an edit, save the
 snapshot alongside the content read with `--save-snapshot NEW_PATH`.
+
+`map/query --refs` add observation references to compact target results; search
+evidence never gains a reference. `read --refs` returns `{ref, content}`.
+Structural `--refs` and full `--json` are mutually exclusive.
 
 In-place patch receipts emit JSON. A patch without `--in-place` writes the
 candidate Markdown to stdout and does not modify the file. `md --json patch`

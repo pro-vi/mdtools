@@ -50,6 +50,11 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli, output: &mut output::Output) -> Result<(), CommandError> {
     match &cli.command {
+        Command::Tasks(args) => cli::data::run_tasks(args, output),
+        Command::Links(args) => cli::data::run_links(args, output),
+        Command::Frontmatter(args) => cli::data::run_frontmatter(args, output),
+        Command::Outline(args) => cli::data::run_outline(args, output),
+        Command::Tables(args) => cli::data::run_tables(args, output),
         Command::Map(args) => cli::structural::run_map(args, cli.json, output),
         Command::Read(args) => cli::structural::run_read(args, cli.json, output),
         Command::Query(args) => cli::structural::run_query(args, cli.json, output),

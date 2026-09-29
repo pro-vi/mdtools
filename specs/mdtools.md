@@ -67,9 +67,14 @@ or command inventories.
 
 ## CLI
 
-The public CLI is exactly:
+The CLI offers domain data reads and the structural protocol:
 
 ```text
+tasks
+links
+frontmatter
+outline
+tables
 map
 read
 query
@@ -80,6 +85,21 @@ schema
 CLI code only decodes protocol JSON, calls library operations, and renders
 typed results or candidate source.
 
+Domain commands return flat useful JSON from indexed facts: task source lines,
+nearest headings, text and status; complete link data; parsed frontmatter;
+heading outlines; table headers, alignments and rows. Their `--json` output is
+identical to default output. `--refs` adds full-observation references only when
+requested. Task and table section filters match one exact visible heading and
+include descendants; missing and ambiguous sections reject.
+
+Structural `map/query --refs` add references to target overviews; neither
+target-backed search evidence nor targetless source evidence becomes editable.
+`read --refs` returns `{ref, content}` and `read --ref REF` consumes that exact
+observation. A reference is a full-map ordinal and SHA256 of the complete
+TargetSnapshot. No cache or evidence file is created. Changed source or snapshot
+meaning rejects; byte-identical documents may share references. References never
+replace existing patch preflight or verified file commit checks.
+
 `map` and `query` default to compact JSON views derived from the same targets:
 addresses and summaries for discovery, previews and spans for search evidence.
 These views carry no revision, etag, or guard. Source evidence remains tagged
@@ -87,14 +107,14 @@ and targetless. `read` defaults to original selected content, preserving source
 bytes without a wrapper or duplicate section fragment. Frontmatter fields emit
 `{present, value}` to distinguish an absent field from JSON null.
 
-`--json` selects the full `TargetSnapshot`, `QueryResult`, and `TargetRead`
+On structural commands, `--json` selects the full `TargetSnapshot`, `QueryResult`, and `TargetRead`
 protocol outputs used for patch preparation. Existing scripts that parse full
 results must select this mode explicitly. The generated schema describes both
 the compact views and full protocol types. Input addresses, query semantics,
 patch guards, patch previews, and receipts are unchanged.
 
 `read --query` selects exactly one target using `Document::query_one`.
-`--address`, `--from`, and `--query` are mutually exclusive; `--from` remains
+`--address`, `--from`, `--query`, `--section`, and `--ref` are mutually exclusive; `--from` remains
 address-only. Search evidence is not a read selector. Frontmatter-directed
 queries use the same strict read policy as exact frontmatter addresses, before
 resolution; other queries keep the existing lenient structural policy. Query

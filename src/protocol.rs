@@ -14,6 +14,11 @@ pub const READ_SUMMARY: &str =
 pub const QUERY_SUMMARY: &str = "Discover targets and search evidence with compact results";
 pub const PATCH_SUMMARY: &str = "Apply one guarded patch to a Markdown document";
 pub const SCHEMA_SUMMARY: &str = "Print the generated mdtools protocol schema";
+pub const TASKS_SUMMARY: &str = "Read task data: source lines, headings, text and status";
+pub const LINKS_SUMMARY: &str = "Read link data: kind, text, destination and title";
+pub const FRONTMATTER_SUMMARY: &str = "Read parsed frontmatter data and its format";
+pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and text";
+pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {
@@ -25,25 +30,30 @@ pub struct CliCommandMetadata {
 }
 
 pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
+    CliCommandMetadata { name: "tasks", summary: TASKS_SUMMARY, input: "file; optional --status, --contains, --section, --refs", output: "TaskData[]", mutating: false },
+    CliCommandMetadata { name: "links", summary: LINKS_SUMMARY, input: "file; optional --refs", output: "LinkData[]", mutating: false },
+    CliCommandMetadata { name: "frontmatter", summary: FRONTMATTER_SUMMARY, input: "file; optional --refs", output: "FrontmatterData", mutating: false },
+    CliCommandMetadata { name: "outline", summary: OUTLINE_SUMMARY, input: "file; optional --refs", output: "OutlineData[]", mutating: false },
+    CliCommandMetadata { name: "tables", summary: TABLES_SUMMARY, input: "file; optional --section, --refs", output: "TableData[]", mutating: false },
     CliCommandMetadata {
         name: "map",
         summary: MAP_SUMMARY,
-        input: "file",
-        output: "TargetOverview[]; --json: TargetSnapshot[]",
+        input: "file; optional --refs",
+        output: "TargetOverview[]; --refs: ReferencedTargetOverview[]; --json: TargetSnapshot[]",
         mutating: false,
     },
     CliCommandMetadata {
         name: "read",
         summary: READ_SUMMARY,
-        input: "file (whole document by default); optional --section HEADING, TargetAddress (--address/--from), or TargetQuery (--query, exactly one match); --save-snapshot PATH saves evidence separately",
-        output: "Markdown or FrontmatterFieldValue; --json: TargetRead",
+        input: "file (whole document by default); optional --section HEADING, --ref REF, TargetAddress (--address/--from), or TargetQuery (--query, exactly one match); --refs returns content and a reference; --save-snapshot PATH saves evidence separately",
+        output: "Markdown or FrontmatterFieldValue; --refs: ReferencedRead; --json: TargetRead",
         mutating: false,
     },
     CliCommandMetadata {
         name: "query",
         summary: QUERY_SUMMARY,
         input: "--kind KIND or TargetQuery (--query/--from)",
-        output: "QueryOverview[]; --json: QueryResult[]",
+        output: "QueryOverview[]; --refs: referenced target overviews and unchanged search evidence; --json: QueryResult[]",
         mutating: false,
     },
     CliCommandMetadata {
@@ -140,9 +150,9 @@ impl<'a> From<&'a TargetSnapshot> for TargetOverview<'a> {
 /// Compact query presentation. Source evidence remains explicitly targetless.
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum QueryOverview<'a> {
+pub enum QueryOverview<'a, T = TargetOverview<'a>> {
     Target {
-        target: TargetOverview<'a>,
+        target: T,
     },
     Evidence {
         target: &'a TargetAddress,
@@ -153,6 +163,83 @@ pub enum QueryOverview<'a> {
         span: &'a crate::SourceSpan,
         preview: &'a str,
     },
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ReferencedTargetOverview<'a> {
+    #[serde(flatten)]
+    pub target: TargetOverview<'a>,
+    #[serde(rename = "ref")]
+    pub reference: crate::target_reference::TargetReference,
+}
+
+/// The content-only read shape, shared by plain output and referenced reads.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ReadContent<'a> {
+    Text(&'a str),
+    Field(FrontmatterFieldValue<'a>),
+}
+
+impl<'a> From<&'a TargetRead> for ReadContent<'a> {
+    fn from(read: &'a TargetRead) -> Self {
+        Self::Text(match read {
+            TargetRead::Document(value) => &value.source,
+            TargetRead::Preamble(value) => &value.markdown,
+            TargetRead::Section(value) => &value.markdown,
+            TargetRead::Block(value) => &value.markdown,
+            TargetRead::Task(value) => &value.markdown,
+            TargetRead::Table(value) => &value.markdown,
+            TargetRead::TableRow(value) => &value.markdown,
+            TargetRead::Frontmatter(value) => value.raw.as_deref().unwrap_or(""),
+            TargetRead::FrontmatterField(value) => {
+                return Self::Field(FrontmatterFieldValue {
+                    present: value.value.is_some(),
+                    value: value.value.as_ref(),
+                })
+            }
+            TargetRead::Link(value) => &value.markdown,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct ReferencedRead<'a> {
+    #[serde(rename = "ref")]
+    pub reference: crate::target_reference::TargetReference,
+    pub content: ReadContent<'a>,
+}
+
+impl<'a> QueryOverview<'a, ReferencedTargetOverview<'a>> {
+    pub fn referenced(
+        result: &'a QueryResult,
+        reference: Option<crate::target_reference::TargetReference>,
+    ) -> Result<Self, crate::core_error::CoreError> {
+        Ok(match QueryOverview::from(result) {
+            QueryOverview::Target { target } => Self::Target {
+                target: ReferencedTargetOverview {
+                    target,
+                    reference: reference.ok_or_else(|| {
+                        crate::core_error::CoreError::PatchInvariant(
+                            "target result has no observation reference".into(),
+                        )
+                    })?,
+                },
+            },
+            QueryOverview::Evidence {
+                target,
+                span,
+                preview,
+            } => Self::Evidence {
+                target,
+                span,
+                preview,
+            },
+            QueryOverview::SourceEvidence { span, preview } => {
+                Self::SourceEvidence { span, preview }
+            }
+        })
+    }
 }
 
 impl<'a> From<&'a QueryResult> for QueryOverview<'a> {
@@ -235,6 +322,14 @@ pub fn protocol_schema() -> serde_json::Value {
         "query_result": serde_json::to_value(schema_for!(QueryResult)).expect("query result schema serializes"),
         "target_snapshot": serde_json::to_value(schema_for!(TargetSnapshot)).expect("target snapshot schema serializes"),
         "target_reference": serde_json::to_value(schema_for!(crate::target_reference::TargetReference)).expect("target reference schema serializes"),
+        "task_data": output_schema::<crate::data::TaskData>(),
+        "link_data": output_schema::<crate::data::LinkData>(),
+        "outline_data": output_schema::<crate::data::OutlineData>(),
+        "table_data": output_schema::<crate::data::TableData>(),
+        "frontmatter_data": output_schema::<crate::data::FrontmatterData>(),
+        "referenced_target_overview": output_schema::<ReferencedTargetOverview<'static>>(),
+        "referenced_query_overview": output_schema::<QueryOverview<'static, ReferencedTargetOverview<'static>>>(),
+        "referenced_read": output_schema::<ReferencedRead<'static>>(),
         "target_read": serde_json::to_value(schema_for!(TargetRead)).expect("target read schema serializes"),
         "target_overview": output_schema::<TargetOverview<'static>>(),
         "query_overview": output_schema::<QueryOverview<'static>>(),

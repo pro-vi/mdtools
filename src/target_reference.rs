@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::core_error::CoreError;
 use crate::document::Document;
-use crate::target::{ResolvedTarget, TargetAddress, TargetSnapshot};
+use crate::target::{QueryResult, ResolvedTarget, TargetAddress, TargetQuery, TargetSnapshot};
 
 /// A map position sealed by the full fingerprint of its observed snapshot.
 ///
@@ -84,6 +84,28 @@ impl<'de> Deserialize<'de> for TargetReference {
 }
 
 impl Document {
+    /// Query with full-map references on target results only. Search evidence
+    /// remains evidence, even when it happens to describe an addressable target.
+    pub fn query_with_references(
+        &self,
+        query: &TargetQuery,
+    ) -> Result<Vec<(QueryResult, Option<TargetReference>)>, CoreError> {
+        crate::target::validate_query(query)?;
+        if matches!(query, TargetQuery::Search { .. }) {
+            return Ok(self
+                .query(query)?
+                .into_iter()
+                .map(|result| (result, None))
+                .collect());
+        }
+        Ok(self
+            .map_with_references()?
+            .into_iter()
+            .filter(|(_, snapshot)| crate::target::query_matches(query, snapshot))
+            .map(|(reference, target)| (QueryResult::Target { target }, Some(reference)))
+            .collect())
+    }
+
     /// Enumerate the complete target map once, pairing each entry with its observation.
     /// Filter the returned entries afterwards so references never use filtered ordinals.
     pub fn map_with_references(&self) -> Result<Vec<(TargetReference, TargetSnapshot)>, CoreError> {

@@ -101,25 +101,13 @@ impl Output {
 
     pub fn read(&mut self, read: &TargetRead) -> Result<(), CommandError> {
         self.format("content");
-        let content = match read {
-            TargetRead::Document(value) => &value.source,
-            TargetRead::Preamble(value) => &value.markdown,
-            TargetRead::Section(value) => &value.markdown,
-            TargetRead::Block(value) => &value.markdown,
-            TargetRead::Task(value) => &value.markdown,
-            TargetRead::Table(value) => &value.markdown,
-            TargetRead::TableRow(value) => &value.markdown,
-            TargetRead::Frontmatter(value) => value.raw.as_deref().unwrap_or(""),
-            TargetRead::FrontmatterField(value) => {
+        match mdtools::protocol::ReadContent::from(read) {
+            mdtools::protocol::ReadContent::Text(content) => self.bytes(content.as_bytes()),
+            mdtools::protocol::ReadContent::Field(value) => {
                 self.format("field_value");
-                return self.json(&mdtools::protocol::FrontmatterFieldValue {
-                    present: value.value.is_some(),
-                    value: value.value.as_ref(),
-                });
+                self.json(&value)
             }
-            TargetRead::Link(value) => &value.markdown,
-        };
-        self.bytes(content.as_bytes())
+        }
     }
 }
 

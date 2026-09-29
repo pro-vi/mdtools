@@ -23,10 +23,16 @@ assert!(matches!(section.address, TargetAddress::Section { .. }));
 ```
 
 Core operations perform no filesystem I/O. The optional `file` feature adds a
-verified atomic commit adapter. The `cli` feature adds the five-command `md`
-binary. JSON Schema and CLI metadata derive from the Rust protocol types under
+verified atomic commit adapter. The `cli` feature adds the `md` binary with
+direct task, link, frontmatter, outline and table data commands alongside the
+structural protocol. JSON Schema and CLI metadata derive from the Rust types under
 `mdtools.v3`. Search can return targetless `SourceEvidenceRange` values and
 requires an explicit `max_results` budget.
+
+`Document::map_with_references` returns stateless references to full observed
+snapshots. `resolve_reference` rejects changed source or target evidence before
+returning the current target. Data commands omit references by default; `--refs`
+includes them without creating a snapshot file or cache.
 
 The CLI can save a `TargetSnapshot` during a normal content read with
 `--save-snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that

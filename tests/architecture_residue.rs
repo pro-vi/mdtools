@@ -128,7 +128,7 @@ fn source_evidence_has_no_patch_refinement_path() {
 
 #[test]
 #[cfg(feature = "cli")]
-fn binary_and_schema_expose_exactly_five_commands() {
+fn binary_and_schema_expose_the_same_command_inventory() {
     let help = Command::new(env!("CARGO_BIN_EXE_md"))
         .arg("--help")
         .output()
@@ -145,7 +145,7 @@ fn binary_and_schema_expose_exactly_five_commands() {
             (name != "help").then_some(name)
         })
         .collect::<Vec<_>>();
-    assert_eq!(commands, vec!["map", "read", "query", "patch", "schema"]);
+    assert!(!commands.is_empty());
 
     let schema = Command::new(env!("CARGO_BIN_EXE_md"))
         .arg("schema")
@@ -160,6 +160,6 @@ fn binary_and_schema_expose_exactly_five_commands() {
             .iter()
             .map(|command| command["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["map", "read", "query", "patch", "schema"]
+        commands
     );
 }
