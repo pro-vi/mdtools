@@ -64,6 +64,13 @@ or command inventories.
 - `map` uses the lenient structural policy so malformed frontmatter remains
   visible as Markdown. An exact frontmatter `read` uses the strict semantic
   policy and may reject the same bytes as invalid frontmatter.
+- TOML replacements use parsed value spans; additions, deletions and container
+  changes use the source-preserving representation only when its unchanged
+  rendering preserves the original content. Do not remove that refusal to
+  permit unrelated reformatting. Unsupported nulls and out-of-range integers
+  reject; no-op operations leave source bytes unchanged. YAML retains its
+  existing unchanged-round-trip check. Patch result verification still reparses
+  the candidate and checks every requested value.
 
 ## CLI
 

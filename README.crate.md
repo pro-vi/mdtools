@@ -39,6 +39,11 @@ placement arguments, verify it against the loaded document, and refine the
 observed snapshot into existing Patch targets. Frontmatter container observations
 can select an explicit field path without obtaining a new guard.
 
+TOML field replacements use parsed value spans to retain unrelated source
+bytes. Structural frontmatter edits require a lossless source round-trip;
+unsupported values reject before mutation. YAML retains its existing
+format-preservation refusal rather than silently rewriting comments or quotes.
+
 The CLI can also save a `TargetSnapshot` during a normal content read with
 `--save-snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that
 evidence into the same guarded Patch types; raw JSON batches remain supported.

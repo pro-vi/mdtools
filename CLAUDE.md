@@ -73,6 +73,11 @@ must preserve output and exit behavior when counting or logging fails.
 When upgrading, run all fixtures, especially CRLF, setext, footnotes,
 multiline code spans, frontmatter, tables, and multibyte source spans.
 
+TOML field edits use the locked `toml_edit 0.22.27` parser's value spans or its
+source-preserving table representation. Keep JSON values separate from source
+formatting. Do not coerce out-of-range integers to floats or remove preservation
+refusals for layouts the structural editor cannot round-trip.
+
 ## Verification
 
 ```sh

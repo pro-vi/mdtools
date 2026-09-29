@@ -273,6 +273,80 @@ fn inline_frontmatter_values_are_json_not_argument_strings() {
 }
 
 #[test]
+fn toml_reference_field_edit_preserves_comments_quotes_and_body() {
+    let root = directory();
+    let source = "+++\n# configuration\ntitle = 'Release Notes'\n\n[release]\nchannel = \"beta\" # keep\nversion = '1.2.3'\n+++\n\n# Body\n\nKeep this.\n";
+    std::fs::write(root.join("doc.md"), source).unwrap();
+    let observed = reference(&root, "frontmatter", &[]);
+    let preview = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &observed,
+            "--key",
+            "release.channel",
+            "--value",
+            "\"stable\"",
+        ],
+    );
+    success(&preview);
+    assert_eq!(
+        String::from_utf8(preview.stdout).unwrap(),
+        source.replace("\"beta\"", "\"stable\"")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        source
+    );
+    success(&md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-frontmatter",
+            "--target",
+            &observed,
+            "--key",
+            "release.channel",
+            "--value",
+            "\"stable\"",
+            "-i",
+        ],
+    ));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        source.replace("\"beta\"", "\"stable\"")
+    );
+    let current = std::fs::read_to_string(root.join("doc.md")).unwrap();
+    let observed = reference(&root, "frontmatter", &[]);
+    for invalid in ["null", "18446744073709551615"] {
+        let result = md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "set-frontmatter",
+                "--target",
+                &observed,
+                "--key",
+                "release.channel",
+                "--value",
+                invalid,
+                "-i",
+            ],
+        );
+        assert!(!result.status.success());
+        assert_eq!(
+            std::fs::read_to_string(root.join("doc.md")).unwrap(),
+            current
+        );
+    }
+}
+
+#[test]
 fn reference_action_rejects_malformed_wrong_kind_and_conflicting_field_inputs() {
     let root = directory();
     let original = "---\ntitle: Before\n---\n\n# Body\n";

@@ -104,6 +104,12 @@ uses dot-separated segments; `--key-path '["literal.key"]'` names a literal key.
 Inline `--value` and file-based `--from` both consume JSON values. Whole-frontmatter
 references support missing fields; field references already select their key.
 
+TOML field replacements preserve unrelated comments, quoting, dotted-key order
+and line endings. Additions and deletions use a source-preserving editor and
+refuse layouts it cannot round-trip without unrelated changes. TOML nulls and
+integers outside its signed 64-bit range reject before commit. YAML keeps its
+existing refusal of edits that would discard formatting or comments.
+
 For scripts that retain snapshot files, the existing path remains available:
 
 ```sh
