@@ -1065,3 +1065,113 @@ Saved evidence: [report](runs/cli-keyword-grammar-haiku-2026-10-01/report.json),
 Raw transcripts remain private; published projections alone cannot replay the
 full trace audit. No further trials, install, release or default change follow
 from this diagnostic.
+
+## Long versus short flag guidance — 2026-10-02
+
+This small public diagnostic does not establish equivalence. Both groups passed
+10/12, on the same task/repetition pairs. Agents used the short options, but
+short-form guidance did not reduce observed tokens, cost or errors. Retain both
+spellings in the evaluated candidate and prefer long-form reference guidance.
+No installation or release follows from this result.
+
+This compared recommendations, not forced syntax. Both groups used one executable
+from `649c0131765be00a08e9bd630dfb114785321285`, accepting native long and short
+options through Clap 4.6.0. Command names, help, error messages, domain operations
+and guards were identical. The producer's reference was rendered with long
+options for one group and short options for the other. Help was not shortened.
+The two references were 2,299 and 2,137 bytes: a 162-byte reduction, not a measured
+tokenizer saving. Actual spelling choices remain in the results.
+
+The same six public grammar tasks from the keyword diagnostic were run twice
+per condition. They are not unseen holdout tasks or the historical full benchmark.
+The model was `claude-haiku-4-5-20251001`, thinking disabled, through preserved
+Claude Code 2.1.283 on cc2 Max. The existing runner, toolkit, graders and report
+path were reused. Each attempt had 180 seconds, 30 turns and a soft $0.10 CLI
+threshold, with zero retries. Condition order used seed 1729.
+
+| Measurement, all 12 trials per condition | Long examples | Short examples |
+|---|---:|---:|
+| Successful trials | 10/12 | 10/12 |
+| Input tokens | 315 | 354 |
+| Output tokens | 7,195 | 8,104 |
+| Cache-read tokens | 542,573 | 609,588 |
+| Cache-creation tokens | 36,979 | 39,572 |
+| Total tokens | 587,062 | 657,618 |
+| API-equivalent USD | $0.1645053 | $0.1809768 |
+| Bash calls | 56 | 62 |
+| Bash error results | 7 | 10 |
+| Argument/help rejection results | 2 | 4 |
+| Help calls | 0 | 4 |
+| Calls after the first error in an attempt | 14 | 22 |
+| Tool-output bytes | 14,498 | 18,082 |
+
+Short guidance used 12.0% more total tokens and 10.0% more reported cost in this
+sample. Token categories have different prices; cache state was observed, not
+controlled. Across the ten shared successful pairs, median cost was $0.0140505
+for short guidance versus $0.0137706 for long guidance. Those medians exclude
+failures. No general cost difference is established.
+
+The unchanged task-first bootstrap used 10,000 replicates and seed 1729. Short
+minus long success was zero percentage points, with a 95% interval from -25 to
++25. It independently resamples repetitions within each condition, so this
+interval need not be zero even when observed task/repetition outcomes match.
+
+Actual option use:
+
+| md invocations | Long examples | Short examples |
+|---|---:|---:|
+| Long options only | 35 | 2 |
+| Short options only | 0 | 37 |
+| Mixed long and short | 0 | 2 |
+| No options | 15 | 14 |
+
+Every trial attempted md. Short options appeared in 11/12 short-guidance trials;
+the remaining trial attempted an option-free read and then used `cat`. The two
+long-only calls under short guidance requested help. Both mixed calls occurred
+in table-row trials. They remain included, not relabelled as short-only use.
+All eight file-mutation trials per group passed through md; none used a Unix
+mutation fallback.
+
+The traces do not assign every error to flag length. Both groups supplied wrong
+reference kinds or an unsupported literal modifier for table-row replacement.
+Short guidance also reused `-S` on an edit, tried `-c` as an inline row payload,
+and supplied the invalid kind `frontmatter_container`. Long guidance had two
+`jq` precedence errors. One short-guidance read tried to leave the workspace,
+then attempted unavailable `ls` and `find`, before reading the staged file with
+`cat`. These costs are all retained.
+
+One additional short-guidance shell failure was masked: a temporary-file write
+and read outside scratch were refused, but the final pipeline returned `[]`
+with `is_error: false`. A later command recovered. The table counts deduplicated
+error results, not every failed subcommand; this masked failure is disclosed
+separately. Calls after an error also include later normal work, not only recovery.
+
+Four authoritative failures remain unchanged. Long-guidance task-filter
+repetition 0 omitted a required child-section task. Short-guidance repetition 0
+put prose before the correct JSON payload. Both section-read repetition 1
+answers wrapped the correct section in prose and a code fence. Inspecting those
+payloads did not change the frozen grades.
+
+All 24 diagnostic attempts and both setup checks completed normally. There were
+no retries, limit stops, CLI permission-denial receipts or campaign infrastructure
+faults. Filesystem sandbox refusals are distinct from CLI permission denials.
+Diagnostic usage was $0.3454821 equivalent; setup checks used $0.0233036. Total
+additional usage was $0.3687857 against the approved $2.60 allocation, bringing
+cumulative recorded usage to $19.7733244. Extra paid usage remained disabled per
+user confirmation; no billing settings changed. These amounts are not invoices.
+
+Both reports reproduced exactly from an independent export of controller
+`c128f659a24e12ed506484496e7acb6714cc4fc3`. All 26 receipts had complete usage
+and the expected model. All 26 process registries were closed, with no matching
+live survivors among 198 registered identities. Before launch, the Rust suite,
+737 Python tests, two native scripted-endpoint checks and six applicable gate
+lenses passed. An initial incomplete temporary Python environment was replaced
+from the existing dependency lock; no product fix was needed for that failure.
+No task, prompt, producer, grader or limit was tuned after launch.
+
+Saved evidence: [report](runs/cli-flag-guidance-haiku-2026-10-02/report.json),
+[per-trial measurements](runs/cli-flag-guidance-haiku-2026-10-02/measurements.json),
+[setup checks](runs/cli-flag-guidance-haiku-2026-10-02/prerequisites.json), and
+[protocol, spelling audit and recommendation](runs/cli-flag-guidance-haiku-2026-10-02/run.json).
+Raw transcripts remain private. No further trials or installed-default change
+are authorized by this batch.
