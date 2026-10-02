@@ -955,3 +955,113 @@ Saved evidence: [report](runs/cli-redesign-diagnostic-haiku-2026-10-01/report.js
 and [protocol, observations and recommendation](runs/cli-redesign-diagnostic-haiku-2026-10-01/run.json).
 Raw transcripts remain private. A full matched benchmark requires a separate
 scope and budget; this batch authorizes no further trials or default change.
+
+## Keyword grammar diagnostic — 2026-10-01
+
+This small diagnostic cannot establish a general success-rate difference, and
+it tests the whole keyword grammar package, not punctuation alone. The keyword
+candidate passed 9/12 versus 10/12 for the flag-based redesign, with substantially
+more calls and argument errors. Do not adopt universal hyphen removal as built.
+Keep the improved flag-based redesign as the preferred candidate; the installed
+default remains unchanged.
+
+Six new public tasks were run twice per condition: combined task filters,
+literal section selection, a selected checkbox, literal section replacement,
+a TOML field change and table-row replacement. This is not the historical
+24-task benchmark. The same outcomes, answer rules, Unix toolkit, runner,
+grader and report path applied to both conditions. Tool choice was free, and
+all failures and fallbacks remain included.
+
+The model was `claude-haiku-4-5-20251001`, thinking disabled, through preserved
+Claude Code 2.1.283 on cc2 Max. Each attempt had 180 seconds, 30 turns and a soft
+$0.10 CLI threshold, with zero retries. Condition order used seed 1729. Reference
+guidance came from each frozen producer: 2,267 bytes for flags, 2,215 for keywords.
+The flag baseline was `df2a14ec51e36b295c8fc600e6152724b0327061`; the keyword
+candidate was `179bfd8753b2919e28379d81eba5a1661d185a49`. The latter changed
+option spelling, multiword action names and help together. Domain operations,
+guards and grading stayed the same.
+
+| Measurement, all 12 trials per condition | Flags (`redesigned`) | Keywords |
+|---|---:|---:|
+| Successful trials | 10/12 | 9/12 |
+| Input tokens | 314 | 557 |
+| Output tokens | 7,306 | 12,167 |
+| Cache-read tokens | 556,644 | 1,014,609 |
+| Cache-creation tokens | 37,944 | 54,529 |
+| Total tokens | 602,208 | 1,081,862 |
+| API-equivalent USD | $0.1683964 | $0.2719109 |
+| Bash calls | 56 | 97 |
+| Bash error results | 5 | 24 |
+| Calls after the first error in an attempt | 16 | 57 |
+| Argument/help rejection results | 4 | 19 |
+| Help calls, including rejected help requests | 1 | 13 |
+| Tool-output bytes | 16,543 | 46,959 |
+
+Keywords used 79.6% more total tokens and 61.5% more reported cost. Token
+categories have different prices, and cache state was observed rather than
+controlled. On the nine shared successful task/repetition pairs, keyword median
+cost was $0.0250171 versus $0.0143655 for flags. These conditional medians exclude
+failures and do not establish a general cost difference.
+
+The task-first bootstrap used 10,000 replicates and seed 1729. Keyword minus
+flag success was -8.33 percentage points, with a 95% interval from -33.33 to 0.
+That is inconclusive, not evidence of equivalence.
+
+The command traces show where the extra work occurred:
+
+- Every trial attempted md. All 12 keyword first calls succeeded, versus 10/12
+  flag first calls. But all eight keyword first patch calls failed, versus four
+  of eight for flags. Both conditions eventually passed all eight file mutations;
+  one keyword frontmatter trial used `sed` after a refused md patch.
+- No keyword trial was observed reverting to md's old dash options. Instead,
+  table-row trials quoted or escaped `replace table row` as one argument, mixed
+  action words with the protocol kind `table_row`, or added unsupported keywords.
+  Other edits omitted `target`, supplied a reference positionally, reused read
+  filters for mutation, or requested incomplete help paths such as
+  `md help patch replace`.
+- One keyword table-row trial took 22 Bash calls, with ten error results, before
+  succeeding through raw Patch JSON. It cost $0.0722119 equivalent and is included.
+- All four task-filter answers put prose around JSON and remain failures. Two
+  also omitted the required child-section task: keyword repetition 0 and flag
+  repetition 1. The other two isolated JSON payloads were correct; this inspection
+  did not change their grades.
+- Keyword section-read repetition 0 added introductory prose before the correct
+  section payload. That is the sole success-count difference between conditions;
+  it does not prove grammar caused lower task success.
+
+Bash counts use deduplicated events. An error count is an `is_error` result,
+not every failed pipeline command or wrong intermediate value. Argument/help
+rejections were classified from their actual error messages. Calls after an
+error include later normal work and are not a causal estimate of recovery cost.
+These traces support a problem with the complete action/help/argument package;
+they do not isolate bare keyword options as the cause.
+
+One flag table-row trial first attempted an unrelated repository note outside
+the trial workspace. The native sandbox returned `Operation not permitted`,
+and no contents were returned. The source of the filename was not established;
+the attempt and its cost remain included. A separate free scripted-endpoint
+probe excluded two specific ancestor/checkout instruction strings from the
+pinned CLI's request; it did not establish absence of all ambient context.
+
+All 24 diagnostic attempts completed normally. Both setup checks passed.
+There were no retries, limit stops, CLI permission-denial receipts or campaign
+infrastructure faults; filesystem sandbox refusals above are distinct from CLI
+permission denials. Diagnostic usage was $0.4403073 equivalent, setup checks
+$0.0232444, and the total $0.4635517 against the approved $2.60 stop allocation.
+Cumulative recorded usage is $19.4045387. Extra paid usage remained disabled
+per user confirmation; no billing settings changed. These amounts are not invoices.
+
+Both reports reproduced exactly from a separate export of controller commit
+`d9b20a1c614fdfd4694626410b5f99b76c1503a6`. All 26 receipts had complete usage
+and the expected model. All 26 process registries were closed; 233 distinct
+registered process identities had no matching live survivors. The implementation
+gate closed its filename-parsing finding before launch. No task, prompt, grader,
+producer or limit was tuned after launch. Earlier benchmark records are unchanged.
+
+Saved evidence: [report](runs/cli-keyword-grammar-haiku-2026-10-01/report.json),
+[per-trial measurements](runs/cli-keyword-grammar-haiku-2026-10-01/measurements.json),
+[setup checks](runs/cli-keyword-grammar-haiku-2026-10-01/prerequisites.json), and
+[protocol, trace classifications and recommendation](runs/cli-keyword-grammar-haiku-2026-10-01/run.json).
+Raw transcripts remain private; published projections alone cannot replay the
+full trace audit. No further trials, install, release or default change follow
+from this diagnostic.
