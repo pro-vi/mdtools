@@ -9,6 +9,12 @@ Use Clap's native long and short options on the same typed arguments. Retain
 hyphenated action names. Remove the active keyword argv adapter; its producer
 and results remain pinned for historical replay.
 
+Prefer long-form options in agent guidance by default. Keep short forms available
+as convenience aliases, not as a claimed token optimization.
+
+The user accepted the recommendation "support both; teach long flags by default"
+on 2026-10-02: "ok yeah lets record this decision.. interesting behavior".
+
 The keyword diagnostic recorded more argument errors and recovery calls, but
 changed punctuation, action names and help together. It did not isolate the
 effect of shortening options. See the [recorded comparison](../../bench/CLI_EVAL.md#keyword-grammar-diagnostic--2026-10-01).
@@ -23,6 +29,13 @@ Enforced by `short_options_preserve_preview_write_and_stale_refusal`,
 `test_flag_guidance_changes_only_reference_option_spellings` and
 `test_flag_guidance_comparison_runs_exact_grid_and_resumes`.
 
-Revisit which spelling to recommend when matched trials show its effect on
-task success and interaction cost. A small diagnostic does not establish
-equivalence or authorize a release.
+The [matched guidance diagnostic](../../bench/CLI_EVAL.md#long-versus-short-flag-guidance--2026-10-02)
+passed 10/12 in both groups. Short guidance produced short-only options in 37 of
+41 option-bearing md calls, but used 12% more total tokens and 10% more reported
+cost. Argument rejections were four versus two. Agents used the short forms;
+this run showed no efficiency gain.
+
+These six public tasks and two repetitions per group do not establish a general
+disadvantage or equivalence. Revisit the guidance default if a larger matched
+comparison shows a benefit without worse task outcomes. This record authorizes
+neither another evaluation run nor installation or release.
