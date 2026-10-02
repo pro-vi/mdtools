@@ -1,0 +1,524 @@
+[
+  {
+    "artifact_manifest_sha256": "bbb7b175396a8bfd3f2b79a17e64855d1708cccc779edd9684ba3ab72ddb95e3",
+    "bash_calls": 4,
+    "bash_calls_after_first_error": 3,
+    "bash_error_results": 2,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "invalid_submission:invalid_json"
+    },
+    "repetition": 0,
+    "task_id": "public-tasks",
+    "usage": {
+      "cache_creation_tokens": 4153,
+      "cache_read_tokens": 41571,
+      "completeness": "complete",
+      "elapsed_seconds": 11.516088125000001,
+      "estimated_usd": 0.0157091,
+      "input_tokens": 26,
+      "output_tokens": 644,
+      "source": "claude_terminal",
+      "tool_output_bytes": 3397
+    }
+  },
+  {
+    "artifact_manifest_sha256": "49b496aa29babed3d6508b85fd66c430825338975d77c1296ade6cac5f9d4e5d",
+    "bash_calls": 2,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-tasks",
+    "usage": {
+      "cache_creation_tokens": 2715,
+      "cache_read_tokens": 22615,
+      "completeness": "complete",
+      "elapsed_seconds": 5.942035917000002,
+      "estimated_usd": 0.0096235,
+      "input_tokens": 12,
+      "output_tokens": 384,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1342
+    }
+  },
+  {
+    "artifact_manifest_sha256": "94283fae725e48a637c9e7d46c5e3253026a10258e272233cf58f83f6548a1bd",
+    "bash_calls": 1,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "invalid_submission:invalid_json"
+    },
+    "repetition": 0,
+    "task_id": "public-tasks",
+    "usage": {
+      "cache_creation_tokens": 2045,
+      "cache_read_tokens": 14106,
+      "completeness": "complete",
+      "elapsed_seconds": 3.8152937080000022,
+      "estimated_usd": 0.0065776,
+      "input_tokens": 7,
+      "output_tokens": 214,
+      "source": "claude_terminal",
+      "tool_output_bytes": 277
+    }
+  },
+  {
+    "artifact_manifest_sha256": "c55f985bc3a7eedf4ce0d76c4e63416d0ebd152bf372e00afed1ebce68d94258",
+    "bash_calls": 3,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-links",
+    "usage": {
+      "cache_creation_tokens": 2606,
+      "cache_read_tokens": 30738,
+      "completeness": "complete",
+      "elapsed_seconds": 8.169421791000005,
+      "estimated_usd": 0.010322799999999998,
+      "input_tokens": 17,
+      "output_tokens": 404,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1185
+    }
+  },
+  {
+    "artifact_manifest_sha256": "6531fc289bd59b8e6ec2804080ac06efbc0ecfe403b1bf918ee3d792636212da",
+    "bash_calls": 1,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-links",
+    "usage": {
+      "cache_creation_tokens": 2021,
+      "cache_read_tokens": 14068,
+      "completeness": "complete",
+      "elapsed_seconds": 7.2093942499999955,
+      "estimated_usd": 0.0062208,
+      "input_tokens": 7,
+      "output_tokens": 153,
+      "source": "claude_terminal",
+      "tool_output_bytes": 364
+    }
+  },
+  {
+    "artifact_manifest_sha256": "43804515e8d54c8ca97ee59ef9825efc2d21a0d771fc97430267ee7bd1261868",
+    "bash_calls": 7,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-links",
+    "usage": {
+      "cache_creation_tokens": 4673,
+      "cache_read_tokens": 71818,
+      "completeness": "complete",
+      "elapsed_seconds": 13.051969083999992,
+      "estimated_usd": 0.0203148,
+      "input_tokens": 37,
+      "output_tokens": 750,
+      "source": "claude_terminal",
+      "tool_output_bytes": 3664
+    }
+  },
+  {
+    "artifact_manifest_sha256": "a6ecf58e53a0d74520263e0e0cf71e3a23f276eaa952af5e15feccd6bba6d99c",
+    "bash_calls": 8,
+    "bash_calls_after_first_error": 7,
+    "bash_error_results": 2,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-frontmatter",
+    "usage": {
+      "cache_creation_tokens": 4620,
+      "cache_read_tokens": 80558,
+      "completeness": "complete",
+      "elapsed_seconds": 15.842796209,
+      "estimated_usd": 0.0231518,
+      "input_tokens": 46,
+      "output_tokens": 1162,
+      "source": "claude_terminal",
+      "tool_output_bytes": 2214
+    }
+  },
+  {
+    "artifact_manifest_sha256": "b8d6ca11e84c9678efcc1a448aa945c321f43014f03709357348057e76c8d2dc",
+    "bash_calls": 1,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "repetition": 0,
+    "task_id": "public-frontmatter",
+    "usage": {
+      "cache_creation_tokens": 1976,
+      "cache_read_tokens": 14064,
+      "completeness": "complete",
+      "elapsed_seconds": 2.759212082999994,
+      "estimated_usd": 0.0060653999999999994,
+      "input_tokens": 7,
+      "output_tokens": 140,
+      "source": "claude_terminal",
+      "tool_output_bytes": 157
+    }
+  },
+  {
+    "artifact_manifest_sha256": "54d360408551f1ff77ba586d11595506b4097e32007915eeb44ca0ce01e45ea1",
+    "bash_calls": 1,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "invalid_submission:invalid_json"
+    },
+    "repetition": 0,
+    "task_id": "public-frontmatter",
+    "usage": {
+      "cache_creation_tokens": 2102,
+      "cache_read_tokens": 14052,
+      "completeness": "complete",
+      "elapsed_seconds": 3.7392623749999956,
+      "estimated_usd": 0.0067712,
+      "input_tokens": 7,
+      "output_tokens": 231,
+      "source": "claude_terminal",
+      "tool_output_bytes": 446
+    }
+  },
+  {
+    "artifact_manifest_sha256": "6aa92c0c0a094d43bb10e7c98e36d314a996bf47e4e7958eb7fcb63d873c1269",
+    "bash_calls": 4,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "repetition": 0,
+    "task_id": "public-checkbox",
+    "usage": {
+      "cache_creation_tokens": 2930,
+      "cache_read_tokens": 39395,
+      "completeness": "complete",
+      "elapsed_seconds": 9.070023207999995,
+      "estimated_usd": 0.0126065,
+      "input_tokens": 22,
+      "output_tokens": 557,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1203
+    }
+  },
+  {
+    "artifact_manifest_sha256": "f6b87b465e68fe1a4b8fb7e0c836bf61adfa0604920dac1920790ec7abf840e3",
+    "bash_calls": 5,
+    "bash_calls_after_first_error": 3,
+    "bash_error_results": 1,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "repetition": 0,
+    "task_id": "public-checkbox",
+    "usage": {
+      "cache_creation_tokens": 5972,
+      "cache_read_tokens": 60080,
+      "completeness": "complete",
+      "elapsed_seconds": 12.769306125,
+      "estimated_usd": 0.021941,
+      "input_tokens": 29,
+      "output_tokens": 792,
+      "source": "claude_terminal",
+      "tool_output_bytes": 6944
+    }
+  },
+  {
+    "artifact_manifest_sha256": "d9879c80d4d424901e3e0d6ff6d22530813c4b694a4e56c8d757daa886e7179c",
+    "bash_calls": 5,
+    "bash_calls_after_first_error": 4,
+    "bash_error_results": 1,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "repetition": 0,
+    "task_id": "public-checkbox",
+    "usage": {
+      "cache_creation_tokens": 3259,
+      "cache_read_tokens": 48245,
+      "completeness": "complete",
+      "elapsed_seconds": 10.228811249999993,
+      "estimated_usd": 0.0145615,
+      "input_tokens": 29,
+      "output_tokens": 638,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1354
+    }
+  },
+  {
+    "artifact_manifest_sha256": "a8979bcec8c9b0ce7bcfdf0c27667b36361bb15a71b0f6a9892de922139094e8",
+    "bash_calls": 12,
+    "bash_calls_after_first_error": 9,
+    "bash_error_results": 3,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "file_mismatch"
+    },
+    "repetition": 0,
+    "task_id": "public-section-replacement",
+    "usage": {
+      "cache_creation_tokens": 4532,
+      "cache_read_tokens": 108056,
+      "completeness": "complete",
+      "elapsed_seconds": 18.38692695799999,
+      "estimated_usd": 0.0253646,
+      "input_tokens": 65,
+      "output_tokens": 1086,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1752
+    }
+  },
+  {
+    "artifact_manifest_sha256": "4a72402d52b1f2149788015e14308c12d8ebd8910a68bb61e5210ee03a08f662",
+    "bash_calls": 16,
+    "bash_calls_after_first_error": 12,
+    "bash_error_results": 4,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "repetition": 0,
+    "task_id": "public-section-replacement",
+    "usage": {
+      "cache_creation_tokens": 8773,
+      "cache_read_tokens": 189008,
+      "completeness": "complete",
+      "elapsed_seconds": 30.823877041999992,
+      "estimated_usd": 0.04809680000000001,
+      "input_tokens": 90,
+      "output_tokens": 2312,
+      "source": "claude_terminal",
+      "tool_output_bytes": 8194
+    }
+  },
+  {
+    "artifact_manifest_sha256": "e812a13e137d70019df887ca31c96fcefbe3ef6c14db5f655944ff5d057d4254",
+    "bash_calls": 5,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "repetition": 0,
+    "task_id": "public-section-replacement",
+    "usage": {
+      "cache_creation_tokens": 3385,
+      "cache_read_tokens": 47928,
+      "completeness": "complete",
+      "elapsed_seconds": 10.679466125000005,
+      "estimated_usd": 0.014664799999999999,
+      "input_tokens": 27,
+      "output_tokens": 615,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1148
+    }
+  },
+  {
+    "artifact_manifest_sha256": "7b01b095c714eee48eae4fa4c4079d14f279bfd77ebc739648ccc321a4848f28",
+    "bash_calls": 5,
+    "bash_calls_after_first_error": 3,
+    "bash_error_results": 1,
+    "condition": "redesigned",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "repetition": 0,
+    "task_id": "public-toml-field",
+    "usage": {
+      "cache_creation_tokens": 3205,
+      "cache_read_tokens": 48726,
+      "completeness": "complete",
+      "elapsed_seconds": 11.395765957999998,
+      "estimated_usd": 0.015081599999999999,
+      "input_tokens": 29,
+      "output_tokens": 754,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1122
+    }
+  },
+  {
+    "artifact_manifest_sha256": "b87fe6ae58fd316fcffc9fa15efdc087247556e02a8a02f881670947cde8f97f",
+    "bash_calls": 4,
+    "bash_calls_after_first_error": 0,
+    "bash_error_results": 0,
+    "condition": "original-md",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "repetition": 0,
+    "task_id": "public-toml-field",
+    "usage": {
+      "cache_creation_tokens": 3117,
+      "cache_read_tokens": 39660,
+      "completeness": "complete",
+      "elapsed_seconds": 6.726982666999987,
+      "estimated_usd": 0.012882000000000001,
+      "input_tokens": 22,
+      "output_tokens": 532,
+      "source": "claude_terminal",
+      "tool_output_bytes": 1147
+    }
+  },
+  {
+    "artifact_manifest_sha256": "bd16d0d3ed19f1e1ec7619cc432db09273a5fc4275676bf7b280f7c1c79e7109",
+    "bash_calls": 7,
+    "bash_calls_after_first_error": 5,
+    "bash_error_results": 4,
+    "condition": "current-compact",
+    "evidence_complete": true,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "repetition": 0,
+    "task_id": "public-toml-field",
+    "usage": {
+      "cache_creation_tokens": 4056,
+      "cache_read_tokens": 68912,
+      "completeness": "complete",
+      "elapsed_seconds": 18.12829554199999,
+      "estimated_usd": 0.0200232,
+      "input_tokens": 45,
+      "output_tokens": 995,
+      "source": "claude_terminal",
+      "tool_output_bytes": 844
+    }
+  }
+]

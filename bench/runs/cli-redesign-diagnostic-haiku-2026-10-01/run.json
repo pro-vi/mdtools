@@ -1,0 +1,145 @@
+{
+  "scope": "Prospective public diagnostic, not a full-core benchmark or historical-score replication",
+  "approved_quote": "Approved—run the 21 cc2 attempts.",
+  "date": "2026-10-01",
+  "experiment_id": "d03154962b4d2436b46d868835370d7d230c6a36d755264f9b37fc634af51d9e",
+  "canary_experiment_id": "3c16c8b170361f11f6625be78cfe2ae987365c3cf34418ad2248936c7fbd1187",
+  "controller_commit": "39632c566995a9dd310f4157f5bf5657129875d2",
+  "harness_sha256": "44cf64cd795a6e90240433c604274e549039e9fa88d8a92539ec7d66cc80a6f4",
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "dependency_lock_sha256": "0480eb14e446d6962d1f2df7622685c183c9c3d785106cbb091b6de23dfccc64",
+  "runner_version": "Claude Code 2.1.283",
+  "runner_sha256": "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e",
+  "model": "claude-haiku-4-5-20251001",
+  "effort": null,
+  "thinking_policy": "disabled",
+  "billing_route": "cc2 claude.ai Max subscription; reported API-equivalent cost, not an invoice",
+  "extra_usage_policy": "Disabled per user confirmation; no account or billing settings changed",
+  "guidance": "reference",
+  "tool_choice": "All conditions could choose md or the same Unix toolkit; all attempts remain in the report",
+  "conditions": [
+    "original-md",
+    "current-compact",
+    "redesigned"
+  ],
+  "producer_identities": {
+    "current-compact": {
+      "binary_sha256": "b73ada211c94e17ed4242341238ff2a20d32d76d3ef40866f1e1b55d8d6466fc",
+      "help_sha256": null,
+      "schema_sha256": "48a8a2ccf7baca92f60a46cdce350f75ce4e24cf4e96ebaa49279e0513ee234e",
+      "source_commit": "b8f691c99e5d291ee581a0762f68d4cfc236c8e3",
+      "source_sha256": "3c9437b8c741ae417d738e7070d4dd20d0755268d18420ebf67053491dfbfce0"
+    },
+    "original-md": {
+      "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b",
+      "help_sha256": "9bac12fcd5bfe922151899d6709b55f23c5fe328481233c249247cddd49e3583",
+      "schema_sha256": null,
+      "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+      "source_sha256": "e8c05d61faf9d31eb60216253b4dbe88c4be4c851331cc76aa209418d207187c"
+    },
+    "redesigned": {
+      "binary_sha256": "4fd0db63d2917c37940692225df9a1ef988c1d2a07df4be6a743c078493d7697",
+      "help_sha256": null,
+      "schema_sha256": "a2e3cc3961b9c66fe7c48dc2d998914a32ad78f2391619f6b643e8e3e3a76fd9",
+      "source_commit": "df2a14ec51e36b295c8fc600e6152724b0327061",
+      "source_sha256": "12db211f96f9508e8bddd860365d2a895f8c445b8bfcc05983b1f9d772a05250"
+    }
+  },
+  "task_ids": [
+    "public-tasks",
+    "public-links",
+    "public-frontmatter",
+    "public-checkbox",
+    "public-section-replacement",
+    "public-toml-field"
+  ],
+  "task_registry": "bench/redesign/tasks.json",
+  "repetitions": 1,
+  "trials": 18,
+  "canaries": 3,
+  "retries": 0,
+  "condition_order_seed": 1729,
+  "timeout_seconds": 180,
+  "max_turns": 30,
+  "cli_attempt_threshold_usd": 0.1,
+  "receipt_based_stop_allocations_usd": {
+    "canaries": 0.3,
+    "diagnostic": 1.8,
+    "total": 2.1
+  },
+  "reported_api_equivalent_usd": {
+    "canaries": 0.0314191,
+    "diagnostic": 0.289979,
+    "study_total": 0.3213981,
+    "prior_cumulative": 18.6195889,
+    "new_cumulative": 18.940987
+  },
+  "bootstrap": {
+    "seed": 1729,
+    "reps": 10000,
+    "unit": "task then repetition"
+  },
+  "verification": {
+    "all_trials_have_complete_usage": true,
+    "all_trials_have_expected_model": true,
+    "canonical_report_bytes_identical": true,
+    "closed_attempt_registries": 21,
+    "complete_attempts": 21,
+    "independent_report_replay_identical": true,
+    "infrastructure_faults": 0,
+    "matching_process_survivors": 0,
+    "permission_faults": 0,
+    "process_identities_checked": 158,
+    "producer_pins_reverified_after_run": true,
+    "zero_retries": true
+  },
+  "tool_measurement_definitions": {
+    "bash_calls": "Deduplicated ToolCall events from the frozen ClaudeStreamDecoder; one Bash call can contain several commands",
+    "bash_error_results": "Deduplicated ToolResult events with is_error true; this does not count every failed subcommand or wrong intermediate value",
+    "bash_calls_after_first_error": "Calls following the first error result in an attempt; descriptive, not a causal estimate of recovery overhead",
+    "md_use": "Manual inspection of all 18 command traces found an md invocation attempted in every trial. The redesigned condition completed all three requested file mutations through md."
+  },
+  "workflow_observations": [
+    {
+      "task_id": "public-tasks",
+      "comparison": "The redesigned agent used one direct tasks call. Current compact used four Bash calls. Both returned the correct JSON payload with additional prose; both grades remain fail."
+    },
+    {
+      "task_id": "public-links",
+      "comparison": "The redesigned agent used one links call. Current compact used seven Bash calls and tried incorrect nested JSON paths before finding target.summary.destination. Both passed."
+    },
+    {
+      "task_id": "public-frontmatter",
+      "comparison": "The redesigned agent used one frontmatter call and passed. Original md also used one call, but added prose before its correct JSON and failed. Current compact used eight calls and passed."
+    },
+    {
+      "task_id": "public-checkbox",
+      "comparison": "The redesigned agent copied a task reference and changed its status in four calls without an error. Current compact first tried an unwritable snapshot path, then recovered using TMPDIR and passed in five calls."
+    },
+    {
+      "task_id": "public-section-replacement",
+      "comparison": "The redesigned agent passed in five calls with a section reference and literal replacement. Current compact passed in sixteen calls after snapshot-path and existing-file errors. Original md failed: a subsequent sed edit removed a required payload line."
+    },
+    {
+      "task_id": "public-toml-field",
+      "comparison": "The redesigned agent first supplied a document reference to a frontmatter action. The guard rejected it; a fresh frontmatter reference succeeded. Original md passed through md set. Current compact passed through sed after a failed md read; this trial does not measure whether its frontmatter mutation would have succeeded."
+    }
+  ],
+  "adoption_recommendation": "Keep the redesign as the next candidate. This diagnostic supports lower interaction overhead, not a proven success-rate improvement or recovery of the original full benchmark. Do not switch the installed default or release on this evidence. A full matched comparison needs a separate scope and budget.",
+  "limits": [
+    "Six public tasks with one repetition per condition cannot establish general success rates or reproduce the earlier 24-task, five-repetition result. Existing benchmark scores and graders are unchanged.",
+    "Redesigned minus original success difference was +16.7 percentage points with bootstrap interval -33.3 to +66.7; this is inconclusive.",
+    "Current compact and redesigned had identical outcomes on every task. Their [0,0] empirical bootstrap interval is a consequence of those six identical pairs and one repetition, not proof of equivalence.",
+    "Total tokens include input, output, cache-read and cache-creation tokens; their prices differ. Cache state was observed, not controlled.",
+    "Shared-success costs exclude failed trials. All-trial totals retain all failures; no trial was excluded for tool choice.",
+    "Three correct JSON payloads were preceded by prose, violating the unchanged answer contract. They remain failures; payload inspection is diagnosis, not regrading.",
+    "CLI dollar stops are soft. All reported usage is retained. No repeated batch, additional trial, release or default installation change is authorized by this run.",
+    "Raw transcripts and complete execution artifacts remain private. Published projections omit local paths, credentials and account identifiers."
+  ],
+  "artifacts": {
+    "report.json": "Same report values independently regenerated from a separate export of the frozen controller; saved private canonical bytes matched exactly",
+    "measurements.json": "Schedule-ordered outcomes, usage, artifact hashes and deduplicated Bash trace counts for all 18 diagnostic trials",
+    "prerequisites.json": "All three setup-check reports and measurements; usage is separate from the diagnostic",
+    "run.json": "Frozen scope, producer identities, spending, verification, trace observations and recommendation"
+  }
+}

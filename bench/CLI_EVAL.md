@@ -853,3 +853,105 @@ Saved evidence:
 and [protocol, provenance and spending](runs/cli-interface-comparison-haiku-2026-09-28/run.json).
 Raw transcripts remain private. Controller source:
 `d43a9cf996280d3176565c8db6be897a3e5bf086`.
+
+## Redesigned CLI public diagnostic — 2026-10-01
+
+Six public tasks with one repetition per condition are too few to establish a
+success-rate improvement. The redesign passed 5/6, the current compact CLI passed
+5/6, and original md passed 4/6. The redesign used fewer calls and tokens on these
+tasks. Keep it as the next candidate, but do not switch the installed default or
+release based on this diagnostic. Recovery of the earlier full benchmark remains
+unproved.
+
+All 18 diagnostic trials and three prerequisite checks finished. This was a new
+public task set, not the earlier 24-task benchmark. The tasks cover pending-task
+extraction, links, YAML frontmatter, a selected checkbox, literal section
+replacement and a TOML field change. Each condition received the same tasks,
+answer rules, Unix toolkit and limits. Both tool choice and all failures were
+retained. The existing runner, grader and report path were reused.
+
+The model was `claude-haiku-4-5-20251001`, thinking disabled, through preserved
+Claude Code 2.1.283 on cc2 Max. Reference guidance came from the frozen producer
+instructions. Limits were 180 seconds, 30 turns and a soft $0.10 CLI threshold
+per attempt, with zero retries. Condition order used seed 1729. Original md was
+`0a02ee23fa61ae503b5d858e7440f6c22bb7a196`, current compact was
+`b8f691c99e5d291ee581a0762f68d4cfc236c8e3`, and the redesign was
+`df2a14ec51e36b295c8fc600e6152724b0327061`.
+
+| Measurement, all six trials per condition | Original md | Current compact | Redesigned |
+|---|---:|---:|---:|
+| Successful trials | 4/6 | 5/6 | 5/6 |
+| Input tokens | 152 | 273 | 99 |
+| Output tokens | 3,275 | 6,655 | 2,433 |
+| Cache-read tokens | 263,366 | 511,947 | 178,287 |
+| Cache-creation tokens | 18,331 | 32,247 | 15,562 |
+| Total tokens | 285,124 | 551,122 | 196,381 |
+| API-equivalent USD | $0.0795256 | $0.1492367 | $0.0612167 |
+| Bash calls | 27 | 47 | 17 |
+| Bash error results | 4 | 13 | 1 |
+| Calls after the first error in an attempt | 13 | 30 | 3 |
+| Tool-output bytes | 7,226 | 25,257 | 4,271 |
+
+The redesign used 64.4% fewer total tokens and 59.0% less reported cost than
+current compact. Against original md, the reductions were 31.1% and 23.0%.
+These are observed all-trial totals, including failures. Token categories have
+different prices, and cache state was observed rather than controlled.
+
+| Shared successful trials only | Pairs | First condition's median USD | Second condition's median USD |
+|---|---:|---:|---:|
+| Redesigned / current compact | 5 | $0.0126065 | $0.021941 |
+| Redesigned / original md | 3 | $0.0126065 | $0.012882 |
+| Current compact / original md | 3 | $0.0203148 | $0.012882 |
+
+These conditional medians exclude failures. The redesign's shared-success cost
+was lower than current compact, but almost unchanged against original md. They
+do not establish a general cost advantage.
+
+The task-first bootstrap used 10,000 replicates and seed 1729. Redesigned minus
+original success was +16.7 percentage points, with interval -33.3 to +66.7.
+That is inconclusive. Redesigned and current compact had identical outcomes on
+all six task pairs. Their empirical interval is [0, 0] because every observed
+pair difference is zero; one repetition does not establish equivalence.
+
+Trace inspection explains the narrower interaction result:
+
+- The redesigned agent used md on all six tasks and completed all three file
+  mutations through md. Task, link and frontmatter extraction each took one
+  Bash call, compared with 4, 7 and 8 for current compact.
+- Current compact tried incorrect nested JSON paths for links and repeatedly
+  handled snapshot paths. Literal section replacement took 16 calls, including
+  an existing-file refusal after `mktemp`; the redesign took five.
+- The redesign's sole error was a document reference supplied to a frontmatter
+  action. The guard rejected it. A fresh frontmatter reference then succeeded.
+  Current compact's TOML trial passed through `sed` after a failed md read; it
+  did not exercise the older frontmatter mutation's formatting refusal.
+- Three failures contained correct JSON preceded by prose: original md's
+  frontmatter answer and both newer interfaces' task answers. The frozen
+  contract rejects that wrapper. All three remain failures; inspecting the
+  payload did not change the scores.
+- Original md's section-replacement trial removed a required payload line with
+  a subsequent `sed` edit. Its terminal claim of success did not match the file.
+
+Bash error counts use deduplicated `is_error` results. They do not count every
+failed subcommand or incorrect intermediate value. Calls after an error include
+later normal work; they are not a causal estimate of recovery overhead.
+
+Diagnostic usage was $0.289979 equivalent. The three successful checks used
+$0.0314191, for a total of $0.3213981 against the approved $2.10 stop allocation.
+Cumulative recorded usage is $18.940987. Extra paid usage remained disabled per
+user confirmation; no billing settings changed. These amounts are not invoices.
+
+Both reports reproduced exactly from a separate export of controller commit
+`39632c566995a9dd310f4157f5bf5657129875d2`. All 21 receipts had complete usage
+and the expected model. There were no retries, limit stops, permission faults or
+infrastructure faults. All 21 process registries were closed; 158 distinct
+registered process identities had no matching live survivors. No task, prompt,
+grader, producer or limit was tuned after launch. Earlier benchmark results are
+unchanged.
+
+Saved evidence: [report](runs/cli-redesign-diagnostic-haiku-2026-10-01/report.json),
+[per-trial measurements](runs/cli-redesign-diagnostic-haiku-2026-10-01/measurements.json),
+[prerequisite checks](runs/cli-redesign-diagnostic-haiku-2026-10-01/prerequisites.json),
+and [protocol, observations and recommendation](runs/cli-redesign-diagnostic-haiku-2026-10-01/run.json).
+Raw transcripts remain private. A full matched benchmark requires a separate
+scope and budget; this batch authorizes no further trials or default change.
