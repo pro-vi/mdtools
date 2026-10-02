@@ -130,7 +130,7 @@ fn source_evidence_has_no_patch_refinement_path() {
 #[cfg(feature = "cli")]
 fn binary_and_schema_expose_the_same_command_inventory() {
     let help = Command::new(env!("CARGO_BIN_EXE_md"))
-        .arg("help")
+        .arg("--help")
         .output()
         .unwrap();
     assert!(help.status.success());

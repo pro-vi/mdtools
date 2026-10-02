@@ -11,36 +11,36 @@ use crate::output::{self, Output};
 pub struct DataArgs {
     pub file: PathBuf,
     /// Include observed target references for later guarded edits.
-    #[arg(long)]
+    #[arg(short = 'R', long)]
     pub refs: bool,
 }
 
 #[derive(Args)]
 #[command(
-    after_help = "Examples:\n  md tasks notes.md status pending\n  md tasks notes.md section Release refs\nCopy a task's ref into md patch FILE set task target REF status done write."
+    after_help = "Examples:\n  md tasks notes.md --status pending\n  md tasks notes.md --section Release --refs\nCopy a task's ref into md patch FILE set-task-status --target REF --status done -i."
 )]
 pub struct TasksArgs {
     #[command(flatten)]
     pub data: DataArgs,
-    #[arg(long, value_parser = parse_status)]
+    #[arg(short = 's', long, value_parser = parse_status)]
     pub status: Option<TaskStatus>,
     /// Case-sensitive substring of task text.
-    #[arg(long)]
+    #[arg(short = 'c', long)]
     pub contains: Option<String>,
     /// Exact visible heading, including descendant sections; duplicates reject.
-    #[arg(long)]
+    #[arg(short = 'S', long)]
     pub section: Option<String>,
 }
 
 #[derive(Args)]
 #[command(
-    after_help = "Examples:\n  md tables notes.md\n  md tables notes.md section Results refs"
+    after_help = "Examples:\n  md tables notes.md\n  md tables notes.md --section Results --refs"
 )]
 pub struct TablesArgs {
     #[command(flatten)]
     pub data: DataArgs,
     /// Exact visible heading, including descendant sections; duplicates reject.
-    #[arg(long)]
+    #[arg(short = 'S', long)]
     pub section: Option<String>,
 }
 

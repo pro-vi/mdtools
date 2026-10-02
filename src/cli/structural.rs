@@ -9,48 +9,48 @@ use mdtools::HeadingMatchMode;
 
 #[derive(Args)]
 #[command(
-    after_help = "Examples:\n  md map README.md          # compact addresses and summaries\n  md map README.md json   # full snapshots for patch preparation"
+    after_help = "Examples:\n  md map README.md          # compact addresses and summaries\n  md map README.md --json   # full snapshots for patch preparation"
 )]
 pub struct MapArgs {
     pub file: PathBuf,
     /// Include references for guarded reads and edits without snapshot files.
-    #[arg(long, conflicts_with = "json")]
+    #[arg(short = 'R', long, conflicts_with = "json")]
     pub refs: bool,
 }
 
 #[derive(Args)]
 #[command(group = ArgGroup::new("address_input").args(["address", "from", "query", "section", "reference"]))]
 #[command(
-    after_help = "Examples:\n  md read README.md\n  md read README.md section Install\n  md read README.md address '{\"kind\":\"preamble\"}'\n\nWithout a selector, reads the whole document. Reads return original content.\nUse json for the typed view and snapshot.\nsection matches visible heading text exactly, including case, and includes descendants.\nsection and query must match exactly one target; search evidence is not a read target.\nfrom accepts TargetAddress JSON only."
+    after_help = "Examples:\n  md read README.md\n  md read README.md --section Install\n  md read README.md --address '{\"kind\":\"preamble\"}'\n\nWithout a selector, reads the whole document. Reads return original content.\nUse --json for the typed view and snapshot.\n--section matches visible heading text exactly, including case, and includes descendants.\n--section and --query must match exactly one target; search evidence is not a read target.\n--from accepts TargetAddress JSON only."
 )]
 pub struct ReadTargetArgs {
     pub file: PathBuf,
     /// Read a target using its previously emitted observation reference.
-    #[arg(long = "ref", value_name = "REF")]
+    #[arg(short = 'r', long = "ref", value_name = "REF")]
     pub reference: Option<mdtools::target_reference::TargetReference>,
     /// Emit JSON containing content and a reference, without creating a file.
-    #[arg(long, conflicts_with_all = ["json", "save_snapshot"])]
+    #[arg(short = 'R', long, conflicts_with_all = ["json", "save_snapshot"])]
     pub refs: bool,
     /// Inline TargetAddress JSON.
-    #[arg(long, value_name = "JSON")]
+    #[arg(short = 'A', long, value_name = "JSON")]
     pub address: Option<String>,
     /// Read TargetAddress JSON from a file, or '-' for stdin.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'f', long, value_name = "PATH")]
     pub from: Option<PathBuf>,
     /// Inline TargetQuery JSON selecting exactly one target.
-    #[arg(long, value_name = "JSON")]
+    #[arg(short = 'q', long, value_name = "JSON")]
     pub query: Option<String>,
     /// Read one section by its exact visible heading text.
-    #[arg(long, value_name = "HEADING")]
+    #[arg(short = 'S', long, value_name = "HEADING")]
     pub section: Option<String>,
     /// Save the selected TargetSnapshot to a new file without changing stdout.
-    #[arg(long, value_name = "PATH", value_parser = snapshot_destination)]
+    #[arg(short = 'o', long, value_name = "PATH", value_parser = snapshot_destination)]
     pub save_snapshot: Option<PathBuf>,
 }
 
 fn snapshot_destination(value: &str) -> Result<PathBuf, String> {
     if value == "-" {
-        Err("snapshot needs a new named file, not stdin/stdout".into())
+        Err("--save-snapshot needs a new named file, not stdin/stdout".into())
     } else {
         Ok(PathBuf::from(value))
     }
@@ -59,21 +59,21 @@ fn snapshot_destination(value: &str) -> Result<PathBuf, String> {
 #[derive(Args)]
 #[command(group = ArgGroup::new("query_input").required(true).args(["query", "from", "kind"]))]
 #[command(
-    after_help = "Examples:\n  md query README.md kind section\n  md query README.md query '{\"type\":\"task\",\"status\":\"pending\",\"contains\":null}'\n\nDiscover headings before selecting an unfamiliar section.\nResults contain compact addresses and summaries. Pass an address to `md read`.\nkind uses protocol names, such as section, task, and table_row.\nUse json only when full snapshots or evidence metadata are needed."
+    after_help = "Examples:\n  md query README.md --kind section\n  md query README.md --query '{\"type\":\"task\",\"status\":\"pending\",\"contains\":null}'\n\nDiscover headings before selecting an unfamiliar section.\nResults contain compact addresses and summaries. Pass an address to `md read`.\n--kind uses protocol names, such as section, task, and table_row.\nUse --json only when full snapshots or evidence metadata are needed."
 )]
 pub struct QueryTargetsArgs {
     pub file: PathBuf,
     /// Include target references; search evidence remains non-editable.
-    #[arg(long, conflicts_with = "json")]
+    #[arg(short = 'R', long, conflicts_with = "json")]
     pub refs: bool,
     /// Inline TargetQuery JSON.
-    #[arg(long, value_name = "JSON")]
+    #[arg(short = 'q', long, value_name = "JSON")]
     pub query: Option<String>,
     /// Read TargetQuery JSON from a file, or '-' for stdin.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'f', long, value_name = "PATH")]
     pub from: Option<PathBuf>,
     /// Discover targets of one kind, such as section or task.
-    #[arg(long, value_name = "KIND", value_parser = parse_target_kind)]
+    #[arg(short = 'k', long, value_name = "KIND", value_parser = parse_target_kind)]
     pub kind: Option<TargetKind>,
 }
 
@@ -84,15 +84,15 @@ fn parse_target_kind(value: &str) -> Result<TargetKind, serde::de::value::Error>
 #[derive(Args)]
 #[command(group = ArgGroup::new("patch_input").args(["patch", "from"]))]
 #[command(
-    after_help = "Examples:\n  md patch README.md from patch.json\n  md patch README.md from patch.json write\n  md patch tasks.md set task target task.json status done write\n\nSave an observation while reading: md read FILE section HEADING snapshot NEW_PATH\nFor action arguments: md help patch ACTION. Omit write to preview without modifying FILE."
+    after_help = "Examples:\n  md patch README.md --from patch.json\n  md patch README.md --from patch.json --in-place\n  md patch tasks.md set-task-status --target task.json --status done -i\n\nSave an observation while reading: md read FILE --section HEADING --save-snapshot NEW_PATH\nFor action arguments: md patch FILE ACTION --help. Omit -i to preview without modifying FILE."
 )]
 pub struct ApplyPatchArgs {
     pub file: PathBuf,
     /// Inline Patch JSON.
-    #[arg(long, value_name = "JSON")]
+    #[arg(short = 'p', long, value_name = "JSON")]
     pub patch: Option<String>,
     /// Read Patch JSON from a file, or '-' for stdin.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'f', long, value_name = "PATH")]
     pub from: Option<PathBuf>,
     /// Commit the verified result atomically instead of writing Markdown to stdout.
     #[arg(long, short = 'i', global = true)]
@@ -249,24 +249,21 @@ fn read_query_error(error: CoreError, query: &TargetQuery, file: &Path) -> Comma
             };
             let mut hint = match file.to_str() {
                 Some(file) => format!(
-                    "md query '{}' kind section",
+                    "md query --kind section -- '{}'",
                     file.replace('\'', "'\\''")
                 ),
-                None => "non-UTF-8 path: run `md query FILE kind section`; replace FILE with the original path".into(),
+                None => "non-UTF-8 path: run `md query --kind section -- FILE`; replace FILE with the original path".into(),
             };
             if ambiguous {
-                hint.push_str(
-                    "\nThen use `md read FILE address JSON` with one returned exact address.",
-                );
+                hint.push_str("\nThen use `md read --address` with one returned exact address.");
             }
             return error.with_hint(hint);
         }
     }
     let error = CommandError::from(error);
     if ambiguous {
-        error.with_hint(
-            "use `md query` to discover matches, then `md read FILE address JSON` to select one",
-        )
+        error
+            .with_hint("use `md query` to discover matches, then `md read --address` to select one")
     } else {
         error
     }
@@ -354,9 +351,9 @@ pub fn run_patch(
         _ => {
             return Err(CommandError::new(
                 DiagnosticCode::InvalidInput,
-                "choose one edit action or raw patch/from input",
+                "choose one edit action or raw --patch/--from input",
             )
-            .with_hint("md help patch"))
+            .with_hint("md patch --help"))
         }
     };
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;

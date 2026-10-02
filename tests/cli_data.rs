@@ -44,6 +44,148 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
+fn short_options_preserve_data_selection_and_literal_values() {
+    let root =
+        fixture("# status\n\n- [ ] ship -s\n- [x] ship done\n\n## Child\n\n- [ ] ship help\n");
+    let long = value(md(
+        &root,
+        &[
+            "tasks",
+            "doc.md",
+            "--contains",
+            "ship",
+            "--status",
+            "pending",
+            "--section",
+            "status",
+            "--refs",
+        ],
+    ));
+    let short = value(md(
+        &root,
+        &[
+            "tasks", "doc.md", "-R", "-S", "status", "-s", "pending", "-c", "ship",
+        ],
+    ));
+    assert_eq!(long, short);
+    assert_eq!(short.as_array().unwrap().len(), 2);
+    let literal = value(md(&root, &["tasks", "doc.md", "-c=-s"]));
+    assert_eq!(
+        literal,
+        value(md(&root, &["tasks", "doc.md", "--contains=-s"]))
+    );
+    assert_eq!(literal[0]["text"], "ship -s");
+    let long = md(&root, &["read", "doc.md", "--section", "Child"]);
+    let short = md(&root, &["read", "doc.md", "-S", "Child"]);
+    assert!(long.status.success() && short.status.success());
+    assert_eq!(long.stdout, short.stdout);
+}
+
+#[test]
+fn short_options_preserve_preview_write_and_stale_refusal() {
+    let source = "# Work\n\n- [ ] Ship\n";
+    let root = fixture(source);
+    let tasks = value(md(&root, &["tasks", "doc.md", "--refs"]));
+    let reference = tasks[0]["ref"].as_str().unwrap();
+    let long = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "--target",
+            reference,
+            "--status",
+            "done",
+        ],
+    );
+    let short = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "-t",
+            reference,
+            "-s",
+            "done",
+        ],
+    );
+    assert!(long.status.success() && short.status.success());
+    assert_eq!(long.stdout, short.stdout);
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        source
+    );
+    value(md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "-t",
+            reference,
+            "-s",
+            "done",
+            "-i",
+        ],
+    ));
+    let committed = std::fs::read(root.join("doc.md")).unwrap();
+    assert_eq!(committed, b"# Work\n\n- [x] Ship\n");
+    let stale = md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "set-task-status",
+            "-t",
+            reference,
+            "-s",
+            "pending",
+            "-i",
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(4));
+    assert_eq!(std::fs::read(root.join("doc.md")).unwrap(), committed);
+}
+
+#[test]
+fn short_options_reflect_native_aliases_and_common_help() {
+    let root = fixture("# Doc\n");
+    let schema = value(md(&root, &["schema"]));
+    assert_eq!(schema["cli_option_aliases"]["--contains"], "-c");
+    assert_eq!(schema["cli_option_aliases"]["--status"], "-s");
+    assert_eq!(schema["cli_option_aliases"]["--section"], "-S");
+    assert_eq!(schema["cli_option_aliases"]["--target"], "-t");
+    let long = md(&root, &["tasks", "--help"]);
+    let short = md(&root, &["tasks", "-h"]);
+    assert!(long.status.success() && short.status.success());
+    assert_eq!(long.stdout, short.stdout);
+    assert!(String::from_utf8_lossy(&long.stdout).contains("-c, --contains"));
+}
+
+#[test]
+fn short_options_validate_before_logging_or_document_io() {
+    let root = fixture("# Doc\n");
+    let positive = value(md(&root, &["tasks", "doc.md", "-s", "pending"]));
+    assert!(positive.as_array().unwrap().is_empty());
+    for args in [
+        vec!["tasks", "missing.md", "-s", "invalid"],
+        vec!["read", "missing.md", "-S"],
+        vec!["read", "missing.md", "-S", "Doc", "-A", "{}"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_md"))
+            .current_dir(&root)
+            .env("MD_USAGE_LOG", root.join("usage.jsonl"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(!root.join("usage.jsonl").exists());
+    }
+}
+
+#[test]
 fn tasks_return_source_ordered_facts_and_filter_real_nested_tasks() {
     let source = "# 主线\r\n\r\n- [ ] Ship\r\n  - [x] Verify\r\n\r\n## Later\r\n\r\n- [ ] Ship docs\r\n\r\n```text\r\n- [ ] fake\r\n```\r\n";
     let root = fixture(source);
@@ -56,11 +198,19 @@ fn tasks_return_source_ordered_facts_and_filter_real_nested_tasks() {
             {"line":8,"nearest_heading":"Later","text":"Ship docs","status":"pending","depth":0}
         ])
     );
-    assert_eq!(value(md(&root, &["tasks", "doc.md", "json"])), tasks);
+    assert_eq!(value(md(&root, &["tasks", "doc.md", "--json"])), tasks);
     let selected = value(md(
         &root,
         &[
-            "tasks", "doc.md", "status", "pending", "text", "docs", "section", "Later", "refs",
+            "tasks",
+            "doc.md",
+            "--status",
+            "pending",
+            "--contains",
+            "docs",
+            "--section",
+            "Later",
+            "--refs",
         ],
     ));
     assert_eq!(selected.as_array().unwrap().len(), 1);
@@ -80,12 +230,12 @@ fn tasks_return_source_ordered_facts_and_filter_real_nested_tasks() {
 #[test]
 fn section_filters_include_descendants_but_reject_ambiguous_and_missing_headings() {
     let root = fixture("# Group\n\n- [ ] parent\n\n## Child\n\n- [ ] child\n\n# Other\n\n- [ ] outside\n\n## Child\n");
-    let rows = value(md(&root, &["tasks", "doc.md", "section", "Group"]));
+    let rows = value(md(&root, &["tasks", "doc.md", "--section", "Group"]));
     assert_eq!(rows.as_array().unwrap().len(), 2);
-    let duplicate = md(&root, &["tasks", "doc.md", "section", "Child"]);
+    let duplicate = md(&root, &["tasks", "doc.md", "--section", "Child"]);
     assert_eq!(duplicate.status.code(), Some(4));
     assert!(duplicate.stdout.is_empty());
-    let missing = md(&root, &["tables", "doc.md", "section", "Absent"]);
+    let missing = md(&root, &["tables", "doc.md", "--section", "Absent"]);
     assert_eq!(missing.status.code(), Some(1));
     assert!(missing.stdout.is_empty());
 }
@@ -112,7 +262,7 @@ fn links_outline_and_tables_return_data_without_guard_wrappers() {
         json!([{"line":5,"headers":["Key","Value"],"alignments":["none","right"],"rows":[["a|b","2"]]}])
     );
     for command in ["links", "outline", "tables"] {
-        let rows = value(md(&root, &[command, "doc.md", "refs"]));
+        let rows = value(md(&root, &[command, "doc.md", "--refs"]));
         assert!(rows[0]["ref"].as_str().unwrap().starts_with('@'));
         assert!(rows[0].get("snapshot").is_none() && rows[0].get("guard").is_none());
     }
@@ -136,7 +286,7 @@ fn frontmatter_data_preserves_absence_null_and_strict_parse_errors() {
     ] {
         let root = fixture(source);
         assert_eq!(value(md(&root, &["frontmatter", "doc.md"])), expected);
-        let referenced = value(md(&root, &["frontmatter", "doc.md", "refs"]));
+        let referenced = value(md(&root, &["frontmatter", "doc.md", "--refs"]));
         let reference: TargetReference = referenced["ref"].as_str().unwrap().parse().unwrap();
         let document = Document::parse_for_frontmatter(source).unwrap();
         assert_eq!(
@@ -155,27 +305,30 @@ fn frontmatter_data_preserves_absence_null_and_strict_parse_errors() {
 #[test]
 fn read_map_and_query_references_round_trip_without_files_and_reject_drift() {
     let root = fixture("# One\n\n- [ ] Ship\n");
-    let selected = value(md(&root, &["read", "doc.md", "section", "One", "refs"]));
+    let selected = value(md(&root, &["read", "doc.md", "--section", "One", "--refs"]));
     assert_eq!(selected["content"], "# One\n\n- [ ] Ship\n");
     let reference = selected["ref"].as_str().unwrap();
-    let reread = md(&root, &["read", "doc.md", "ref", reference]);
+    let reread = md(&root, &["read", "doc.md", "--ref", reference]);
     assert!(reread.status.success());
     assert_eq!(
         String::from_utf8(reread.stdout).unwrap(),
         selected["content"].as_str().unwrap()
     );
-    let map = value(md(&root, &["map", "doc.md", "refs"]));
+    let map = value(md(&root, &["map", "doc.md", "--refs"]));
     assert!(map
         .as_array()
         .unwrap()
         .iter()
         .any(|row| row["ref"] == reference));
-    let query = value(md(&root, &["query", "doc.md", "kind", "section", "refs"]));
+    let query = value(md(
+        &root,
+        &["query", "doc.md", "--kind", "section", "--refs"],
+    ));
     assert_eq!(query[0]["target"]["ref"], reference);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     std::fs::write(root.join("doc.md"), "# One\n\n- [x] Ship\n").unwrap();
     assert_eq!(
-        md(&root, &["read", "doc.md", "ref", reference])
+        md(&root, &["read", "doc.md", "--ref", reference])
             .status
             .code(),
         Some(4)
@@ -186,7 +339,7 @@ fn read_map_and_query_references_round_trip_without_files_and_reject_drift() {
 fn search_evidence_does_not_gain_edit_references() {
     let root = fixture("# Heading\n\nA needle here.\n\n[^unused]: needle gap\n");
     let query = r#"{"type":"search","text":"needle","match_mode":"literal","block_kinds":[],"include_source_gaps":true,"max_results":10}"#;
-    let rows = value(md(&root, &["query", "doc.md", "query", query, "refs"]));
+    let rows = value(md(&root, &["query", "doc.md", "--query", query, "--refs"]));
     assert!(rows
         .as_array()
         .unwrap()
@@ -206,15 +359,17 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
         assert_eq!(value(md(&root, &[command, "doc.md"])), json!([]));
     }
     for args in [
-        vec!["read", "doc.md", "refs", "json"],
-        vec!["map", "doc.md", "refs", "json"],
-        vec!["query", "doc.md", "kind", "task", "refs", "json"],
+        vec!["read", "doc.md", "--refs", "--json"],
+        vec!["map", "doc.md", "--refs", "--json"],
+        vec!["query", "doc.md", "--kind", "task", "--refs", "--json"],
     ] {
         let result = md(&root, &args);
         assert_eq!(result.status.code(), Some(2));
     }
     assert_eq!(
-        md(&root, &["read", "doc.md", "ref", "@bad"]).status.code(),
+        md(&root, &["read", "doc.md", "--ref", "@bad"])
+            .status
+            .code(),
         Some(2)
     );
 }
@@ -226,7 +381,7 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
     let reference = schema["agent_reference"]
         .as_str()
         .expect("producer owns its usage guidance");
-    assert!(!reference.contains("snapshot"));
+    assert!(!reference.contains("--save-snapshot"));
     for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
         let example = reference
             .lines()
@@ -246,14 +401,17 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
             .unwrap();
         value(output);
     }
-    for action in ["set task", "replace section", "set frontmatter"] {
+    for action in ["set-task-status", "replace-section", "set-frontmatter"] {
         let root =
             fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n# Last\n\nkeep\n");
         std::fs::write(root.join("replacement.md"), "# Config\n\nreplacement\n").unwrap();
         let observation = match action {
-            "set task" => value(md(&root, &["tasks", "doc.md", "refs"]))[0].clone(),
-            "replace section" => value(md(&root, &["read", "doc.md", "section", "Config", "refs"])),
-            _ => value(md(&root, &["frontmatter", "doc.md", "refs"])),
+            "set-task-status" => value(md(&root, &["tasks", "doc.md", "--refs"]))[0].clone(),
+            "replace-section" => value(md(
+                &root,
+                &["read", "doc.md", "--section", "Config", "--refs"],
+            )),
+            _ => value(md(&root, &["frontmatter", "doc.md", "--refs"])),
         };
         let example = reference
             .lines()

@@ -90,12 +90,12 @@ fn command_metadata_is_unique_and_protocol_named() {
         .find(|command| command.name == "read")
         .unwrap();
     assert!(read.input.contains("whole document by default"));
-    assert!(read.input.contains("section"));
+    assert!(read.input.contains("--section"));
     let query = CLI_COMMANDS
         .iter()
         .find(|command| command.name == "query")
         .unwrap();
-    assert!(query.input.contains("kind"));
+    assert!(query.input.contains("--kind"));
 }
 
 #[test]

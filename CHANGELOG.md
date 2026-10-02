@@ -17,11 +17,12 @@ the minor.
 
 ## v0.4.1 — Unreleased
 
-- The evaluation candidate uses keyword CLI arguments, for example
-  `md tasks notes.md text "ship" status pending refs`. Word-based patch actions
-  use explicit `write`; `md help COMMAND` replaces flag help. Input values and
-  all Markdown, reference and file-commit semantics stay unchanged. The previous
-  flag-based binary remains pinned for comparison; no installed default changes.
+- The evaluation candidate retains long options and adds native short aliases,
+  such as `md tasks notes.md -c "ship" -s pending`. Command names, domain outputs
+  and guarded file edits are unchanged. CLI schema metadata reflects aliases
+  from the parser. The earlier keyword experiment remains pinned at `179bfd8`,
+  with its results in `bench/runs/cli-keyword-grammar-haiku-2026-10-01/`;
+  it is not the active parser. No installed default changes.
 
 - Add direct task, link, frontmatter, outline and table data commands. Their
   default JSON omits edit evidence; `--refs` includes an observation reference.
