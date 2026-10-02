@@ -28,7 +28,7 @@ pub enum Command {
     Tasks(data::TasksArgs),
     #[command(about = mdtools::protocol::LINKS_SUMMARY, after_help = "Example:\n  md links notes.md")]
     Links(data::DataArgs),
-    #[command(about = mdtools::protocol::FRONTMATTER_SUMMARY, after_help = "Examples:\n  md frontmatter notes.md\n  md frontmatter notes.md --refs")]
+    #[command(about = mdtools::protocol::FRONTMATTER_SUMMARY, after_help = "Examples:\n  md frontmatter notes.md\n  md frontmatter notes.md refs")]
     Frontmatter(data::DataArgs),
     #[command(about = mdtools::protocol::OUTLINE_SUMMARY, after_help = "Example:\n  md outline notes.md")]
     Outline(data::DataArgs),

@@ -169,3 +169,23 @@ fn literal_frontmatter_keys_and_negative_values_survive_translation() {
         -2
     );
 }
+
+#[test]
+fn every_reflected_help_path_uses_keyword_examples() {
+    let root = fixture();
+    let schema = json(md(&root, &["schema"]));
+    for command in schema["cli_syntax"]["commands"].as_array().unwrap() {
+        let mut args = vec!["help"];
+        args.extend(
+            command["path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|word| word.as_str().unwrap()),
+        );
+        let output = md(&root, &args);
+        assert!(output.status.success(), "{args:?}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(!help.contains("--"), "{args:?}: {help}");
+    }
+}
