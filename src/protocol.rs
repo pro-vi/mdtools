@@ -8,9 +8,8 @@ use crate::target::{
     NON_EMPTY_QUERY_TEXT_MIN_LENGTH, NON_EMPTY_SECTION_MATCH_MODES,
 };
 
-pub const MAP_SUMMARY: &str = "List exact targets; --json includes full snapshots";
-pub const READ_SUMMARY: &str =
-    "Read a document or selected content; --json includes its typed view";
+pub const MAP_SUMMARY: &str = "List exact targets; json includes full snapshots";
+pub const READ_SUMMARY: &str = "Read a document or selected content; json includes its typed view";
 pub const QUERY_SUMMARY: &str = "Discover targets and search evidence with compact results";
 pub const PATCH_SUMMARY: &str = "Apply one guarded patch to a Markdown document";
 pub const SCHEMA_SUMMARY: &str = "Print the generated mdtools protocol schema";
@@ -21,24 +20,24 @@ pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and t
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 /// Concise executable examples for agents, published with the producer schema.
-pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
-md tasks doc.md --status pending
+pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no json keyword is needed:
+md tasks doc.md status pending
 md links doc.md
 md frontmatter doc.md
 md outline doc.md
 md tables doc.md
-Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
-Read original Markdown with md read FILE, or md read FILE --section HEADING.
-For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
-md patch doc.md set-task-status --target REF --status done -i
-md patch doc.md replace-section --target REF --from replacement.md --literal -i
-md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
-For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
---literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.
-Other operations: md patch --help, then md patch FILE ACTION --help. Find exact block or row refs with:
-md query doc.md --kind block --refs
-md query doc.md --kind table_row --refs
---json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
+Tasks include line, nearest_heading, text, status and depth. Use text TEXT or section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
+Read original Markdown with md read FILE, or md read FILE section HEADING.
+For an edit, add refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
+md patch doc.md set task target REF status done write
+md patch doc.md replace section target REF from replacement.md literal write
+md patch doc.md set frontmatter target REF key name value '"Updated"' write
+For set frontmatter use a frontmatter container ref. key parent.child selects nested fields; keypath '["literal.key"]' selects a literal key. value is JSON, including quotes for strings.
+literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. write saves the edit; omit it to preview.
+Other operations: md help patch, then md help patch ACTION. Find exact block or row refs with:
+md query doc.md kind block refs
+md query doc.md kind table_row refs
+json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {
@@ -50,36 +49,36 @@ pub struct CliCommandMetadata {
 }
 
 pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
-    CliCommandMetadata { name: "tasks", summary: TASKS_SUMMARY, input: "file; optional --status, --contains, --section, --refs", output: "TaskData[]", mutating: false },
-    CliCommandMetadata { name: "links", summary: LINKS_SUMMARY, input: "file; optional --refs", output: "LinkData[]", mutating: false },
-    CliCommandMetadata { name: "frontmatter", summary: FRONTMATTER_SUMMARY, input: "file; optional --refs", output: "FrontmatterData", mutating: false },
-    CliCommandMetadata { name: "outline", summary: OUTLINE_SUMMARY, input: "file; optional --refs", output: "OutlineData[]", mutating: false },
-    CliCommandMetadata { name: "tables", summary: TABLES_SUMMARY, input: "file; optional --section, --refs", output: "TableData[]", mutating: false },
+    CliCommandMetadata { name: "tasks", summary: TASKS_SUMMARY, input: "file; optional status, text, section, refs", output: "TaskData[]", mutating: false },
+    CliCommandMetadata { name: "links", summary: LINKS_SUMMARY, input: "file; optional refs", output: "LinkData[]", mutating: false },
+    CliCommandMetadata { name: "frontmatter", summary: FRONTMATTER_SUMMARY, input: "file; optional refs", output: "FrontmatterData", mutating: false },
+    CliCommandMetadata { name: "outline", summary: OUTLINE_SUMMARY, input: "file; optional refs", output: "OutlineData[]", mutating: false },
+    CliCommandMetadata { name: "tables", summary: TABLES_SUMMARY, input: "file; optional section, refs", output: "TableData[]", mutating: false },
     CliCommandMetadata {
         name: "map",
         summary: MAP_SUMMARY,
-        input: "file; optional --refs",
-        output: "TargetOverview[]; --refs: ReferencedTargetOverview[]; --json: TargetSnapshot[]",
+        input: "file; optional refs",
+        output: "TargetOverview[]; refs: ReferencedTargetOverview[]; json: TargetSnapshot[]",
         mutating: false,
     },
     CliCommandMetadata {
         name: "read",
         summary: READ_SUMMARY,
-        input: "file (whole document by default); optional --section HEADING, --ref REF, TargetAddress (--address/--from), or TargetQuery (--query, exactly one match); --refs returns content and a reference; --save-snapshot PATH saves evidence separately",
-        output: "Markdown or FrontmatterFieldValue; --refs: ReferencedRead; --json: TargetRead",
+        input: "file (whole document by default); optional section HEADING, ref REF, TargetAddress (address/from), or TargetQuery (query, exactly one match); refs returns content and a reference; snapshot PATH saves evidence separately",
+        output: "Markdown or FrontmatterFieldValue; refs: ReferencedRead; json: TargetRead",
         mutating: false,
     },
     CliCommandMetadata {
         name: "query",
         summary: QUERY_SUMMARY,
-        input: "--kind KIND or TargetQuery (--query/--from)",
-        output: "QueryOverview[]; --refs: referenced target overviews and unchanged search evidence; --json: QueryResult[]",
+        input: "kind KIND or TargetQuery (query/from)",
+        output: "QueryOverview[]; refs: referenced target overviews and unchanged search evidence; json: QueryResult[]",
         mutating: false,
     },
     CliCommandMetadata {
         name: "patch",
         summary: PATCH_SUMMARY,
-        input: "Patch (--patch/--from), or an edit action consuming observed refs or saved TargetSnapshot files; frontmatter --key/--key-path selects a field from a container observation and --value accepts inline JSON",
+        input: "Patch (patch/from), or an edit action consuming observed refs or saved TargetSnapshot files; frontmatter key/keypath selects a field from a container observation and value accepts inline JSON",
         output: "PatchReceipt[], PatchPreview, or Markdown",
         mutating: true,
     },

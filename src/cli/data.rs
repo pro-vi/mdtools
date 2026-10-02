@@ -17,7 +17,7 @@ pub struct DataArgs {
 
 #[derive(Args)]
 #[command(
-    after_help = "Examples:\n  md tasks notes.md --status pending\n  md tasks notes.md --section Release --refs\nCopy a task's ref into md patch FILE set-task-status --target REF --status done -i."
+    after_help = "Examples:\n  md tasks notes.md status pending\n  md tasks notes.md section Release refs\nCopy a task's ref into md patch FILE set task target REF status done write."
 )]
 pub struct TasksArgs {
     #[command(flatten)]
@@ -34,7 +34,7 @@ pub struct TasksArgs {
 
 #[derive(Args)]
 #[command(
-    after_help = "Examples:\n  md tables notes.md\n  md tables notes.md --section Results --refs"
+    after_help = "Examples:\n  md tables notes.md\n  md tables notes.md section Results refs"
 )]
 pub struct TablesArgs {
     #[command(flatten)]

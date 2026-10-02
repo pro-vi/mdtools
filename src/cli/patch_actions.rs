@@ -19,7 +19,7 @@ use crate::output::{self, Output};
 pub enum PatchAction {
     /// Move an observed block before or after another block.
     #[command(
-        after_help = "Example:\n  md patch doc.md move-block --source block.json --after destination.json -i"
+        after_help = "Example:\n  md patch doc.md move block source block.json after destination.json write"
     )]
     MoveBlock {
         #[arg(long, value_name = "REF|SNAPSHOT")]
@@ -30,7 +30,7 @@ pub enum PatchAction {
     /// Move an observed section beside or inside another section.
     #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "into"]))]
     #[command(
-        after_help = "Example:\n  md patch doc.md move-section --source section.json --after destination.json -i\nHeadings rebase at the destination unless --keep-level is set."
+        after_help = "Example:\n  md patch doc.md move section source section.json after destination.json write\nHeadings rebase at the destination unless keeplevel is set."
     )]
     MoveSection {
         #[arg(long, value_name = "REF|SNAPSHOT")]
@@ -48,7 +48,7 @@ pub enum PatchAction {
     #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "target"]))]
     #[command(group = ArgGroup::new("edge").args(["at_start", "at_end"]))]
     #[command(
-        after_help = "Example:\n  md patch doc.md insert-block --after block.json --from new.md -i\nFor document edges: --target document.json --at-start or --at-end. Save document.json with a whole-document read."
+        after_help = "Example:\n  md patch doc.md insert block after block.json from new.md write\nFor document edges: target document.json start or end. Save document.json with a whole-document read."
     )]
     InsertBlock {
         #[arg(long, value_name = "REF|SNAPSHOT")]
@@ -67,15 +67,15 @@ pub enum PatchAction {
     },
     /// Replace one observed block with Markdown.
     #[command(
-        after_help = "Example:\n  md patch doc.md replace-block --target block.json --from replacement.md -i"
+        after_help = "Example:\n  md patch doc.md replace block target block.json from replacement.md write"
     )]
     ReplaceBlock(TargetPayloadArgs),
     /// Delete one observed block.
-    #[command(after_help = "Example:\n  md patch doc.md delete-block --target block.json -i")]
+    #[command(after_help = "Example:\n  md patch doc.md delete block target block.json write")]
     DeleteBlock(TargetArgs),
-    /// Replace a headed section, rebasing headings unless --literal is set.
+    /// Replace a headed section, rebasing headings unless literal is set.
     #[command(
-        after_help = "Example:\n  md read doc.md --section Config --refs\n  md patch doc.md replace-section --target REF --from replacement.md --literal -i\nCopy REF from the read. --literal preserves exact payload bytes; omit it for heading rebasing and boundary normalization. Saved snapshot paths also work."
+        after_help = "Example:\n  md read doc.md section Config refs\n  md patch doc.md replace section target REF from replacement.md literal write\nCopy REF from the read. literal preserves exact payload bytes; omit it for heading rebasing and boundary normalization. Saved snapshot paths also work."
     )]
     ReplaceSection {
         #[command(flatten)]
@@ -84,34 +84,34 @@ pub enum PatchAction {
         literal: bool,
     },
     /// Delete an observed headed section or preamble.
-    #[command(after_help = "Example:\n  md patch doc.md delete-section --target section.json -i")]
+    #[command(after_help = "Example:\n  md patch doc.md delete section target section.json write")]
     DeleteSection(TargetArgs),
     /// Replace an observed preamble with literal Markdown.
     #[command(
-        after_help = "Example:\n  md patch doc.md replace-preamble --target preamble.json --from replacement.md -i"
+        after_help = "Example:\n  md patch doc.md replace preamble target preamble.json from replacement.md write"
     )]
     ReplacePreamble(TargetPayloadArgs),
     /// Set an observed frontmatter field from a JSON value.
     #[command(
-        after_help = "Examples:\n  md frontmatter doc.md --refs\n  md patch doc.md set-frontmatter --target REF --key release.channel --value '\"stable\"' -i\n  md patch doc.md set-frontmatter --target field.json --from value.json -i\nCopy REF from the frontmatter read. Values are JSON, not YAML. --key-path '[\"literal.key\"]' selects a literal key. Use a container observation when adding a missing field."
+        after_help = "Examples:\n  md frontmatter doc.md refs\n  md patch doc.md set frontmatter target REF key release.channel value '\"stable\"' write\n  md patch doc.md set frontmatter target field.json from value.json write\nCopy REF from the frontmatter read. Values are JSON, not YAML. keypath '[\"literal.key\"]' selects a literal key. Use a container observation when adding a missing field."
     )]
     SetFrontmatter(FrontmatterValueArgs),
     /// Delete an observed frontmatter field.
     #[command(
-        after_help = "Examples:\n  md patch doc.md delete-frontmatter --target REF --key release.channel -i\n  md patch doc.md delete-frontmatter --target field.json -i\nUse a frontmatter container ref with --key, or an existing field snapshot without --key."
+        after_help = "Examples:\n  md patch doc.md delete frontmatter target REF key release.channel write\n  md patch doc.md delete frontmatter target field.json write\nUse a frontmatter container ref with key, or an existing field snapshot without key."
     )]
     DeleteFrontmatter(FrontmatterTargetArgs),
     /// Replace one table body row using its observed container guard.
     #[command(
-        after_help = "Example:\n  md patch doc.md replace-table-row --target row.json --from row.md -i"
+        after_help = "Example:\n  md patch doc.md replace table row target row.json from row.md write"
     )]
     ReplaceTableRow(TargetPayloadArgs),
     /// Delete one observed table body row.
-    #[command(after_help = "Example:\n  md patch doc.md delete-table-row --target row.json -i")]
+    #[command(after_help = "Example:\n  md patch doc.md delete table row target row.json write")]
     DeleteTableRow(TargetArgs),
     /// Insert a table body row at a zero-based index; row count appends.
     #[command(
-        after_help = "Example:\n  md patch doc.md insert-table-row --target table.json --row 0 --from row.md -i"
+        after_help = "Example:\n  md patch doc.md insert table row target table.json row 0 from row.md write"
     )]
     InsertTableRow {
         #[command(flatten)]
@@ -121,7 +121,7 @@ pub enum PatchAction {
     },
     /// Set one observed checkbox to a specific status.
     #[command(
-        after_help = "Example:\n  md tasks tasks.md --contains Ship --refs\n  md patch tasks.md set-task-status --target REF --status done -i\nCopy the chosen task's ref. Saved snapshot files and '-' for snapshot stdin also work."
+        after_help = "Example:\n  md tasks tasks.md text Ship refs\n  md patch tasks.md set task target REF status done write\nCopy the chosen task's ref. Saved snapshot files and '-' for snapshot stdin also work."
     )]
     SetTaskStatus {
         /// Observed ref or saved TargetSnapshot path; '-' reads snapshot JSON from stdin.
@@ -133,7 +133,7 @@ pub enum PatchAction {
     /// Insert a section before/after a sibling, or append it inside a parent.
     #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "into"]))]
     #[command(
-        after_help = "Example:\n  md patch changelog.md insert-section --before anchor.json --from section.md -i\nSave anchor.json first with md read changelog.md --section 'v1.0' --save-snapshot anchor.json\n--before/--after create a sibling; --into appends a child. Headings rebase unless --literal is set."
+        after_help = "Example:\n  md patch changelog.md insert section before anchor.json from section.md write\nSave anchor.json first with md read changelog.md section 'v1.0' snapshot anchor.json\nbefore/after create a sibling; into appends a child. Headings rebase unless literal is set."
     )]
     InsertSection {
         #[arg(long, value_name = "REF|SNAPSHOT")]
@@ -218,7 +218,7 @@ pub struct FrontmatterValueArgs {
 
 fn dotted_key(value: &str) -> Result<String, String> {
     if value.split('.').any(str::is_empty) {
-        Err("key segments must not be empty; use --key-path JSON for literal keys".into())
+        Err("key segments must not be empty; use keypath JSON for literal keys".into())
     } else {
         Ok(value.into())
     }
@@ -236,13 +236,13 @@ impl FrontmatterTargetArgs {
             let path: Vec<String> = serde_json::from_str(path).map_err(|_| {
                 CommandError::new(
                     DiagnosticCode::InvalidInput,
-                    "--key-path requires a nonempty JSON array of string key segments",
+                    "keypath requires a nonempty JSON array of string key segments",
                 )
             })?;
             if path.is_empty() {
                 return Err(CommandError::new(
                     DiagnosticCode::InvalidInput,
-                    "--key-path requires at least one key segment",
+                    "keypath requires at least one key segment",
                 ));
             }
             Ok(Some(path))
@@ -314,7 +314,7 @@ fn snapshot(path: &Path, document: &Document) -> Result<TargetSnapshot, CommandE
             DiagnosticCode::InvalidInput,
             "expected saved TargetSnapshot JSON",
         )
-        .with_hint("copy a ref from md read FILE --refs, or save a fresh observation with md read FILE --save-snapshot PATH")
+        .with_hint("copy a ref from md read FILE refs, or save a fresh observation with md read FILE snapshot PATH")
     })
 }
 
@@ -577,7 +577,7 @@ impl PatchAction {
                                 .map_err(|_| {
                                     CommandError::new(
                                         DiagnosticCode::InvalidInput,
-                                        "set-frontmatter requires a JSON value payload",
+                                        "set frontmatter requires a JSON value payload",
                                     )
                                 })?
                         },

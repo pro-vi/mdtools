@@ -17,6 +17,12 @@ the minor.
 
 ## v0.4.1 — Unreleased
 
+- The evaluation candidate uses keyword CLI arguments, for example
+  `md tasks notes.md text "ship" status pending refs`. Word-based patch actions
+  use explicit `write`; `md help COMMAND` replaces flag help. Input values and
+  all Markdown, reference and file-commit semantics stay unchanged. The previous
+  flag-based binary remains pinned for comparison; no installed default changes.
+
 - Add direct task, link, frontmatter, outline and table data commands. Their
   default JSON omits edit evidence; `--refs` includes an observation reference.
 - Add stateless full-snapshot references for reads and patch actions, retaining

@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 pub(crate) mod data;
+pub(crate) mod keywords;
 mod patch_actions;
 pub(crate) mod structural;
 pub use structural::{ApplyPatchArgs, MapArgs, QueryTargetsArgs, ReadTargetArgs};

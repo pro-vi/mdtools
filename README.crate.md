@@ -31,10 +31,10 @@ requires an explicit `max_results` budget.
 
 `Document::map_with_references` returns stateless references to full observed
 snapshots. `resolve_reference` rejects changed source or target evidence before
-returning the current target. Data commands omit references by default; `--refs`
+returning the current target. Data commands omit references by default; `refs`
 includes them without creating a snapshot file or cache.
 
-CLI actions accept an emitted reference directly in `--target`, `--source` or
+CLI actions accept an emitted reference directly in `target`, `source` or
 placement arguments, verify it against the loaded document, and refine the
 observed snapshot into existing Patch targets. Frontmatter container observations
 can select an explicit field path without obtaining a new guard.
@@ -45,7 +45,7 @@ unsupported values reject before mutation. YAML retains its existing
 format-preservation refusal rather than silently rewriting comments or quotes.
 
 The CLI can also save a `TargetSnapshot` during a normal content read with
-`--save-snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that
+`snapshot NEW_PATH`. Actions under `md patch FILE ACTION` convert that
 evidence into the same guarded Patch types; raw JSON batches remain supported.
 `InsertSection` appends a child, while `InsertSectionSibling` inserts before or
 after an observed sibling. Both use the core planner and verified receipts.

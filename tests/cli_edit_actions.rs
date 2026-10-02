@@ -44,9 +44,9 @@ fn observe_task(root: &Path) -> TargetSnapshot {
         &[
             "read",
             "doc.md",
-            "--query",
+            "query",
             r#"{"type":"task","contains":"Ship"}"#,
-            "--save-snapshot",
+            "snapshot",
             "task.json",
         ],
     );
@@ -55,7 +55,7 @@ fn observe_task(root: &Path) -> TargetSnapshot {
 }
 
 fn reference(root: &Path, command: &str, extra: &[&str]) -> String {
-    let mut args = vec![command, "doc.md", "--refs"];
+    let mut args = vec![command, "doc.md", "refs"];
     args.extend_from_slice(extra);
     let output = md(root, &args);
     success(&output);
@@ -73,13 +73,7 @@ fn task_reference_edits_without_snapshot_files_and_rejects_stale_reuse() {
     let preview = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            &observed,
-            "--status",
-            "done",
+            "patch", "doc.md", "set", "task", "target", &observed, "status", "done",
         ],
     );
     success(&preview);
@@ -91,14 +85,7 @@ fn task_reference_edits_without_snapshot_files_and_rejects_stale_reuse() {
     let edit = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            &observed,
-            "--status",
-            "done",
-            "-i",
+            "patch", "doc.md", "set", "task", "target", &observed, "status", "done", "write",
         ],
     );
     success(&edit);
@@ -110,14 +97,7 @@ fn task_reference_edits_without_snapshot_files_and_rejects_stale_reuse() {
     let stale = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            &observed,
-            "--status",
-            "pending",
-            "-i",
+            "patch", "doc.md", "set", "task", "target", &observed, "status", "pending", "write",
         ],
     );
     assert_eq!(stale.status.code(), Some(4));
@@ -134,20 +114,21 @@ fn section_reference_replacement_keeps_literal_and_semantic_modes_distinct() {
     let payload = "## Config\n\nnew $(literal) ${VALUE} `ticks`\\path\n";
     std::fs::write(root.join("doc.md"), original).unwrap();
     std::fs::write(root.join("payload.md"), payload).unwrap();
-    let observed = reference(&root, "read", &["--section", "Config"]);
+    let observed = reference(&root, "read", &["section", "Config"]);
     let args = [
         "patch",
         "doc.md",
-        "replace-section",
-        "--target",
+        "replace",
+        "section",
+        "target",
         &observed,
-        "--from",
+        "from",
         "payload.md",
     ];
     let semantic = md(&root, &args);
     success(&semantic);
     let mut literal_args = args.to_vec();
-    literal_args.push("--literal");
+    literal_args.push("literal");
     let literal = md(&root, &literal_args);
     success(&literal);
     assert_eq!(
@@ -174,14 +155,15 @@ fn frontmatter_container_reference_supports_inline_values_and_explicit_key_paths
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &observed,
-            "--key",
+            "key",
             "release.channel",
-            "--value",
+            "value",
             "\"stable\"",
-            "-i",
+            "write",
         ],
     ));
     let observed = reference(&root, "frontmatter", &[]);
@@ -190,14 +172,15 @@ fn frontmatter_container_reference_supports_inline_values_and_explicit_key_paths
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &observed,
-            "--key-path",
+            "keypath",
             "[\"literal.dot/文\"]",
-            "--value",
+            "value",
             "true",
-            "-i",
+            "write",
         ],
     ));
     let data: serde_json::Value =
@@ -210,12 +193,13 @@ fn frontmatter_container_reference_supports_inline_values_and_explicit_key_paths
         &[
             "patch",
             "doc.md",
-            "delete-frontmatter",
-            "--target",
+            "delete",
+            "frontmatter",
+            "target",
             &observed,
-            "--key-path",
+            "keypath",
             "[\"literal.dot/文\"]",
-            "-i",
+            "write",
         ],
     ));
     let data: serde_json::Value =
@@ -241,14 +225,15 @@ fn inline_frontmatter_values_are_json_not_argument_strings() {
             &[
                 "patch",
                 "doc.md",
-                "set-frontmatter",
-                "--target",
+                "set",
+                "frontmatter",
+                "target",
                 &observed,
-                "--key",
+                "key",
                 "value",
-                "--value",
+                "value",
                 &value.to_string(),
-                "-i",
+                "write",
             ],
         ));
         let actual: serde_json::Value =
@@ -261,10 +246,11 @@ fn inline_frontmatter_values_are_json_not_argument_strings() {
         &[
             "patch",
             "missing.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             "missing.json",
-            "--value",
+            "value",
             "not JSON",
         ],
     );
@@ -283,12 +269,13 @@ fn toml_reference_field_edit_preserves_comments_quotes_and_body() {
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &observed,
-            "--key",
+            "key",
             "release.channel",
-            "--value",
+            "value",
             "\"stable\"",
         ],
     );
@@ -306,14 +293,15 @@ fn toml_reference_field_edit_preserves_comments_quotes_and_body() {
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &observed,
-            "--key",
+            "key",
             "release.channel",
-            "--value",
+            "value",
             "\"stable\"",
-            "-i",
+            "write",
         ],
     ));
     assert_eq!(
@@ -328,14 +316,15 @@ fn toml_reference_field_edit_preserves_comments_quotes_and_body() {
             &[
                 "patch",
                 "doc.md",
-                "set-frontmatter",
-                "--target",
+                "set",
+                "frontmatter",
+                "target",
                 &observed,
-                "--key",
+                "key",
                 "release.channel",
-                "--value",
+                "value",
                 invalid,
-                "-i",
+                "write",
             ],
         );
         assert!(!result.status.success());
@@ -358,14 +347,15 @@ fn reference_action_rejects_malformed_wrong_kind_and_conflicting_field_inputs() 
             &[
                 "patch",
                 "doc.md",
-                "set-frontmatter",
-                "--target",
+                "set",
+                "frontmatter",
+                "target",
                 &container,
-                "--key",
+                "key",
                 key,
-                "--value",
+                "value",
                 "true",
-                "-i",
+                "write",
             ],
         );
         assert!(!result.status.success());
@@ -373,26 +363,14 @@ fn reference_action_rejects_malformed_wrong_kind_and_conflicting_field_inputs() 
     let wrong_kind = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            &container,
-            "--status",
-            "done",
-            "-i",
+            "patch", "doc.md", "set", "task", "target", &container, "status", "done", "write",
         ],
     );
     assert_eq!(wrong_kind.status.code(), Some(3));
     let invalid_ref = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "delete-section",
-            "--target",
-            "@bad",
-            "-i",
+            "patch", "doc.md", "delete", "section", "target", "@bad", "write",
         ],
     );
     assert_eq!(invalid_ref.status.code(), Some(3));
@@ -402,16 +380,17 @@ fn reference_action_rejects_malformed_wrong_kind_and_conflicting_field_inputs() 
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &container,
-            "--key",
+            "key",
             "title",
-            "--key-path",
+            "keypath",
             "[\"title\"]",
-            "--value",
+            "value",
             "true",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(conflict.status.code(), Some(2));
@@ -426,8 +405,8 @@ fn reference_pair_move_and_table_row_edit_keep_existing_patch_authority() {
     let root = directory();
     let original = "# One\n\nfirst\n\n# Two\n\nsecond\n";
     std::fs::write(root.join("doc.md"), original).unwrap();
-    let first = reference(&root, "read", &["--section", "One"]);
-    let second = reference(&root, "read", &["--section", "Two"]);
+    let first = reference(&root, "read", &["section", "One"]);
+    let second = reference(&root, "read", &["section", "Two"]);
     let document = mdtools::document::Document::parse(original).unwrap();
     let expected = Patch {
         base_revision: document.revision().clone(),
@@ -456,14 +435,7 @@ fn reference_pair_move_and_table_row_edit_keep_existing_patch_authority() {
     success(&md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "move-section",
-            "--source",
-            &second,
-            "--before",
-            &first,
-            "-i",
+            "patch", "doc.md", "move", "section", "source", &second, "before", &first, "write",
         ],
     ));
     assert_eq!(
@@ -476,19 +448,12 @@ fn reference_pair_move_and_table_row_edit_keep_existing_patch_authority() {
     )
     .unwrap();
     let query = r#"{"type":"kind","kind":"table_row"}"#;
-    let row = reference(&root, "read", &["--query", query]);
+    let row = reference(&root, "read", &["query", query]);
     std::fs::write(root.join("row.md"), "| a | after |\n").unwrap();
     success(&md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "replace-table-row",
-            "--target",
-            &row,
-            "--from",
-            "row.md",
-            "-i",
+            "patch", "doc.md", "replace", "table", "row", "target", &row, "from", "row.md", "write",
         ],
     ));
     assert!(std::fs::read_to_string(root.join("doc.md"))
@@ -497,12 +462,7 @@ fn reference_pair_move_and_table_row_edit_keep_existing_patch_authority() {
     let stale = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "delete-table-row",
-            "--target",
-            &row,
-            "-i",
+            "patch", "doc.md", "delete", "table", "row", "target", &row, "write",
         ],
     );
     assert_eq!(stale.status.code(), Some(4));
@@ -515,7 +475,7 @@ fn reference_operands_do_not_hide_payload_paths_from_usage_protection() {
     let block = reference(
         &root,
         "read",
-        &["--query", r#"{"type":"kind","kind":"block"}"#],
+        &["query", r#"{"type":"kind","kind":"block"}"#],
     );
     // The same text is a reference in --target and an actual filename in --from.
     let payload = root.join(&block);
@@ -524,14 +484,7 @@ fn reference_operands_do_not_hide_payload_paths_from_usage_protection() {
         .current_dir(&root)
         .env("MD_USAGE_LOG", &payload)
         .args([
-            "patch",
-            "doc.md",
-            "replace-block",
-            "--target",
-            &block,
-            "--from",
-            &block,
-            "-i",
+            "patch", "doc.md", "replace", "block", "target", &block, "from", &block, "write",
         ])
         .output()
         .unwrap();
@@ -552,14 +505,7 @@ fn reference_commit_survives_receipt_output_failure_without_retry() {
         .current_dir(&root)
         .env_remove("MD_USAGE_LOG")
         .args([
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            &observed,
-            "--status",
-            "done",
-            "-i",
+            "patch", "doc.md", "set", "task", "target", &observed, "status", "done", "write",
         ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -579,21 +525,14 @@ fn reference_commit_survives_receipt_output_failure_without_retry() {
 fn reference_edits_reject_mixed_revisions_and_field_snapshot_key_reinterpretation() {
     let root = directory();
     std::fs::write(root.join("doc.md"), "# One\n\nfirst\n\n# Two\n\nsecond\n").unwrap();
-    let before = reference(&root, "read", &["--section", "One"]);
+    let before = reference(&root, "read", &["section", "One"]);
     let current = "# One\n\nchanged\n\n# Two\n\nsecond\n";
     std::fs::write(root.join("doc.md"), current).unwrap();
-    let source = reference(&root, "read", &["--section", "Two"]);
+    let source = reference(&root, "read", &["section", "Two"]);
     let mixed = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "move-section",
-            "--source",
-            &source,
-            "--before",
-            &before,
-            "-i",
+            "patch", "doc.md", "move", "section", "source", &source, "before", &before, "write",
         ],
     );
     assert_eq!(mixed.status.code(), Some(4));
@@ -607,7 +546,7 @@ fn reference_edits_reject_mixed_revisions_and_field_snapshot_key_reinterpretatio
         &root,
         "read",
         &[
-            "--address",
+            "address",
             r#"{"kind":"frontmatter_field","path":["title"]}"#,
         ],
     );
@@ -616,14 +555,15 @@ fn reference_edits_reject_mixed_revisions_and_field_snapshot_key_reinterpretatio
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             &field,
-            "--key",
+            "key",
             "another",
-            "--value",
+            "value",
             "true",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(result.status.code(), Some(3));
@@ -637,15 +577,15 @@ fn reference_edits_reject_mixed_revisions_and_field_snapshot_key_reinterpretatio
 fn snapshot_save_is_content_preserving_and_exclusive() {
     let root = directory();
     std::fs::write(root.join("doc.md"), "# Tasks\n\n- [ ] Ship\n").unwrap();
-    let plain = md(&root, &["read", "doc.md", "--section", "Tasks"]);
+    let plain = md(&root, &["read", "doc.md", "section", "Tasks"]);
     let saved = md(
         &root,
         &[
             "read",
             "doc.md",
-            "--section",
+            "section",
             "Tasks",
-            "--save-snapshot",
+            "snapshot",
             "section.json",
         ],
     );
@@ -653,16 +593,13 @@ fn snapshot_save_is_content_preserving_and_exclusive() {
     assert_eq!(plain.stdout, saved.stdout);
     assert!(saved.stderr.is_empty());
     let bytes = std::fs::read(root.join("section.json")).unwrap();
-    let full = md(&root, &["read", "doc.md", "--section", "Tasks", "--json"]);
+    let full = md(&root, &["read", "doc.md", "section", "Tasks", "json"]);
     let read: serde_json::Value = serde_json::from_slice(&full.stdout).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
         read["snapshot"]
     );
-    let again = md(
-        &root,
-        &["read", "doc.md", "--save-snapshot", "section.json"],
-    );
+    let again = md(&root, &["read", "doc.md", "snapshot", "section.json"]);
     assert!(!again.status.success());
     assert!(again.stdout.is_empty());
     assert_eq!(std::fs::read(root.join("section.json")).unwrap(), bytes);
@@ -694,21 +631,19 @@ fn action_matches_raw_patch() {
         }],
     };
     std::fs::write(root.join("patch.json"), serde_json::to_vec(&patch).unwrap()).unwrap();
-    let raw = md(
-        &root,
-        &["patch", "doc.md", "--from", "patch.json", "--json"],
-    );
+    let raw = md(&root, &["patch", "doc.md", "from", "patch.json", "json"]);
     let action = md(
         &root,
         &[
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
-            "--json",
+            "json",
         ],
     );
     success(&raw);
@@ -723,12 +658,13 @@ fn action_matches_raw_patch() {
         &[
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
-            "--in-place",
+            "write",
         ],
     );
     success(&committed);
@@ -742,12 +678,13 @@ fn action_matches_raw_patch() {
         &[
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(replay.status.code(), Some(4));
@@ -765,12 +702,13 @@ fn action_rejects_stale_observation() {
         &[
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(output.status.code(), Some(4));
@@ -789,7 +727,7 @@ fn snapshot_save_never_clobbers_aliases() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("doc.md", root.join("sym.md")).unwrap();
     for path in ["doc.md", "hard.md", "sym.md", "."] {
-        let output = md(&root, &["read", "doc.md", "--save-snapshot", path]);
+        let output = md(&root, &["read", "doc.md", "snapshot", path]);
         assert_eq!(output.status.code(), Some(5), "{path}");
         assert!(output.stdout.is_empty());
         assert_eq!(
@@ -808,9 +746,9 @@ fn snapshot_save_rejects_ambiguous_query_without_a_file() {
         &[
             "read",
             "doc.md",
-            "--section",
+            "section",
             "Same",
-            "--save-snapshot",
+            "snapshot",
             "snapshot.json",
         ],
     );
@@ -827,7 +765,7 @@ fn snapshot_save_survives_closed_stdout() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_md"))
         .env_remove("MD_USAGE_LOG")
         .current_dir(&root)
-        .args(["read", "doc.md", "--save-snapshot", "snapshot.json"])
+        .args(["read", "doc.md", "snapshot", "snapshot.json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -855,12 +793,13 @@ fn action_preserves_snapshot_authority() {
         &[
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(output.status.code(), Some(4));
@@ -881,9 +820,9 @@ fn snapshot_paths_are_protected_from_usage_logging() {
         .args([
             "read",
             "doc.md",
-            "--query",
+            "query",
             r#"{"type":"task","contains":"Ship"}"#,
-            "--save-snapshot",
+            "snapshot",
             "task.json",
         ])
         .output()
@@ -897,10 +836,11 @@ fn snapshot_paths_are_protected_from_usage_logging() {
         .args([
             "patch",
             "doc.md",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
         ])
         .output()
@@ -910,7 +850,7 @@ fn snapshot_paths_are_protected_from_usage_logging() {
     let output = Command::new(env!("CARGO_BIN_EXE_md"))
         .current_dir(&root)
         .env("MD_USAGE_LOG", root.join("usage.jsonl"))
-        .args(["read", "doc.md", "--save-snapshot", "document.json"])
+        .args(["read", "doc.md", "snapshot", "document.json"])
         .output()
         .unwrap();
     success(&output);
@@ -928,7 +868,7 @@ fn snapshot_publishers_cannot_both_claim_one_path() {
             Command::new(env!("CARGO_BIN_EXE_md"))
                 .env_remove("MD_USAGE_LOG")
                 .current_dir(&root)
-                .args(["read", "doc.md", "--save-snapshot", "snapshot.json"])
+                .args(["read", "doc.md", "snapshot", "snapshot.json"])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -955,13 +895,7 @@ fn task_action_accepts_stdin_and_rejects_invalid_inputs() {
         .current_dir(&root)
         .env_remove("MD_USAGE_LOG")
         .args([
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            "-",
-            "--status",
-            "done",
+            "patch", "doc.md", "set", "task", "target", "-", "status", "done",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -981,13 +915,7 @@ fn task_action_accepts_stdin_and_rejects_invalid_inputs() {
     let invalid = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            "bad.json",
-            "--status",
-            "done",
+            "patch", "doc.md", "set", "task", "target", "bad.json", "status", "done",
         ],
     );
     assert_eq!(invalid.status.code(), Some(3));
@@ -997,17 +925,18 @@ fn task_action_accepts_stdin_and_rejects_invalid_inputs() {
         &[
             "patch",
             "doc.md",
-            "--patch",
+            "patch",
             "{}",
-            "set-task-status",
-            "--target",
+            "set",
+            "task",
+            "target",
             "task.json",
-            "--status",
+            "status",
             "done",
         ],
     );
-    assert_eq!(conflict.status.code(), Some(3));
-    let help = md(&root, &["patch", "doc.md", "set-task-status", "--help"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let help = md(&root, &["help", "patch", "set", "task"]);
     success(&help);
     assert!(String::from_utf8_lossy(&help.stdout).contains("Example:"));
 }
@@ -1015,18 +944,9 @@ fn task_action_accepts_stdin_and_rejects_invalid_inputs() {
 #[test]
 fn section_action_uses_explicit_placement_and_saved_evidence() {
     for (placement, expected) in [
-        (
-            "--before",
-            "# Parent\n\n## New\n\n## Old\n\nbody\n\n# Last\n",
-        ),
-        (
-            "--after",
-            "# Parent\n\n## Old\n\nbody\n\n## New\n\n# Last\n",
-        ),
-        (
-            "--into",
-            "# Parent\n\n## Old\n\nbody\n\n### New\n\n# Last\n",
-        ),
+        ("before", "# Parent\n\n## New\n\n## Old\n\nbody\n\n# Last\n"),
+        ("after", "# Parent\n\n## Old\n\nbody\n\n## New\n\n# Last\n"),
+        ("into", "# Parent\n\n## Old\n\nbody\n\n### New\n\n# Last\n"),
     ] {
         let root = directory();
         std::fs::write(
@@ -1040,9 +960,9 @@ fn section_action_uses_explicit_placement_and_saved_evidence() {
             &[
                 "read",
                 "doc.md",
-                "--section",
+                "section",
                 "Old",
-                "--save-snapshot",
+                "snapshot",
                 "anchor.json",
             ],
         ));
@@ -1051,12 +971,13 @@ fn section_action_uses_explicit_placement_and_saved_evidence() {
             &[
                 "patch",
                 "doc.md",
-                "insert-section",
+                "insert",
+                "section",
                 placement,
                 "anchor.json",
-                "--from",
+                "from",
                 "new.md",
-                "-i",
+                "write",
             ],
         );
         success(&output);
@@ -1071,12 +992,13 @@ fn section_action_uses_explicit_placement_and_saved_evidence() {
             &[
                 "patch",
                 "doc.md",
-                "insert-section",
+                "insert",
+                "section",
                 placement,
                 "anchor.json",
-                "--from",
+                "from",
                 "new.md",
-                "-i",
+                "write",
             ],
         );
         assert_eq!(stale.status.code(), Some(4));
@@ -1087,16 +1009,17 @@ fn section_action_uses_explicit_placement_and_saved_evidence() {
 fn section_action_rejects_missing_conflicting_and_multiple_stdin_inputs() {
     let root = directory();
     for args in [
-        vec!["patch", "missing.md", "insert-section", "--from", "-"],
+        vec!["patch", "missing.md", "insert", "section", "from", "-"],
         vec![
             "patch",
             "missing.md",
-            "insert-section",
-            "--before",
+            "insert",
+            "section",
+            "before",
             "a.json",
-            "--into",
+            "into",
             "b.json",
-            "--from",
+            "from",
             "-",
         ],
     ] {
@@ -1108,10 +1031,11 @@ fn section_action_rejects_missing_conflicting_and_multiple_stdin_inputs() {
         &[
             "patch",
             "missing.md",
-            "insert-section",
-            "--before",
+            "insert",
+            "section",
+            "before",
             "-",
-            "--from",
+            "from",
             "-",
         ],
     );
@@ -1128,46 +1052,46 @@ fn single_target_actions_match_raw_patches() {
     use mdtools::BlockKind;
     let table = "| a | b |\n|---|---|\n| one | two |\n| keep | row |\n";
     for (action, source, payload) in [
-        ("replace-block", "old\n", Some("new\n")),
-        ("delete-block", "old\n", None),
-        ("replace-section", "# Old\n\nbody\n", Some("# New\n\nnew")),
-        ("delete-section", "# Old\n\nbody\n\n# Kept\n", None),
+        ("replace block", "old\n", Some("new\n")),
+        ("delete block", "old\n", None),
+        ("replace section", "# Old\n\nbody\n", Some("# New\n\nnew")),
+        ("delete section", "# Old\n\nbody\n\n# Kept\n", None),
         (
-            "replace-preamble",
+            "replace preamble",
             "intro\n\n# Kept\n",
             Some("new intro\n\n"),
         ),
         (
-            "set-frontmatter",
+            "set frontmatter",
             "---\na: old\n---\n\nbody\n",
             Some("null"),
         ),
-        ("delete-frontmatter", "---\na: old\n---\n\nbody\n", None),
-        ("replace-table-row", table, Some("| x | y |")),
-        ("insert-table-row", table, Some("| x | y |")),
-        ("delete-table-row", table, None),
+        ("delete frontmatter", "---\na: old\n---\n\nbody\n", None),
+        ("replace table row", table, Some("| x | y |")),
+        ("insert table row", table, Some("| x | y |")),
+        ("delete table row", table, None),
     ] {
         let root = directory();
         std::fs::write(root.join("doc.md"), source).unwrap();
         let document = Document::parse(source).unwrap();
         let targets = document.map().unwrap();
         let address = match action {
-            "set-frontmatter" | "delete-frontmatter" => TargetAddress::FrontmatterField {
+            "set frontmatter" | "delete frontmatter" => TargetAddress::FrontmatterField {
                 path: vec!["a".into()],
             },
-            "replace-preamble" => TargetAddress::Preamble,
+            "replace preamble" => TargetAddress::Preamble,
             _ => targets
                 .iter()
                 .find(|target| match action {
-                    "replace-block" | "delete-block" => matches!(
+                    "replace block" | "delete block" => matches!(
                         target.summary,
                         TargetSummary::Block {
                             kind: BlockKind::Paragraph,
                             ..
                         }
                     ),
-                    "replace-section" | "delete-section" => target.kind == TargetKind::Section,
-                    "insert-table-row" => matches!(
+                    "replace section" | "delete section" => target.kind == TargetKind::Section,
+                    "insert table row" => matches!(
                         target.summary,
                         TargetSummary::Block {
                             kind: BlockKind::Table,
@@ -1185,9 +1109,9 @@ fn single_target_actions_match_raw_patches() {
             &[
                 "read",
                 "doc.md",
-                "--address",
+                "address",
                 &serde_json::to_string(&address).unwrap(),
-                "--save-snapshot",
+                "snapshot",
                 "target.json",
             ],
         ));
@@ -1195,41 +1119,41 @@ fn single_target_actions_match_raw_patches() {
             serde_json::from_slice(&std::fs::read(root.join("target.json")).unwrap()).unwrap();
         let markdown = payload.unwrap_or("").to_string();
         let operation = match action {
-            "replace-block" => PatchOp::ReplaceBlock {
+            "replace block" => PatchOp::ReplaceBlock {
                 target: ReplaceBlockTarget::try_from(&observed).unwrap(),
                 markdown,
             },
-            "delete-block" => PatchOp::DeleteBlock {
+            "delete block" => PatchOp::DeleteBlock {
                 target: ReplaceBlockTarget::try_from(&observed).unwrap(),
             },
-            "replace-section" => PatchOp::ReplaceSection {
+            "replace section" => PatchOp::ReplaceSection {
                 target: HeadingPatchTarget::try_from(&observed).unwrap(),
                 fragment: SectionFragment::Semantic { markdown },
             },
-            "delete-section" => PatchOp::DeleteSection {
+            "delete section" => PatchOp::DeleteSection {
                 target: SectionPatchTarget::try_from(&observed).unwrap(),
             },
-            "replace-preamble" => PatchOp::ReplacePreamble {
+            "replace preamble" => PatchOp::ReplacePreamble {
                 target: PreamblePatchTarget::try_from(&observed).unwrap(),
                 markdown,
             },
-            "set-frontmatter" => PatchOp::SetFrontmatter {
+            "set frontmatter" => PatchOp::SetFrontmatter {
                 target: FrontmatterPatchTarget::try_from(&observed).unwrap(),
                 value: serde_json::Value::Null,
             },
-            "delete-frontmatter" => PatchOp::DeleteFrontmatter {
+            "delete frontmatter" => PatchOp::DeleteFrontmatter {
                 target: FrontmatterPatchTarget::try_from(&observed).unwrap(),
             },
-            "replace-table-row" => PatchOp::ReplaceTableRow {
+            "replace table row" => PatchOp::ReplaceTableRow {
                 target: TableRowPatchTarget::try_from(&observed).unwrap(),
                 markdown,
             },
-            "insert-table-row" => PatchOp::InsertTableRow {
+            "insert table row" => PatchOp::InsertTableRow {
                 target: TablePatchTarget::try_from(&observed).unwrap(),
                 row: 1,
                 markdown,
             },
-            "delete-table-row" => PatchOp::DeleteTableRow {
+            "delete table row" => PatchOp::DeleteTableRow {
                 target: TableRowPatchTarget::try_from(&observed).unwrap(),
             },
             _ => unreachable!(),
@@ -1239,22 +1163,17 @@ fn single_target_actions_match_raw_patches() {
             operations: vec![operation],
         };
         std::fs::write(root.join("raw.json"), serde_json::to_vec(&patch).unwrap()).unwrap();
-        let raw = md(&root, &["patch", "doc.md", "--from", "raw.json", "--json"]);
+        let raw = md(&root, &["patch", "doc.md", "from", "raw.json", "json"]);
         success(&raw);
-        let mut args = vec![
-            "patch",
-            "doc.md",
-            action,
-            "--target",
-            "target.json",
-            "--json",
-        ];
+        let mut args = vec!["patch", "doc.md"];
+        args.extend(action.split_whitespace());
+        args.extend(["target", "target.json", "json"]);
         if let Some(payload) = payload {
             std::fs::write(root.join("payload"), payload).unwrap();
-            args.extend(["--from", "payload"]);
+            args.extend(["from", "payload"]);
         }
-        if action == "insert-table-row" {
-            args.extend(["--row", "1"]);
+        if action == "insert table row" {
+            args.extend(["row", "1"]);
         }
         let result = md(&root, &args);
         success(&result);
@@ -1263,7 +1182,7 @@ fn single_target_actions_match_raw_patches() {
             std::fs::read_to_string(root.join("doc.md")).unwrap(),
             source
         );
-        args.push("--in-place");
+        args.push("write");
         success(&md(&root, &args));
         let expected: serde_json::Value = serde_json::from_slice(&raw.stdout).unwrap();
         assert_eq!(
@@ -1284,9 +1203,9 @@ fn field_actions_preserve_absence_null_and_nochange() {
         &[
             "read",
             "doc.md",
-            "--address",
+            "address",
             field,
-            "--save-snapshot",
+            "snapshot",
             "missing.json",
         ],
     );
@@ -1301,12 +1220,13 @@ fn field_actions_preserve_absence_null_and_nochange() {
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             "missing.json",
-            "--from",
+            "from",
             "value.json",
-            "-i",
+            "write",
         ],
     ));
     let present = md(
@@ -1314,9 +1234,9 @@ fn field_actions_preserve_absence_null_and_nochange() {
         &[
             "read",
             "doc.md",
-            "--address",
+            "address",
             field,
-            "--save-snapshot",
+            "snapshot",
             "present.json",
         ],
     );
@@ -1331,12 +1251,13 @@ fn field_actions_preserve_absence_null_and_nochange() {
             &[
                 "patch",
                 "doc.md",
-                "set-frontmatter",
-                "--target",
+                "set",
+                "frontmatter",
+                "target",
                 "present.json",
-                "--from",
+                "from",
                 "value.json",
-                "-i",
+                "write",
             ],
         );
         success(&unchanged);
@@ -1353,12 +1274,13 @@ fn field_actions_preserve_absence_null_and_nochange() {
         &[
             "patch",
             "doc.md",
-            "set-frontmatter",
-            "--target",
+            "set",
+            "frontmatter",
+            "target",
             "present.json",
-            "--from",
+            "from",
             "value.json",
-            "-i",
+            "write",
         ],
     );
     assert_eq!(invalid.status.code(), Some(3));
@@ -1384,9 +1306,9 @@ fn row_actions_retain_container_guards_and_payload_validation() {
         &[
             "read",
             "doc.md",
-            "--address",
+            "address",
             &serde_json::to_string(&row.address).unwrap(),
-            "--save-snapshot",
+            "snapshot",
             "row.json",
         ],
     ));
@@ -1396,12 +1318,14 @@ fn row_actions_retain_container_guards_and_payload_validation() {
         &[
             "patch",
             "doc.md",
-            "replace-table-row",
-            "--target",
+            "replace",
+            "table",
+            "row",
+            "target",
             "row.json",
-            "--from",
+            "from",
             "payload.md",
-            "-i",
+            "write",
         ],
     );
     assert!(!invalid.status.success());
@@ -1412,12 +1336,7 @@ fn row_actions_retain_container_guards_and_payload_validation() {
     let invalid = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "delete-table-row",
-            "--target",
-            "row.json",
-            "-i",
+            "patch", "doc.md", "delete", "table", "row", "target", "row.json", "write",
         ],
     );
     assert_eq!(invalid.status.code(), Some(4));
@@ -1428,12 +1347,7 @@ fn row_actions_retain_container_guards_and_payload_validation() {
     let wrong_kind = md(
         &root,
         &[
-            "patch",
-            "doc.md",
-            "delete-block",
-            "--target",
-            "row.json",
-            "-i",
+            "patch", "doc.md", "delete", "block", "target", "row.json", "write",
         ],
     );
     assert_eq!(wrong_kind.status.code(), Some(3));
@@ -1445,12 +1359,12 @@ fn move_and_block_insert_actions_preserve_observation_revisions() {
     use mdtools::target::TargetKind;
     for (action, source, kind) in [
         (
-            "move-block",
+            "move block",
             "first\n\nsecond\n\nthird\n",
             TargetKind::Block,
         ),
         (
-            "move-section",
+            "move section",
             "# First\n\nfirst\n\n# Second\n\nsecond\n",
             TargetKind::Section,
         ),
@@ -1470,26 +1384,23 @@ fn move_and_block_insert_actions_preserve_observation_revisions() {
                 &[
                     "read",
                     "doc.md",
-                    "--address",
+                    "address",
                     &serde_json::to_string(&targets[index].address).unwrap(),
-                    "--save-snapshot",
+                    "snapshot",
                     name,
                 ],
             ));
         }
-        let output = md(
-            &root,
-            &[
-                "patch",
-                "doc.md",
-                action,
-                "--source",
-                "source.json",
-                "--after",
-                "destination.json",
-                "-i",
-            ],
-        );
+        let mut args = vec!["patch", "doc.md"];
+        args.extend(action.split_whitespace());
+        args.extend([
+            "source",
+            "source.json",
+            "after",
+            "destination.json",
+            "write",
+        ]);
+        let output = md(&root, &args);
         success(&output);
         let changed = std::fs::read_to_string(root.join("doc.md")).unwrap();
         assert!(changed.find("second").unwrap() < changed.find("first").unwrap());
@@ -1498,26 +1409,23 @@ fn move_and_block_insert_actions_preserve_observation_revisions() {
             &[
                 "read",
                 "doc.md",
-                "--address",
+                "address",
                 &serde_json::to_string(&targets[0].address).unwrap(),
-                "--save-snapshot",
+                "snapshot",
                 "changed.json",
             ],
         );
         success(&observed);
-        let mixed = md(
-            &root,
-            &[
-                "patch",
-                "doc.md",
-                action,
-                "--source",
-                "changed.json",
-                "--before",
-                "destination.json",
-                "-i",
-            ],
-        );
+        let mut args = vec!["patch", "doc.md"];
+        args.extend(action.split_whitespace());
+        args.extend([
+            "source",
+            "changed.json",
+            "before",
+            "destination.json",
+            "write",
+        ]);
+        let mixed = md(&root, &args);
         assert_eq!(mixed.status.code(), Some(3));
         assert!(String::from_utf8_lossy(&mixed.stderr).contains("same revision"));
         assert_eq!(
@@ -1525,33 +1433,31 @@ fn move_and_block_insert_actions_preserve_observation_revisions() {
             changed
         );
     }
-    for edge in ["--at-start", "--at-end"] {
+    for edge in ["start", "end"] {
         let root = directory();
         std::fs::write(root.join("doc.md"), "middle\n").unwrap();
         std::fs::write(root.join("new.md"), "new\n").unwrap();
-        success(&md(
-            &root,
-            &["read", "doc.md", "--save-snapshot", "document.json"],
-        ));
+        success(&md(&root, &["read", "doc.md", "snapshot", "document.json"]));
         let output = md(
             &root,
             &[
                 "patch",
                 "doc.md",
-                "insert-block",
-                "--target",
+                "insert",
+                "block",
+                "target",
                 "document.json",
                 edge,
-                "--from",
+                "from",
                 "new.md",
-                "-i",
+                "write",
             ],
         );
         success(&output);
         let changed = std::fs::read_to_string(root.join("doc.md")).unwrap();
         assert_eq!(
             changed.find("new").unwrap() < changed.find("middle").unwrap(),
-            edge == "--at-start"
+            edge == "start"
         );
     }
 }
@@ -1570,14 +1476,16 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
         .map(|op| {
             let name = op["properties"]["op"]["const"].as_str().unwrap();
             if name == "insert_section_sibling" {
-                "insert-section".into()
+                "insert section".into()
+            } else if name == "set_task_status" {
+                "set task".into()
             } else {
-                name.replace('_', "-")
+                name.replace('_', " ")
             }
         })
         .collect();
     let root = directory();
-    let help = md(&root, &["patch", "--help"]);
+    let help = md(&root, &["help", "patch"]);
     success(&help);
     let text = String::from_utf8(help.stdout).unwrap();
     let actual: BTreeSet<_> = text
@@ -1585,7 +1493,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
         .skip_while(|line| *line != "Commands:")
         .skip(1)
         .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_whitespace().next())
+        .filter_map(|line| line.trim_start().split("  ").next())
         .filter(|name| *name != "help")
         .map(str::to_string)
         .collect();
@@ -1615,7 +1523,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
             ("anchor.json", anchor),
             (
                 "destination.json",
-                if action == "move-block" {
+                if action == "move block" {
                     second
                 } else {
                     anchor
@@ -1662,9 +1570,9 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
                 &[
                     "read",
                     "doc.md",
-                    "--address",
+                    "address",
                     &serde_json::to_string(&target.address).unwrap(),
-                    "--save-snapshot",
+                    "snapshot",
                     name,
                 ],
             ));
@@ -1672,7 +1580,7 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
         for (name, payload) in [
             (
                 "replacement.md",
-                if action == "replace-section" {
+                if action == "replace section" {
                     "# Replaced\n\nbody\n"
                 } else {
                     "replaced\n\n"
@@ -1685,7 +1593,9 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
         ] {
             std::fs::write(root.join(name), payload).unwrap();
         }
-        let help = md(&root, &["patch", "doc.md", &action, "--help"]);
+        let mut args = vec!["help", "patch"];
+        args.extend(action.split_whitespace());
+        let help = md(&root, &args);
         success(&help);
         let help = String::from_utf8(help.stdout).unwrap();
         let example = help
@@ -1694,8 +1604,8 @@ fn action_inventory_covers_canonical_operations_and_help_examples_execute() {
             .find(|line| line.starts_with("md patch "))
             .unwrap();
         let reference_address = match action.as_str() {
-            "set-frontmatter" | "delete-frontmatter" => &TargetAddress::Frontmatter,
-            "set-task-status" => {
+            "set frontmatter" | "delete frontmatter" => &TargetAddress::Frontmatter,
+            "set task" => {
                 &targets
                     .iter()
                     .find(|s| s.kind == TargetKind::Task)

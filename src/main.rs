@@ -3,7 +3,7 @@ mod errors;
 mod output;
 mod usage;
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::FromArgMatches;
 use std::process::ExitCode;
 
 use cli::{Cli, Command};
@@ -11,10 +11,22 @@ use errors::CommandError;
 
 fn main() -> ExitCode {
     // Failed argument parsing has no authoritative input-file set to protect
-    // from a colliding log sink. Clap prints and exits without measurement.
-    let matches = Cli::command()
-        .try_get_matches()
-        .unwrap_or_else(|error| error.exit());
+    // from a colliding log sink. Syntax/control exits occur without measurement.
+    let matches = match cli::keywords::parse(std::env::args_os()) {
+        Ok(cli::keywords::Parsed::Invocation(matches)) => matches,
+        Ok(cli::keywords::Parsed::Display(text)) => {
+            use std::io::Write;
+            return if std::io::stdout().write_all(text.as_bytes()).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(5)
+            };
+        }
+        Err(message) => {
+            eprint!("{message}");
+            return ExitCode::from(2);
+        }
+    };
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let usage = usage::Usage::from_env();
     let command = matches.subcommand_name().expect("clap requires a command");
@@ -28,9 +40,9 @@ fn main() -> ExitCode {
                     .and_then(|m| m.subcommand_name())
                 {
                     e.hint = Some(if matches!(e.code, errors::DiagnosticCode::Conflict) {
-                        "repeat the original read with --refs and inspect the current content before using its new reference; snapshot-file callers can repeat --save-snapshot with a new path".into()
+                        "repeat the original read with refs and inspect the current content before using its new reference; snapshot-file callers can repeat snapshot with a new path".into()
                     } else {
-                        format!("md patch FILE {action} --help")
+                        format!("md help patch {}", cli::keywords::action_words(action))
                     });
                 }
             }
@@ -61,7 +73,7 @@ fn run(cli: &Cli, output: &mut output::Output) -> Result<(), CommandError> {
         Command::Patch(args) => cli::structural::run_patch(args, cli.json, output),
         Command::Schema => {
             output.format("schema_json");
-            output.json(&mdtools::protocol::protocol_schema())
+            output.json(&cli::keywords::schema())
         }
     }
 }

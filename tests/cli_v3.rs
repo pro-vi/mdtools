@@ -28,7 +28,7 @@ fn opted_in_usage_counts_actual_streams_without_recording_payload_or_paths() {
         .args([
             "read",
             path.to_str().unwrap(),
-            "--address",
+            "address",
             r#"{"kind":"document"}"#,
         ])
         .output()
@@ -65,7 +65,7 @@ fn usage_failure_preserves_command_result_and_early_exits_are_not_logged() {
     let args = [
         "read",
         path.to_str().unwrap(),
-        "--address",
+        "address",
         r#"{"kind":"document"}"#,
     ];
     let baseline = md().args(args).output().unwrap();
@@ -78,11 +78,7 @@ fn usage_failure_preserves_command_result_and_early_exits_are_not_logged() {
     assert_eq!(output.stdout, baseline.stdout);
     assert_eq!(output.stderr, baseline.stderr);
     let log = directory.join("usage.jsonl");
-    let help = md()
-        .env("MD_USAGE_LOG", &log)
-        .arg("--help")
-        .output()
-        .unwrap();
+    let help = md().env("MD_USAGE_LOG", &log).arg("help").output().unwrap();
     assert!(help.status.success());
     assert!(!log.exists());
 }
@@ -95,7 +91,7 @@ fn usage_observes_error_json_and_stderr_without_changing_exit_status() {
     std::fs::write(&path, "body\n").unwrap();
     let output = md()
         .env("MD_USAGE_LOG", &log)
-        .args(["query", path.to_str().unwrap(), "--query", "{}", "--json"])
+        .args(["query", path.to_str().unwrap(), "query", "{}", "json"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
@@ -131,7 +127,7 @@ fn usage_declines_document_protocol_and_stdio_aliases() {
             .args([
                 "read",
                 document.to_str().unwrap(),
-                "--address",
+                "address",
                 r#"{"kind":"document"}"#,
             ])
             .output()
@@ -148,7 +144,7 @@ fn usage_declines_document_protocol_and_stdio_aliases() {
         .args([
             "read",
             path.to_str().unwrap(),
-            "--from",
+            "from",
             input.to_str().unwrap(),
         ])
         .output()
@@ -158,7 +154,7 @@ fn usage_declines_document_protocol_and_stdio_aliases() {
     let output = md()
         .env("MD_USAGE_LOG", &input)
         .stdin(std::fs::File::open(&input).unwrap())
-        .args(["read", path.to_str().unwrap(), "--from", "-"])
+        .args(["read", path.to_str().unwrap(), "from", "-"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -169,13 +165,13 @@ fn usage_declines_document_protocol_and_stdio_aliases() {
     let output = md()
         .env("MD_USAGE_LOG", &redirected)
         .stdout(std::fs::File::create(&redirected).unwrap())
-        .args(["read", path.to_str().unwrap(), "--address", address])
+        .args(["read", path.to_str().unwrap(), "address", address])
         .output()
         .unwrap();
     assert!(output.status.success());
     assert_eq!(std::fs::read_to_string(&redirected).unwrap(), source);
 
-    let error_args = ["query", path.to_str().unwrap(), "--query", "{}"];
+    let error_args = ["query", path.to_str().unwrap(), "query", "{}"];
     let baseline = md().args(error_args).output().unwrap();
     let error_file = directory.join("stderr.txt");
     private_file(&error_file, "");
@@ -206,13 +202,7 @@ fn usage_declines_old_and_new_document_identities_across_atomic_patch() {
         let patch = serde_json::to_string(&replacement_patch("before\n", "after\n")).unwrap();
         let output = md()
             .env("MD_USAGE_LOG", &log)
-            .args([
-                "patch",
-                path.to_str().unwrap(),
-                "--patch",
-                &patch,
-                "--in-place",
-            ])
+            .args(["patch", path.to_str().unwrap(), "patch", &patch, "write"])
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -233,7 +223,7 @@ fn usage_does_not_create_missing_input_or_touch_input_on_clap_early_exit() {
         .args([
             "read",
             path.to_str().unwrap(),
-            "--address",
+            "address",
             r#"{"kind":"document"}"#,
         ])
         .output()
@@ -247,7 +237,7 @@ fn usage_does_not_create_missing_input_or_touch_input_on_clap_early_exit() {
         .args([
             "read",
             alias.to_str().unwrap(),
-            "--address",
+            "address",
             r#"{"kind":"document"}"#,
         ])
         .output()
@@ -260,7 +250,7 @@ fn usage_does_not_create_missing_input_or_touch_input_on_clap_early_exit() {
         .is_symlink());
     assert!(!alias.exists());
     private_file(&path, "body\n");
-    for flag in ["--help", "--not-an-option"] {
+    for flag in ["help", "not-an-option"] {
         let _output = md()
             .env("MD_USAGE_LOG", &path)
             .args(["read", path.to_str().unwrap(), flag])
@@ -331,7 +321,7 @@ fn default_section_discovery_returns_only_addresses_and_summaries() {
     std::fs::write(&path, "# Work\n\n## Same\n\nfirst\n\n## Same\n\nsecond\n").unwrap();
     let query = r#"{"type":"kind","kind":"section"}"#;
     let output = md()
-        .args(["query", path.to_str().unwrap(), "--query", query])
+        .args(["query", path.to_str().unwrap(), "query", query])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -350,7 +340,7 @@ fn default_section_discovery_returns_only_addresses_and_summaries() {
         assert!(target.contains_key("summary"));
         let address = serde_json::to_string(&target["address"]).unwrap();
         let read = md()
-            .args(["read", path.to_str().unwrap(), "--address", &address])
+            .args(["read", path.to_str().unwrap(), "address", &address])
             .output()
             .unwrap();
         assert!(read.status.success());
@@ -373,9 +363,9 @@ fn last_task_span_and_guard_exclude_following_paragraphs() {
                 .args([
                     "query",
                     path.to_str().unwrap(),
-                    "--query",
+                    "query",
                     r#"{"type":"kind","kind":"task"}"#,
-                    "--json",
+                    "json",
                 ])
                 .output()
                 .unwrap();
@@ -401,7 +391,7 @@ fn last_task_span_and_guard_exclude_following_paragraphs() {
             previous_guard = Some(etag);
             let address = serde_json::to_string(&task["address"]).unwrap();
             let read = md()
-                .args(["read", path.to_str().unwrap(), "--address", &address])
+                .args(["read", path.to_str().unwrap(), "address", &address])
                 .output()
                 .unwrap();
             assert!(read.status.success());
@@ -418,7 +408,7 @@ fn default_section_read_preserves_original_markdown_bytes_once() {
     std::fs::write(&path, format!("# Root\r\n\r\n{section}")).unwrap();
     let address = r#"{"kind":"section","path":[{"text":"Root","occurrence":1},{"text":"Section","occurrence":1}]}"#;
     let read = md()
-        .args(["read", path.to_str().unwrap(), "--address", address])
+        .args(["read", path.to_str().unwrap(), "address", address])
         .output()
         .unwrap();
     assert!(read.status.success());
@@ -439,7 +429,7 @@ fn query_read_selects_one_target_and_rejects_zero_multiple_and_search_matches() 
         let query =
             serde_json::json!({"type":"section","text":text,"match_mode":"exact"}).to_string();
         let output = md()
-            .args(["read", path.to_str().unwrap(), "--query", &query])
+            .args(["read", path.to_str().unwrap(), "query", &query])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(exit));
@@ -449,19 +439,19 @@ fn query_read_selects_one_target_and_rejects_zero_multiple_and_search_matches() 
             assert!(output.stdout.is_empty());
         }
         if exit == 4 {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("md read --address"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("md read FILE address JSON"));
         }
     }
     let query = r#"{"type":"search","text":"Unique","match_mode":"literal","block_kinds":[],"include_source_gaps":false,"max_results":10}"#;
     let output = md()
-        .args(["read", path.to_str().unwrap(), "--query", query])
+        .args(["read", path.to_str().unwrap(), "query", query])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
     let query = r#"{"type":"section","text":"Unique","match_mode":"exact"}"#;
     let output = md()
-        .args(["read", path.to_str().unwrap(), "--query", query, "--json"])
+        .args(["read", path.to_str().unwrap(), "query", query, "json"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -472,9 +462,9 @@ fn query_read_selects_one_target_and_rejects_zero_multiple_and_search_matches() 
         .args([
             "read",
             path.to_str().unwrap(),
-            "--query",
+            "query",
             query,
-            "--address",
+            "address",
             r#"{"kind":"document"}"#,
         ])
         .output()
@@ -507,12 +497,12 @@ fn read_shortcuts_preserve_source_and_typed_views() {
             explicit.args([
                 "read",
                 path.to_str().unwrap(),
-                "--address",
+                "address",
                 r#"{"kind":"document"}"#,
             ]);
             if json {
-                bare.arg("--json");
-                explicit.arg("--json");
+                bare.arg("json");
+                explicit.arg("json");
             }
             let expected = explicit.output().unwrap();
             assert!(expected.status.success());
@@ -529,12 +519,12 @@ fn read_shortcuts_preserve_source_and_typed_views() {
                 })
                 .to_string();
                 let mut shortcut = md();
-                shortcut.args(["read", path.to_str().unwrap(), "--section", heading]);
+                shortcut.args(["read", path.to_str().unwrap(), "section", heading]);
                 let mut explicit = md();
-                explicit.args(["read", path.to_str().unwrap(), "--query", &query]);
+                explicit.args(["read", path.to_str().unwrap(), "query", &query]);
                 if json {
-                    shortcut.arg("--json");
-                    explicit.arg("--json");
+                    shortcut.arg("json");
+                    explicit.arg("json");
                 }
                 let expected = explicit.output().unwrap();
                 assert!(expected.status.success(), "{:?}", expected);
@@ -558,18 +548,12 @@ fn section_shortcut_preserves_missing_and_duplicate_selection() {
         })
         .to_string();
         let explicit = md()
-            .args(["read", path.to_str().unwrap(), "--query", &query, "--json"])
+            .args(["read", path.to_str().unwrap(), "query", &query, "json"])
             .output()
             .unwrap();
         assert_eq!(explicit.status.code(), Some(exit));
         let shortcut = md()
-            .args([
-                "read",
-                path.to_str().unwrap(),
-                "--section",
-                heading,
-                "--json",
-            ])
+            .args(["read", path.to_str().unwrap(), "section", heading, "json"])
             .output()
             .unwrap();
         assert_eq!(shortcut.status.code(), Some(exit));
@@ -606,10 +590,10 @@ fn read_selector_inputs_are_exclusive() {
     let directory = unique_directory("read-selector-conflicts");
     let missing = directory.join("absent.md");
     let selectors = [
-        ["--section", "Heading"],
-        ["--address", r#"{"kind":"document"}"#],
-        ["--query", r#"{"type":"kind","kind":"section"}"#],
-        ["--from", "-"],
+        ["section", "Heading"],
+        ["address", r#"{"kind":"document"}"#],
+        ["query", r#"{"type":"kind","kind":"section"}"#],
+        ["from", "-"],
     ];
     for (index, first) in selectors.iter().enumerate() {
         for second in &selectors[index..] {
@@ -621,7 +605,14 @@ fn read_selector_inputs_are_exclusive() {
                 second[0],
                 second[1],
             ]);
-            assert!(error.contains("cannot be used"), "{error}");
+            assert!(
+                error.contains(if first == second {
+                    "repeated keyword"
+                } else {
+                    "cannot be used"
+                }),
+                "{error}"
+            );
         }
     }
 }
@@ -645,12 +636,12 @@ fn kind_shortcut_matches_every_schema_kind() {
             for json in [false, true] {
                 let query = serde_json::json!({"type":"kind", "kind":kind}).to_string();
                 let mut explicit = md();
-                explicit.args(["query", path.to_str().unwrap(), "--query", &query]);
+                explicit.args(["query", path.to_str().unwrap(), "query", &query]);
                 let mut shortcut = md();
-                shortcut.args(["query", path.to_str().unwrap(), "--kind", kind]);
+                shortcut.args(["query", path.to_str().unwrap(), "kind", kind]);
                 if json {
-                    explicit.arg("--json");
-                    shortcut.arg("--json");
+                    explicit.arg("json");
+                    shortcut.arg("json");
                 }
                 let expected = explicit.output().unwrap();
                 let actual = shortcut.output().unwrap();
@@ -661,7 +652,7 @@ fn kind_shortcut_matches_every_schema_kind() {
         }
     }
     let empty = md()
-        .args(["query", path.to_str().unwrap(), "--kind", "link"])
+        .args(["query", path.to_str().unwrap(), "kind", "link"])
         .output()
         .unwrap();
     assert!(empty.status.success());
@@ -675,7 +666,7 @@ fn query_kind_validation_precedes_file_and_stdin_reads() {
     let file = missing.to_str().unwrap();
     for kind in ["table", "Section", "frontmatter field", ""] {
         let result = md()
-            .args(["query", file, "--kind", kind, "--json"])
+            .args(["query", file, "kind", kind, "json"])
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(2));
@@ -685,20 +676,27 @@ fn query_kind_validation_precedes_file_and_stdin_reads() {
         assert!(message.contains("table_row"), "{message}");
         assert!(!message.contains("No such file"));
     }
-    for args in [vec!["query", file], vec!["query", file, "--kind"]] {
+    for args in [vec!["query", file], vec!["query", file, "kind"]] {
         assert_argument_error_before_stdin(&args);
     }
     let selectors = [
-        ["--kind", "section"],
-        ["--query", r#"{"type":"kind","kind":"section"}"#],
-        ["--from", "-"],
+        ["kind", "section"],
+        ["query", r#"{"type":"kind","kind":"section"}"#],
+        ["from", "-"],
     ];
     for (index, first) in selectors.iter().enumerate() {
         for second in &selectors[index..] {
             let error = assert_argument_error_before_stdin(&[
                 "query", file, first[0], first[1], second[0], second[1],
             ]);
-            assert!(error.contains("cannot be used"), "{error}");
+            assert!(
+                error.contains(if first == second {
+                    "repeated keyword"
+                } else {
+                    "cannot be used"
+                }),
+                "{error}"
+            );
         }
     }
 }
@@ -713,17 +711,12 @@ fn reading_shortcuts_preserve_usage_classification() {
         ("document", vec!["read", path.to_str().unwrap()], None),
         (
             "section",
-            vec![
-                "read",
-                path.to_str().unwrap(),
-                "--section",
-                "Private Heading",
-            ],
+            vec!["read", path.to_str().unwrap(), "section", "Private Heading"],
             Some("section"),
         ),
         (
             "kind",
-            vec!["query", path.to_str().unwrap(), "--kind", "section"],
+            vec!["query", path.to_str().unwrap(), "kind", "section"],
             Some("kind"),
         ),
     ] {
@@ -760,7 +753,7 @@ fn section_failures_offer_bounded_discovery_and_exact_address_recovery() {
             })
             .to_string();
             let result = md()
-                .args(["read", path.to_str().unwrap(), "--query", &query, "--json"])
+                .args(["read", path.to_str().unwrap(), "query", &query, "json"])
                 .output()
                 .unwrap();
             assert_eq!(result.status.code(), Some(exit));
@@ -772,12 +765,12 @@ fn section_failures_offer_bounded_discovery_and_exact_address_recovery() {
             assert!(message.contains(label), "{message}");
             assert!(!message.contains("Section {"));
             let hint = error["hint"].as_str().unwrap();
-            assert!(hint.contains("md query --kind section -- "));
+            assert!(hint.starts_with("md query '") && hint.contains("' kind section"));
             if exit == 4 {
-                assert!(hint.contains("md read --address"));
+                assert!(hint.contains("md read FILE address JSON"));
             }
             let plain = md()
-                .args(["read", path.to_str().unwrap(), "--query", &query])
+                .args(["read", path.to_str().unwrap(), "query", &query])
                 .output()
                 .unwrap();
             assert_eq!(plain.status, result.status);
@@ -786,13 +779,13 @@ fn section_failures_offer_bounded_discovery_and_exact_address_recovery() {
         }
     }
     let discover = md()
-        .args(["query", path.to_str().unwrap(), "--kind", "section"])
+        .args(["query", path.to_str().unwrap(), "kind", "section"])
         .output()
         .unwrap();
     let targets: serde_json::Value = serde_json::from_slice(&discover.stdout).unwrap();
     let address = serde_json::to_vec(&targets[2]["target"]["address"]).unwrap();
     let mut child = md()
-        .args(["read", path.to_str().unwrap(), "--from", "-"])
+        .args(["read", path.to_str().unwrap(), "from", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -809,7 +802,7 @@ fn section_failures_offer_bounded_discovery_and_exact_address_recovery() {
     ] {
         std::fs::write(&path, source).unwrap();
         diagnostics.push(
-            md().args(["read", path.to_str().unwrap(), "--section", "Missing"])
+            md().args(["read", path.to_str().unwrap(), "section", "Missing"])
                 .output()
                 .unwrap(),
         );
@@ -819,24 +812,24 @@ fn section_failures_offer_bounded_discovery_and_exact_address_recovery() {
         .args([
             "read",
             path.to_str().unwrap(),
-            "--query",
+            "query",
             r#"{"type":"kind","kind":"task"}"#,
         ])
         .output()
         .unwrap();
     assert_eq!(non_section.status.code(), Some(1));
-    assert!(!String::from_utf8_lossy(&non_section.stderr).contains("--kind section"));
+    assert!(!String::from_utf8_lossy(&non_section.stderr).contains("kind section"));
     let missing_file = md()
         .args([
             "read",
             directory.join("absent.md").to_str().unwrap(),
-            "--section",
+            "section",
             "Missing",
         ])
         .output()
         .unwrap();
     assert_eq!(missing_file.status.code(), Some(5));
-    assert!(!String::from_utf8_lossy(&missing_file.stderr).contains("--kind section"));
+    assert!(!String::from_utf8_lossy(&missing_file.stderr).contains("kind section"));
 }
 
 #[cfg(unix)]
@@ -854,7 +847,7 @@ fn section_recovery_commands_preserve_shell_paths() {
         std::fs::write(directory.join(name), "# Actual heading\n\ninstructions\n").unwrap();
         let failure = md()
             .current_dir(&directory)
-            .args(["read", "--section", "Guessed", "--json", "--", name])
+            .args(["read", name, "section", "Guessed", "json"])
             .output()
             .unwrap();
         assert_eq!(failure.status.code(), Some(1));
@@ -898,20 +891,14 @@ fn skill_reading_workflows_preserve_all_instructions_and_recover_guessed_titles(
         assert!(whole.status.success());
         assert_eq!(whole.stdout, source.as_bytes());
         let wrong = md()
-            .args([
-                "read",
-                path.to_str().unwrap(),
-                "--section",
-                guessed,
-                "--json",
-            ])
+            .args(["read", path.to_str().unwrap(), "section", guessed, "json"])
             .output()
             .unwrap();
         assert_eq!(wrong.status.code(), Some(1));
         let error: serde_json::Value = serde_json::from_slice(&wrong.stdout).unwrap();
-        assert!(error["hint"].as_str().unwrap().contains("--kind section"));
+        assert!(error["hint"].as_str().unwrap().contains("kind section"));
         let discovered = md()
-            .args(["query", path.to_str().unwrap(), "--kind", "section"])
+            .args(["query", path.to_str().unwrap(), "kind", "section"])
             .output()
             .unwrap();
         assert!(discovered.status.success());
@@ -927,7 +914,7 @@ fn skill_reading_workflows_preserve_all_instructions_and_recover_guessed_titles(
         let title = results[0]["target"]["summary"]["heading"].as_str().unwrap();
         assert_eq!(title, actual);
         let read = md()
-            .args(["read", path.to_str().unwrap(), "--section", title])
+            .args(["read", path.to_str().unwrap(), "section", title])
             .output()
             .unwrap();
         assert!(read.status.success());
@@ -949,7 +936,7 @@ fn read_and_query_help_examples_execute() {
     )
     .unwrap();
     for command in ["read", "query"] {
-        let help = md().args([command, "--help"]).output().unwrap();
+        let help = md().args(["help", command]).output().unwrap();
         assert!(help.status.success());
         let help = String::from_utf8(help.stdout).unwrap();
         let examples: Vec<_> = help
@@ -983,7 +970,7 @@ fn section_recovery_marks_non_utf8_paths_as_placeholders() {
     let output = md()
         .arg("read")
         .arg(&path)
-        .args(["--section", "Missing", "--json"])
+        .args(["section", "Missing", "json"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -1021,7 +1008,7 @@ fn query_read_preserves_frontmatter_selection_and_parse_policy() {
     ] {
         std::fs::write(&path, source).unwrap();
         let output = md()
-            .args(["read", path.to_str().unwrap(), "--query", query])
+            .args(["read", path.to_str().unwrap(), "query", query])
             .output()
             .unwrap();
         assert_eq!(
@@ -1039,7 +1026,7 @@ fn invalid_input_guidance_uses_typed_examples_and_stays_bounded() {
     let path = "/missing/file-is-not-loaded-for-invalid-input.md";
     let query = r#"{"type":"section","text":"Discussion"}"#;
     let output = md()
-        .args(["query", path, "--query", query, "--json"])
+        .args(["query", path, "query", query, "json"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
@@ -1058,7 +1045,7 @@ fn invalid_input_guidance_uses_typed_examples_and_stays_bounded() {
     assert!(!hint.contains("Discussion"));
     let query = serde_json::json!({"type":"文".repeat(4000)}).to_string();
     let output = md()
-        .args(["query", path, "--query", &query, "--json"])
+        .args(["query", path, "query", &query, "json"])
         .output()
         .unwrap();
     let error: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1067,7 +1054,7 @@ fn invalid_input_guidance_uses_typed_examples_and_stays_bounded() {
     );
     let duplicate = r#"{"type":"section","text":"A","text":"B","match_mode":"exact"}"#;
     let output = md()
-        .args(["query", path, "--query", duplicate])
+        .args(["query", path, "query", duplicate])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
@@ -1081,7 +1068,7 @@ fn explicit_json_keeps_full_map_read_and_query_protocol() {
     std::fs::write(&path, "lead\n\n# Work\n\n- [ ] task\n").unwrap();
 
     let mapped = md()
-        .args(["--json", "map", path.to_str().unwrap()])
+        .args(["map", path.to_str().unwrap(), "json"])
         .output()
         .unwrap();
     assert!(mapped.status.success());
@@ -1091,13 +1078,7 @@ fn explicit_json_keeps_full_map_read_and_query_protocol() {
 
     let address = serde_json::to_string(&TargetAddress::Preamble).unwrap();
     let read = md()
-        .args([
-            "--json",
-            "read",
-            path.to_str().unwrap(),
-            "--address",
-            &address,
-        ])
+        .args(["read", path.to_str().unwrap(), "json", "address", &address])
         .output()
         .unwrap();
     assert!(read.status.success());
@@ -1111,7 +1092,7 @@ fn explicit_json_keeps_full_map_read_and_query_protocol() {
     })
     .unwrap();
     let queried = md()
-        .args(["--json", "query", path.to_str().unwrap(), "--query", &query])
+        .args(["query", path.to_str().unwrap(), "json", "query", &query])
         .output()
         .unwrap();
     assert!(queried.status.success());
@@ -1134,7 +1115,7 @@ fn query_accepts_json_from_stdin_without_prompting() {
     })
     .unwrap();
     let mut child = md()
-        .args(["--json", "query", path.to_str().unwrap(), "--from", "-"])
+        .args(["query", path.to_str().unwrap(), "json", "from", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1168,7 +1149,7 @@ fn query_search_returns_non_mutable_evidence_ranges() {
     })
     .unwrap();
     let output = md()
-        .args(["--json", "query", path.to_str().unwrap(), "--query", &query])
+        .args(["query", path.to_str().unwrap(), "json", "query", &query])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1194,7 +1175,7 @@ fn query_search_can_return_targetless_source_evidence() {
     })
     .to_string();
     let output = md()
-        .args(["--json", "query", path.to_str().unwrap(), "--query", &query])
+        .args(["query", path.to_str().unwrap(), "json", "query", &query])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1222,7 +1203,7 @@ fn default_reads_return_exact_source_for_every_source_backed_target_kind() {
         };
         let address = serde_json::to_string(&snapshot.address).unwrap();
         let output = md()
-            .args(["read", path.to_str().unwrap(), "--address", &address])
+            .args(["read", path.to_str().unwrap(), "address", &address])
             .output()
             .unwrap();
         assert!(output.status.success(), "{address}");
@@ -1253,7 +1234,7 @@ fn default_frontmatter_field_read_distinguishes_missing_from_null() {
     ] {
         let address = serde_json::json!({"kind": "frontmatter_field", "path": [field]}).to_string();
         let output = md()
-            .args(["read", path.to_str().unwrap(), "--address", &address])
+            .args(["read", path.to_str().unwrap(), "address", &address])
             .output()
             .unwrap();
         assert!(output.status.success());
@@ -1290,7 +1271,7 @@ fn compact_search_keeps_previews_spans_and_targetless_evidence_distinct() {
     std::fs::write(&path, "find needle here\n\n[^lost]: hidden needle\n").unwrap();
     let query = r#"{"type":"search","text":"needle","match_mode":"literal","block_kinds":[],"include_source_gaps":true,"max_results":100}"#;
     let output = md()
-        .args(["query", path.to_str().unwrap(), "--query", query])
+        .args(["query", path.to_str().unwrap(), "query", query])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1326,7 +1307,7 @@ fn query_search_budget_failure_emits_no_partial_results() {
     })
     .to_string();
     let output = md()
-        .args(["query", path.to_str().unwrap(), "--query", &query])
+        .args(["query", path.to_str().unwrap(), "query", &query])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3));
@@ -1334,7 +1315,7 @@ fn query_search_budget_failure_emits_no_partial_results() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("max_results (1)"));
 
     let json = md()
-        .args(["--json", "query", path.to_str().unwrap(), "--query", &query])
+        .args(["query", path.to_str().unwrap(), "json", "query", &query])
         .output()
         .unwrap();
     assert_eq!(json.status.code(), Some(3));
@@ -1353,7 +1334,7 @@ fn patch_stdout_is_non_mutating_and_in_place_is_guarded() {
     let patch = serde_json::to_string(&replacement_patch(source, "after\n")).unwrap();
 
     let preview = md()
-        .args(["patch", path.to_str().unwrap(), "--patch", &patch])
+        .args(["patch", path.to_str().unwrap(), "patch", &patch])
         .output()
         .unwrap();
     assert!(preview.status.success());
@@ -1361,13 +1342,7 @@ fn patch_stdout_is_non_mutating_and_in_place_is_guarded() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
 
     let committed = md()
-        .args([
-            "patch",
-            path.to_str().unwrap(),
-            "--patch",
-            &patch,
-            "--in-place",
-        ])
+        .args(["patch", path.to_str().unwrap(), "patch", &patch, "write"])
         .output()
         .unwrap();
     assert!(committed.status.success());
@@ -1377,13 +1352,7 @@ fn patch_stdout_is_non_mutating_and_in_place_is_guarded() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# H\n\nafter\n");
 
     let retry = md()
-        .args([
-            "patch",
-            path.to_str().unwrap(),
-            "--patch",
-            &patch,
-            "--in-place",
-        ])
+        .args(["patch", path.to_str().unwrap(), "patch", &patch, "write"])
         .output()
         .unwrap();
     assert!(!retry.status.success());
@@ -1403,7 +1372,7 @@ fn json_patch_preview_carries_source_and_receipts() {
     std::fs::write(&path, source).unwrap();
     let patch = serde_json::to_string(&replacement_patch(source, "after")).unwrap();
     let output = md()
-        .args(["--json", "patch", path.to_str().unwrap(), "--patch", &patch])
+        .args(["patch", path.to_str().unwrap(), "json", "patch", &patch])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -1416,7 +1385,7 @@ fn json_patch_preview_carries_source_and_receipts() {
 #[test]
 fn structural_help_and_protocol_schema_are_discoverable() {
     for command in ["map", "read", "query", "patch"] {
-        let output = md().args([command, "--help"]).output().unwrap();
+        let output = md().args(["help", command]).output().unwrap();
         assert!(output.status.success());
         let help = String::from_utf8(output.stdout).unwrap();
         assert!(help.contains("Usage:"));
@@ -1447,7 +1416,7 @@ fn invalid_protocol_json_fails_fast_with_schema_guidance() {
     let path = directory.join("doc.md");
     std::fs::write(&path, "body\n").unwrap();
     let output = md()
-        .args(["query", path.to_str().unwrap(), "--query", "{}"])
+        .args(["query", path.to_str().unwrap(), "query", "{}"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -1463,7 +1432,7 @@ fn json_output_to_a_closed_pipe_does_not_panic() {
     let path = directory.join("doc.md");
     std::fs::write(&path, "# H\n\nbody\n").unwrap();
     let output = md()
-        .args(["--json", "map", path.to_str().unwrap()])
+        .args(["map", path.to_str().unwrap(), "json"])
         .stdout(disconnected_stdout())
         .stderr(Stdio::piped())
         .spawn()
@@ -1481,13 +1450,7 @@ fn in_place_commit_remains_successful_when_receipt_pipe_closes() {
     std::fs::write(&path, source).unwrap();
     let patch = serde_json::to_string(&replacement_patch(source, "after")).unwrap();
     let output = md()
-        .args([
-            "patch",
-            path.to_str().unwrap(),
-            "--patch",
-            &patch,
-            "--in-place",
-        ])
+        .args(["patch", path.to_str().unwrap(), "patch", &patch, "write"])
         .stdout(disconnected_stdout())
         .stderr(Stdio::piped())
         .spawn()
@@ -1502,7 +1465,7 @@ fn in_place_commit_remains_successful_when_receipt_pipe_closes() {
 #[test]
 fn json_errors_are_newline_terminated() {
     let output = md()
-        .args(["--json", "map", "/definitely/missing/mdtools-document.md"])
+        .args(["map", "/definitely/missing/mdtools-document.md", "json"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -1520,7 +1483,7 @@ fn malformed_frontmatter_uses_strict_read_and_mutation_policies() {
 
     let address = serde_json::to_string(&TargetAddress::Frontmatter).unwrap();
     let read = md()
-        .args(["read", path.to_str().unwrap(), "--address", &address])
+        .args(["read", path.to_str().unwrap(), "address", &address])
         .output()
         .unwrap();
     assert!(!read.status.success());
@@ -1540,13 +1503,7 @@ fn malformed_frontmatter_uses_strict_read_and_mutation_policies() {
     };
     let patch = serde_json::to_string(&patch).unwrap();
     let mutation = md()
-        .args([
-            "patch",
-            path.to_str().unwrap(),
-            "--patch",
-            &patch,
-            "--in-place",
-        ])
+        .args(["patch", path.to_str().unwrap(), "patch", &patch, "write"])
         .output()
         .unwrap();
     assert!(!mutation.status.success());
@@ -1554,9 +1511,9 @@ fn malformed_frontmatter_uses_strict_read_and_mutation_policies() {
 }
 
 #[test]
-fn help_remains_an_option_rather_than_an_additional_subcommand() {
+fn help_is_a_word_command_and_does_not_read_a_file() {
     let output = md().arg("help").output().unwrap();
-    assert!(!output.status.success());
-    let help = String::from_utf8_lossy(&output.stderr);
-    assert!(help.contains("unrecognized subcommand 'help'"));
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(help.contains("md help"));
 }
