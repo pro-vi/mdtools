@@ -43,7 +43,7 @@ SOURCE_PINS = {
     CliCondition.LEGACY: "4d857d2d8ab39d60613498e4a732c66a4494f4be",
     CliCondition.CURRENT_COMPACT: "3853f024eaebe5957c4f4ca60ddc109076dcd8c8",
     CliCondition.REDESIGNED: "df2a14ec51e36b295c8fc600e6152724b0327061",
-    CliCondition.KEYWORD: "32c2952a37697ae981f9af3f44196e910a41a82f",
+    CliCondition.KEYWORD: "179bfd8753b2919e28379d81eba5a1661d185a49",
 }
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
