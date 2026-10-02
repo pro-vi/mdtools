@@ -189,3 +189,43 @@ fn every_reflected_help_path_uses_keyword_examples() {
         assert!(!help.contains("--"), "{args:?}: {help}");
     }
 }
+
+#[test]
+fn syntax_shaped_filenames_are_read_and_edited_as_files() {
+    let root = fixture();
+    let original = "# Work\n\n- [ ] ship\n";
+    for name in [
+        "--refs",
+        "--help",
+        "--json",
+        "--",
+        "set-task-status",
+        "replace-section",
+    ] {
+        std::fs::write(root.join(name), original).unwrap();
+        assert_eq!(
+            md(&root, &["read", name]).stdout,
+            original.as_bytes(),
+            "{name}"
+        );
+        let tasks = json(md(&root, &["tasks", name, "refs"]));
+        let reference = tasks[0]["ref"].as_str().unwrap();
+        let output = md(
+            &root,
+            &[
+                "patch", name, "set", "task", "target", reference, "status", "done", "write",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join(name)).unwrap(),
+            original.replace("[ ]", "[x]")
+        );
+    }
+    let output = md(&root, &["read", "doc.md", "__file", "--help"]);
+    assert_eq!(output.status.code(), Some(2));
+}

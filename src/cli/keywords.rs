@@ -8,6 +8,8 @@ use serde_json::{json, Value};
 
 use super::Cli;
 
+const FILE_OPTION: &str = "__file";
+
 pub enum Parsed {
     Invocation(ArgMatches),
     Display(String),
@@ -35,13 +37,7 @@ pub fn action_words(name: &str) -> String {
 }
 
 fn tree() -> Command {
-    let mut command = Cli::command().mut_subcommands(|child| {
-        if child.get_positionals().any(|arg| arg.get_id() == "file") {
-            child.mut_arg("file", |arg| arg.allow_hyphen_values(true))
-        } else {
-            child
-        }
-    });
+    let mut command = Cli::command();
     command.build();
     command
 }
@@ -117,7 +113,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Parsed, St
                 &public_path,
             )
         })?;
-        canonical.push(value.clone());
+        let mut file = OsString::from(format!("--{FILE_OPTION}="));
+        file.push(value);
+        canonical.push(file);
         rest = remaining;
     }
     if let Some((child, count)) = child_at(command, rest) {
@@ -151,7 +149,17 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Parsed, St
         }
         canonical.push(spelling);
     }
-    root.try_get_matches_from(canonical)
+    // The public parser consumed FILE already. Bind it as a value so Clap
+    // cannot reinterpret a filename as one of its flags or action names.
+    Cli::command()
+        .mut_subcommands(|child| {
+            if child.get_positionals().any(|arg| arg.get_id() == "file") {
+                child.mut_arg("file", |arg| arg.index(None).long(FILE_OPTION).hide(true))
+            } else {
+                child
+            }
+        })
+        .try_get_matches_from(canonical)
         .map(Parsed::Invocation)
         .map_err(|error| {
             use clap::error::ContextKind;
@@ -308,6 +316,44 @@ pub fn schema() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_literal_file(name: &str) {
+        use clap::FromArgMatches;
+        for command in ["read", "patch"] {
+            let mut arguments = vec![OsString::from("md"), command.into(), name.into()];
+            if command == "patch" {
+                arguments.extend([OsString::from("patch"), "{}".into()]);
+            }
+            let Parsed::Invocation(matches) = parse(arguments).unwrap() else {
+                panic!("file operand selected a control operation");
+            };
+            let cli = Cli::from_arg_matches(&matches).unwrap();
+            let actual = match cli.command {
+                super::super::Command::Read(args) => args.file,
+                super::super::Command::Patch(args) => args.file,
+                _ => panic!("unexpected command"),
+            };
+            assert_eq!(actual.as_os_str(), name);
+        }
+    }
+
+    macro_rules! filename_case {
+        ($test:ident, $name:literal) => {
+            #[test]
+            fn $test() {
+                assert_literal_file($name);
+            }
+        };
+    }
+
+    filename_case!(literal_file_named_refs_flag, "--refs");
+    filename_case!(literal_file_named_help_flag, "--help");
+    filename_case!(literal_file_named_json_flag, "--json");
+    filename_case!(literal_file_named_option_terminator, "--");
+    filename_case!(literal_file_named_task_action, "set-task-status");
+    filename_case!(literal_file_named_section_action, "replace-section");
+    filename_case!(literal_file_named_help_word, "help");
+    filename_case!(literal_file_with_unknown_dash_prefix, "-notes.md");
 
     #[test]
     fn reflected_keywords_have_unique_single_value_arity() {
