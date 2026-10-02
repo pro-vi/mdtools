@@ -107,6 +107,71 @@ def test_interface_diagnostic_config_rejects_partial_mixed_and_repeated_scope(co
     assert not Path(config.output_root).exists()
 
 
+def test_flag_guidance_comparison_runs_exact_grid_and_resumes(config: CampaignConfig,
+        flag_pins, tmp_path: Path) -> None:
+    from bench.manifest import FLAG_GUIDANCE_CONDITIONS, KEYWORD_TASK_IDS, CampaignSpec
+    from bench.report import report_campaign
+    pins = tmp_path / "flag-pins"
+    for name, pin in flag_pins.items():
+        directory = pins / name
+        directory.mkdir(parents=True)
+        (directory / "pin.json").write_text(json.dumps(record_dict(pin)))
+    selected = replace(config, task_ids=KEYWORD_TASK_IDS, pin_root=str(pins),
+        conditions=FLAG_GUIDANCE_CONDITIONS, repetitions=2, guidance="reference")
+    assert selected.phase == "flag_guidance_diagnostic" and not selected.core_study
+    proposal = harness.configured_campaign(selected, prepare_only=True)
+    spec = CampaignSpec.from_dict(proposal["spec"])
+    assert len(spec.schedule) == 24
+    first_name = spec.member_name(KEYWORD_TASK_IDS[0], "long-flags")
+    for changes in ({"condition_binary_sha256": "f" * 64}, {"condition_source_commit": "f" * 40},
+            {"prompt_sha256": spec.members[first_name.replace("long-flags", "short-flags")].prompt_sha256}):
+        with pytest.raises(RecordIntegrityError, match="one producer and distinct"):
+            replace(spec, members={**spec.members, first_name: replace(spec.members[first_name], **changes)})
+    stopped = harness.configured_campaign(selected, stop_after=2)
+    assert stopped["admission_hold"] == "operator_stop"
+    root = Path(selected.output_root) / "campaign"
+    first = {path: path.read_bytes() for path in (root / "attempts").glob("*/result.json")}
+    assert len(first) == 2
+    summary = harness.configured_campaign(selected)
+    assert summary["complete"] and summary["grade_counts"] == {"fail": 24}
+    assert len(summary["comparisons"]) == 1
+    assert summary == report_campaign((root,))
+    assert all(path.read_bytes() == before for path, before in first.items())
+
+
+def test_flag_guidance_config_rejects_other_scope_or_guidance(config: CampaignConfig,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench.manifest import FLAG_GUIDANCE_CONDITIONS, KEYWORD_TASK_IDS
+    selected = replace(config, task_ids=KEYWORD_TASK_IDS, conditions=FLAG_GUIDANCE_CONDITIONS,
+        repetitions=2, guidance="reference")
+    for changes in ({"task_ids": KEYWORD_TASK_IDS[:-1]}, {"task_ids": ("T1",)}, {"repetitions": 1},
+            {"retry_allowance": 1}, {"guidance": "full_help"}):
+        with pytest.raises(RecordIntegrityError, match="flag guidance"):
+            replace(selected, **changes)
+    live = replace(selected, command=(), claude_executable="/usr/bin/false", model="claude-haiku-4-5-20251001",
+        effort=None, thinking_policy="disabled")
+    calls = []
+    monkeypatch.setattr(harness, "prepare_campaign_config", lambda *args, **kwargs: calls.append("prepare"))
+    with pytest.raises(RecordIntegrityError, match="explicitly supplied grant"):
+        harness.configured_campaign(live)
+    assert calls == []
+
+
+def test_flag_guidance_rejects_mismatched_schema_receipts(config: CampaignConfig,
+        flag_pins, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench.manifest import FLAG_GUIDANCE_CONDITIONS
+    pins = tmp_path / "mismatched-flag-pins"
+    for name, pin in flag_pins.items():
+        directory = pins / name
+        directory.mkdir(parents=True)
+        if name == "short-flags":
+            pin = replace(pin, schema_sha256="f" * 64)
+        (directory / "pin.json").write_text(json.dumps(record_dict(pin)))
+    monkeypatch.setattr(harness, "verify_condition", lambda *args, **kwargs: ())
+    with pytest.raises(RecordIntegrityError, match="identical producer"):
+        harness.load_condition_pins(pins, conditions=FLAG_GUIDANCE_CONDITIONS)
+
+
 def test_keyword_comparison_runs_exact_grid_and_resumes(config: CampaignConfig,
         redesigned_pin, keyword_pin, tmp_path: Path) -> None:
     from bench.manifest import KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
@@ -155,12 +220,13 @@ def test_keyword_config_requires_all_tasks_two_repetitions_and_no_retries(config
 @pytest.mark.parametrize("task_id", ["grammar-filters", "grammar-section", "grammar-checkbox",
     "grammar-replace", "grammar-frontmatter", "grammar-table-row"])
 def test_keyword_and_flag_recipes_match_independent_expected_answers(task_id: str,
-        redesigned_pin, keyword_pin, tmp_path: Path) -> None:
+        redesigned_pin, keyword_pin, flag_pins, tmp_path: Path) -> None:
     from bench.neutral_scorer import grade_submission
     task = harness.public_task(task_id)
     source = Path(harness.__file__).resolve().parent.parent
     outputs = []
-    for keyword, pin in ((False, redesigned_pin), (True, keyword_pin)):
+    for grammar, pin in (("flags", redesigned_pin), ("keyword", keyword_pin), ("short", flag_pins["short-flags"])):
+        keyword, short = grammar == "keyword", grammar == "short"
         directory = tmp_path / pin.condition.value
         directory.mkdir()
         document = directory / "input.md"
@@ -169,37 +235,39 @@ def test_keyword_and_flag_recipes_match_independent_expected_answers(task_id: st
             return subprocess.run([pin.executable, *args], capture_output=True, check=True, timeout=10).stdout
         final_text = b""
         if task_id == "grammar-filters":
-            args = (["status", "pending", "text", "ship", "section", "status"] if keyword else
+            args = (["-s", "pending", "-c", "ship", "-S", "status"] if short else
+                    ["status", "pending", "text", "ship", "section", "status"] if keyword else
                     ["--status", "pending", "--contains", "ship", "--section", "status"])
             final_text = md("tasks", str(document), *args)
         elif task_id == "grammar-section":
-            final_text = md("read", str(document), "section" if keyword else "--section", "help").removesuffix(b"\n")
+            final_text = md("read", str(document), "-S" if short else "section" if keyword else "--section", "help").removesuffix(b"\n")
         else:
             if task_id == "grammar-checkbox":
-                args = (["section", "Details", "refs"] if keyword else ["--section", "Details", "--refs"])
+                args = (["-S", "Details", "-R"] if short else ["section", "Details", "refs"] if keyword else ["--section", "Details", "--refs"])
                 rows = json.loads(md("tasks", str(document), *args))
                 assert len(rows) == 1
                 reference = rows[0]["ref"]
-                action = ["set", "task", "status", "done"] if keyword else ["set-task-status", "--status", "done"]
+                action = ["set-task-status", "-s", "done"] if short else ["set", "task", "status", "done"] if keyword else ["set-task-status", "--status", "done"]
             elif task_id == "grammar-replace":
-                args = ["section", "write", "refs"] if keyword else ["--section", "write", "--refs"]
+                args = ["-S", "write", "-R"] if short else ["section", "write", "refs"] if keyword else ["--section", "write", "--refs"]
                 reference = json.loads(md("read", str(document), *args))["ref"]
                 payload = str(source / task.support_files[0])
-                action = ["replace", "section", "from", payload, "literal"] if keyword else ["replace-section", "--from", payload, "--literal"]
+                action = ["replace-section", "-f", payload, "-l"] if short else ["replace", "section", "from", payload, "literal"] if keyword else ["replace-section", "--from", payload, "--literal"]
             elif task_id == "grammar-frontmatter":
-                reference = json.loads(md("frontmatter", str(document), "refs" if keyword else "--refs"))["ref"]
-                action = (["set", "frontmatter", "keypath", '["literal.key"]', "value", '"write"'] if keyword else
+                reference = json.loads(md("frontmatter", str(document), "-R" if short else "refs" if keyword else "--refs"))["ref"]
+                action = (["set-frontmatter", "-P", '["literal.key"]', "-v", '"write"'] if short else
+                    ["set", "frontmatter", "keypath", '["literal.key"]', "value", '"write"'] if keyword else
                     ["set-frontmatter", "--key-path", '["literal.key"]', "--value", '"write"'])
             else:
-                args = ["kind", "table_row", "refs"] if keyword else ["--kind", "table_row", "--refs"]
+                args = ["-k", "table_row", "-R"] if short else ["kind", "table_row", "refs"] if keyword else ["--kind", "table_row", "--refs"]
                 rows = json.loads(md("query", str(document), *args))
                 selected = [row for row in rows if row["target"]["address"]["table"]["section"]["path"][-1]["text"] == "Settings"
                     and row["target"]["summary"]["row"] == 1]
                 assert len(selected) == 1
                 reference = selected[0]["target"]["ref"]
                 payload = str(source / task.support_files[0])
-                action = ["replace", "table", "row", "from", payload] if keyword else ["replace-table-row", "--from", payload]
-            target, write = ("target", "write") if keyword else ("--target", "-i")
+                action = ["replace-table-row", "-f", payload] if short else ["replace", "table", "row", "from", payload] if keyword else ["replace-table-row", "--from", payload]
+            target, write = ("-t", "-i") if short else ("target", "write") if keyword else ("--target", "-i")
             preview = md("patch", str(document), *action, target, reference)
             assert document.read_bytes() == (source / task.input_files[0]).read_bytes()
             md("patch", str(document), *action, target, reference, write)
@@ -219,7 +287,7 @@ def test_keyword_and_flag_recipes_match_independent_expected_answers(task_id: st
             final_text=wrong_text, actual_file=wrong_file, expected=expected)
         assert wrong.kind == "fail", (task_id, wrong.reason)
         outputs.append((final_text, actual))
-    assert outputs[0] == outputs[1]
+    assert outputs[0] == outputs[1] == outputs[2]
 
 
 def test_interface_public_task_packaging_rejects_core_identifiers() -> None:

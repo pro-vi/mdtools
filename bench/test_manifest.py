@@ -183,6 +183,18 @@ def test_interface_diagnostic_grid_is_separate_from_core_and_existing_defaults()
         selected_conditions((*conditions, "no-md"))
 
 
+def test_flag_guidance_grid_has_two_conditions_and_matched_pairs() -> None:
+    from bench.manifest import serial_schedule
+    conditions = ("long-flags", "short-flags")
+    tasks = ("grammar-filters", "grammar-section", "grammar-checkbox", "grammar-replace", "grammar-frontmatter", "grammar-table-row")
+    schedule = serial_schedule(tasks, repetitions=2, conditions=conditions)
+    assert len(schedule) == len(set(schedule)) == 24
+    assert {(task, condition, rep) for task in tasks for condition in conditions for rep in range(2)} == set(schedule)
+    for index in range(0, 24, 2):
+        assert schedule[index][0] == schedule[index + 1][0]
+        assert schedule[index][2] == schedule[index + 1][2]
+
+
 def test_keyword_grid_preserves_pairs_repetitions_and_existing_defaults() -> None:
     from bench.manifest import CampaignSpec, selected_conditions, serial_schedule
     from bench.trial_records import CONDITIONS

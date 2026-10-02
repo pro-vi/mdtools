@@ -1,7 +1,7 @@
 # Keyword syntax reuses typed command validation
 
 **Date:** 2026-10-01
-**Status:** Accepted
+**Status:** Superseded by [native flag aliases and matched guidance](2026-10-02-native-flag-aliases-and-matched-guidance.md)
 **Scope:** Evaluation candidate; not a release or installed-default decision.
 
 ## Context

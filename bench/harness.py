@@ -1480,7 +1480,7 @@ def _assert_live_prerequisite(grant: LiveRunGrant, bundle: Path | None, spec: Ca
 def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
                         prerequisite_experiment_id: str | None) -> None:
     """Validate evidence without constructing or supplying launch authority."""
-    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
+    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
         raise RecordIntegrityError("unknown prerequisite phase")
     if phase == "canary":
         if bundle is not None:
@@ -1496,7 +1496,7 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
     from bench.report import trial_views
     views = trial_views(tuple((prior.identity, *entry) for entry in prior.schedule), starts, results, campaign=prior)
     prior_ids = {entry[0] for entry in prior.schedule}
-    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
+    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
         if len(prior_ids) != 1 or prior_ids & set(CORE_TASK_IDS) or len(views) != len(spec.conditions) or len(starts) != len(spec.conditions) or any(
                 member.retry_allowance != 0 for member in prior.members.values()) or any(not view.workflow_success for view in views):
             raise RecordIntegrityError("public pilot requires one successful zero-retry canary per condition")
@@ -1517,7 +1517,7 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
             if getattr(previous, field) != getattr(current, field):
                 raise RecordIntegrityError("live prerequisite runner/model/condition content mismatch")
     prior_grant, _ = load_authorization_evidence(_root(bundle), prior)
-    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic") else "public_pilot"):
+    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic") else "public_pilot"):
         raise RecordIntegrityError("live prerequisite requires its admitted phase grant")
     from bench.agg_util import can_reserve_estimated_usd, estimated_usd_total
     if len(starts) > prior_grant.max_attempts or not can_reserve_estimated_usd(float(estimated_usd_total(results)), 0, prior_grant.campaign_usd) or any(
@@ -1678,7 +1678,8 @@ def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = N
     pins = {}
     directories = {CliCondition.LEGACY: "legacy", CliCondition.CURRENT_COMPACT: "current",
                    CliCondition.ORIGINAL_MD: "original", CliCondition.REDESIGNED: "redesigned",
-                   CliCondition.KEYWORD: "keyword"}
+                   CliCondition.KEYWORD: "keyword", CliCondition.LONG_FLAGS: "long-flags",
+                   CliCondition.SHORT_FLAGS: "short-flags"}
     for value in selected_conditions(conditions):
         condition = CliCondition(value)
         if condition == CliCondition.NO_MD:
@@ -1693,6 +1694,9 @@ def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = N
         if pin.condition != condition:
             raise RecordIntegrityError("wrong explicit condition pin")
         pins[condition.value] = pin
+    if set(pins) == {CliCondition.LONG_FLAGS.value, CliCondition.SHORT_FLAGS.value}:
+        if replace(pins[CliCondition.SHORT_FLAGS.value], condition=CliCondition.LONG_FLAGS).content_identity != pins[CliCondition.LONG_FLAGS.value].content_identity:
+            raise RecordIntegrityError("flag guidance pins must have identical producer content")
     return pins
 
 

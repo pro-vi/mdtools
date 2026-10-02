@@ -24,6 +24,7 @@ INTERFACE_CONDITIONS = (CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COM
 INTERFACE_TASK_IDS = ("public-tasks", "public-links", "public-frontmatter", "public-checkbox",
                       "public-section-replacement", "public-toml-field")
 KEYWORD_CONDITIONS = (CliCondition.REDESIGNED.value, CliCondition.KEYWORD.value)
+FLAG_GUIDANCE_CONDITIONS = (CliCondition.LONG_FLAGS.value, CliCondition.SHORT_FLAGS.value)
 KEYWORD_TASK_IDS = ("grammar-filters", "grammar-section", "grammar-checkbox", "grammar-replace",
                     "grammar-frontmatter", "grammar-table-row")
 
@@ -34,7 +35,7 @@ def selected_conditions(value: object) -> tuple[str, ...]:
         raise RecordIntegrityError("invalid selected conditions")
     for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value),
                       (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COMPACT.value),
-                      INTERFACE_CONDITIONS, KEYWORD_CONDITIONS):
+                      INTERFACE_CONDITIONS, KEYWORD_CONDITIONS, FLAG_GUIDANCE_CONDITIONS):
         if set(value) == set(inventory):
             return inventory
     raise RecordIntegrityError("unsupported selected conditions")
@@ -98,7 +99,12 @@ class CampaignConfig:
                 not self.interface_diagnostic or inventory != INTERFACE_CONDITIONS or
                 self.repetitions != 1 or self.retry_allowance != 0):
             raise RecordIntegrityError("interface diagnostic requires all six public tasks, three producers, one repetition and zero retries")
-        if set(self.task_ids) & set(KEYWORD_TASK_IDS) and (
+        if inventory == FLAG_GUIDANCE_CONDITIONS:
+            if (self.guidance != "reference" or self.retry_allowance != 0 or
+                    (self.task_ids != ("cli-canary",) and not self.flag_guidance_diagnostic) or
+                    self.repetitions != (1 if self.task_ids == ("cli-canary",) else 2)):
+                raise RecordIntegrityError("flag guidance diagnostic requires paired reference guidance, two repetitions and zero retries; canaries use one repetition")
+        elif set(self.task_ids) & set(KEYWORD_TASK_IDS) and (
                 not self.keyword_diagnostic or inventory != KEYWORD_CONDITIONS or
                 self.repetitions != 2 or self.retry_allowance != 0):
             raise RecordIntegrityError("keyword diagnostic requires all six public tasks, two producers, two repetitions and zero retries")
@@ -157,7 +163,12 @@ class CampaignConfig:
     @property
     def keyword_diagnostic(self) -> bool:
         return (type(self.task_ids) is tuple and all(type(task) is str for task in self.task_ids)
-                and set(self.task_ids) == set(KEYWORD_TASK_IDS))
+                and set(self.task_ids) == set(KEYWORD_TASK_IDS) and set(self.conditions) == set(KEYWORD_CONDITIONS))
+
+    @property
+    def flag_guidance_diagnostic(self) -> bool:
+        return (type(self.task_ids) is tuple and all(type(task) is str for task in self.task_ids)
+                and set(self.task_ids) == set(KEYWORD_TASK_IDS) and set(self.conditions) == set(FLAG_GUIDANCE_CONDITIONS))
 
     @property
     def phase(self) -> str:
@@ -167,6 +178,8 @@ class CampaignConfig:
             return "interface_diagnostic"
         if self.keyword_diagnostic:
             return "keyword_diagnostic"
+        if self.flag_guidance_diagnostic:
+            return "flag_guidance_diagnostic"
         return "canary" if self.task_ids == ("cli-canary",) else "public_pilot"
 
 
@@ -426,6 +439,11 @@ class CampaignSpec:
             raise RecordIntegrityError("campaign shared runner arguments mismatch")
         for task in tasks:
             group = [members[self.member_name(task, condition)] for condition in conditions]
+            if conditions == FLAG_GUIDANCE_CONDITIONS:
+                if (any(member.condition_source_commit is None or member.condition_binary_sha256 is None for member in group) or
+                        len({(member.condition_source_commit, member.condition_binary_sha256) for member in group}) != 1 or
+                        len({member.prompt_sha256 for member in group}) != 2):
+                    raise RecordIntegrityError("flag guidance requires one producer and distinct reference prompts")
             for field_name in ("task_sha256", "input_sha256", "support_sha256", "expected_sha256",
                                "expected_stdout_sha256", "answer_policy_sha256"):
                 if len({canonical_json(record_dict(getattr(member, field_name))) for member in group}) != 1:
@@ -542,7 +560,7 @@ class LiveRunGrant:
         require_text(self.thinking_policy, "granted thinking policy")
         if self.effort is not None:
             require_text(self.effort, "granted effort")
-        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
+        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
             raise RecordIntegrityError("unknown live phase")
         if type(self.task_ids) is not tuple or not self.task_ids or any(type(task) is not str for task in self.task_ids) or len(set(self.task_ids)) != len(self.task_ids):
             raise RecordIntegrityError("explicit granted task IDs required")
@@ -598,11 +616,12 @@ class LiveRunGrant:
                     self.repetitions != (0,) or self.max_attempts != len(INTERFACE_TASK_IDS) * len(INTERFACE_CONDITIONS) or
                     spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("interface diagnostic grant requires the complete public zero-retry grid")
-        elif self.phase == "keyword_diagnostic":
-            if (set(self.task_ids) != set(KEYWORD_TASK_IDS) or set(self.conditions) != set(KEYWORD_CONDITIONS) or
-                    self.repetitions != (0, 1) or self.max_attempts != 2 * len(KEYWORD_TASK_IDS) * len(KEYWORD_CONDITIONS) or
+        elif self.phase in ("keyword_diagnostic", "flag_guidance_diagnostic"):
+            inventory = KEYWORD_CONDITIONS if self.phase == "keyword_diagnostic" else FLAG_GUIDANCE_CONDITIONS
+            if (set(self.task_ids) != set(KEYWORD_TASK_IDS) or set(self.conditions) != set(inventory) or
+                    self.repetitions != (0, 1) or self.max_attempts != 2 * len(KEYWORD_TASK_IDS) * len(inventory) or
                     spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
-                raise RecordIntegrityError("keyword diagnostic grant requires the complete public zero-retry grid")
+                raise RecordIntegrityError("grammar diagnostic grant requires the complete public zero-retry grid")
         elif not spec.core_study or set(self.task_ids) != core_ids or self.repetitions != tuple(range(5)) or not self.core_contract_risk_acknowledged:
             raise RecordIntegrityError("core grant requires all selected core trials and explicit T14/T23 contract-risk acknowledgment")
         maximum = len(spec.schedule) + sum(spec.retry_allowance((spec.identity, *entry)) for entry in spec.schedule)

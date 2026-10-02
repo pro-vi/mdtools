@@ -44,6 +44,8 @@ SOURCE_PINS = {
     CliCondition.CURRENT_COMPACT: "3853f024eaebe5957c4f4ca60ddc109076dcd8c8",
     CliCondition.REDESIGNED: "df2a14ec51e36b295c8fc600e6152724b0327061",
     CliCondition.KEYWORD: "179bfd8753b2919e28379d81eba5a1661d185a49",
+    CliCondition.LONG_FLAGS: "649c0131765be00a08e9bd630dfb114785321285",
+    CliCondition.SHORT_FLAGS: "649c0131765be00a08e9bd630dfb114785321285",
 }
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
@@ -136,7 +138,8 @@ def decode_schema(payload: bytes, condition: CliCondition) -> tuple[CommandMetad
             if not isinstance(entry.get("args"), list) or not isinstance(entry.get("flags"), list):
                 raise ValueError("invalid legacy command arguments")
             kind, summary = entry["kind"], ""
-        elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED, CliCondition.KEYWORD):
+        elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED, CliCondition.KEYWORD,
+                            CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
             if raw["schema_version"] != "mdtools.v3" or type(entry.get("mutating")) is not bool:
                 raise ValueError("invalid current command metadata")
             if any(not isinstance(entry.get(key), str) for key in ("summary", "input", "output")):
@@ -311,8 +314,30 @@ def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str
     return replace(pin, executable=str(executable))
 
 
+def flag_reference(reference: str, aliases: object, condition: CliCondition) -> str:
+    """Change only option spellings in the producer-owned reference text."""
+    if (type(aliases) is not dict or not aliases or any(
+            type(long) is not str or re.fullmatch(r"--[a-z][a-z-]*", long) is None or
+            type(short) is not str or re.fullmatch(r"-[A-Za-z]", short) is None
+            for long, short in aliases.items()) or len(set(aliases.values())) != len(aliases)):
+        raise ValueError("invalid producer option aliases")
+    reverse = {short: long for long, short in aliases.items()}
+    try:
+        long_reference = re.sub(r"(?<![\w-])-[A-Za-z](?![\w-])", lambda match: reverse[match[0]], reference)
+        short_reference = re.sub(r"(?<![\w-])--[a-z][a-z-]*(?![\w-])", lambda match: aliases[match[0]], long_reference)
+        if condition == CliCondition.LONG_FLAGS:
+            return long_reference
+        if condition == CliCondition.SHORT_FLAGS:
+            return short_reference
+    except KeyError as error:
+        raise ValueError("reference option has no producer alias") from error
+    raise ValueError("not a flag guidance condition")
+
+
 def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
     guidance = ToolGuidance(guidance)
+    if pin.condition in (CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS) and guidance != ToolGuidance.REFERENCE:
+        raise ValueError("flag guidance comparison requires reference guidance")
     commands = verify_condition(pin, compact_source_commit=compact_source_commit)
     concise = guidance in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED)
     context = [
@@ -344,9 +369,11 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
                 reference = producer["agent_reference"]
                 if type(reference) is not str or not reference.strip():
                     raise ValueError("producer agent_reference must be nonempty text")
+                if pin.condition in (CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
+                    reference = flag_reference(reference, producer.get("cli_option_aliases"), pin.condition)
                 return "\n".join([*lines, reference, *context])
-        if pin.condition == CliCondition.KEYWORD:
-            raise ValueError("keyword producer requires its agent reference")
+        if pin.condition in (CliCondition.KEYWORD, CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
+            raise ValueError("selected producer requires its agent reference")
         lines.extend(["md selects structural objects rather than text lookalikes or guessed line numbers. "
             "Its query results supply exact target addresses or locators for subsequent reads and edits.",
             "Use md <command> --help for flags and examples before an unfamiliar operation; do not guess its arguments. "

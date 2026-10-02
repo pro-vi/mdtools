@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 import os
 from pathlib import Path
 import shutil
@@ -49,6 +50,26 @@ def candidate_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
         pytest.fail("candidate source build requires cargo")
     return build_pinned_condition(repo, CliCondition.CURRENT_COMPACT,
         tmp_path_factory.mktemp("candidate-cli") / "current", cargo=Path(cargo), compact_source_commit=source)
+
+
+@pytest.fixture(scope="session")
+def flag_pins(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ConditionPin]:
+    root = os.environ.get("MDTOOLS_FLAG_PIN_ROOT")
+    if root:
+        payload = json.loads((Path(root) / "long-flags/pin.json").read_bytes())
+        payload["condition"] = CliCondition(payload["condition"])
+        pin = ConditionPin(**payload)
+        assert pin.condition == CliCondition.LONG_FLAGS
+    else:
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            pytest.fail("flag source build requires cargo")
+        pin = build_pinned_condition(Path(__file__).resolve().parent.parent, CliCondition.LONG_FLAGS,
+            tmp_path_factory.mktemp("flag-cli") / "long-flags", cargo=Path(cargo))
+    verify_condition(pin)
+    short = replace(pin, condition=CliCondition.SHORT_FLAGS)
+    verify_condition(short)
+    return {pin.condition.value: pin, short.condition.value: short}
 
 
 @pytest.fixture(scope="session")

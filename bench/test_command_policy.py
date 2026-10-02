@@ -69,6 +69,30 @@ def test_keyword_pin_guidance_and_strict_syntax(keyword_pin, redesigned_pin, tmp
     assert before == b"# Work\n\n- [ ] ship\n"
 
 
+def test_flag_guidance_changes_only_reference_option_spellings(flag_pins) -> None:
+    from bench.command_policy import ToolGuidance, flag_reference
+    long, short = flag_pins["long-flags"], flag_pins["short-flags"]
+    assert long.executable == short.executable and long.binary_sha256 == short.binary_sha256
+    assert replace(short, condition=long.condition).content_identity == long.content_identity
+    schema = json.loads(Path(long.schema_path).read_bytes())
+    aliases = schema["cli_option_aliases"]
+    first = tool_reference(long, guidance=ToolGuidance.REFERENCE)
+    second = tool_reference(short, guidance=ToolGuidance.REFERENCE)
+    assert first != second
+    assert flag_reference(second, aliases, CliCondition.LONG_FLAGS) == first
+    assert "--status pending" in first and "-s pending" in second
+    assert "--in-place" in first and " -i" in second
+    assert "set-task-status" in first and "set-task-status" in second
+    assert "replace-table-row" not in first and "replace-table-row" not in second
+    for pin in (long, short):
+        for guidance in (ToolGuidance.FULL_HELP, ToolGuidance.DISCOVERY, ToolGuidance.GUIDED):
+            with pytest.raises(ValueError, match="reference guidance"):
+                tool_reference(pin, guidance=guidance)
+    for invalid in (None, {}, {"--status": "-ss"}, {"--status": "-s", "--section": "-s"}, {"--status": "-s"}):
+        with pytest.raises(ValueError):
+            flag_reference(schema["agent_reference"], invalid, CliCondition.LONG_FLAGS)
+
+
 def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
     from bench.command_policy import ToolGuidance
     from bench.trial_records import AttemptKey

@@ -305,7 +305,9 @@ def scripted_provider(command: str | None) -> Iterator[tuple[str, list[dict[str,
                        for block in message["content"] if block.get("type") == "tool_result"]
             observations.append({"model": request.get("model"), "thinking": request.get("thinking"),
                 "output_config": request.get("output_config"), "tools": [tool["name"] for tool in request.get("tools", [])],
-                "tool_errors": [block.get("is_error", False) for block in results]})
+                "tool_errors": [block.get("is_error", False) for block in results],
+                "long_status_example": "--status pending" in json.dumps(request.get("messages", [])),
+                "short_status_example": "-s pending" in json.dumps(request.get("messages", []))})
             finished = command is None or bool(results)
             block = ({"type": "text", "text": "synthetic complete"} if finished else
                      {"type": "tool_use", "id": "opaque:local_probe", "name": "Bash",
@@ -457,6 +459,32 @@ def local_test_actual_cli_redesigned_domain_workflows(tmp_path: Path, redesigned
         result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
             condition=redesigned_pin, guidance=command_policy.ToolGuidance.REFERENCE, claude=runner,
             results_dir=root / "result", timeout_seconds=20)
+    assert result.execution.kind == "completed" and result.grade.kind == "pass"
+    assert not result.live_study_evidence
+    assert observations[-1]["tool_errors"] == [False]
+    assert harness.AttemptStore(root / "result").load()[1] == result
+
+
+@pytest.mark.parametrize("condition", ["long-flags", "short-flags"])
+def local_test_actual_cli_flag_alias_workflow(tmp_path: Path, flag_pins, condition: str) -> None:
+    executable = os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable, "explicit preserved runner required; no PATH fallback"
+    root = tmp_path.resolve()
+    task, inputs, expected = synthetic_task(root)
+    source = b"# Work\n\n- [ ] ship status\n"
+    (inputs / "input.md").write_bytes(source)
+    (expected / "answer.md").write_bytes(source.replace(b"[ ]", b"[x]"))
+    task = replace(task, description="Mark ship status done while preserving every other byte.")
+    command = ('md tasks -h && md tasks input.md -c status -s pending -R && '
+        "ref=$(md tasks input.md --refs | jq -er '.[0].ref') && "
+        'md patch input.md set-task-status -t "$ref" -s done -i')
+    with scripted_provider(command) as (endpoint, observations):
+        runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled")
+        result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
+            condition=flag_pins[condition], guidance=command_policy.ToolGuidance.REFERENCE, claude=runner,
+            results_dir=root / "result", timeout_seconds=20)
+    assert observations[0]["long_status_example"] == (condition == "long-flags")
+    assert observations[0]["short_status_example"] == (condition == "short-flags")
     assert result.execution.kind == "completed" and result.grade.kind == "pass"
     assert not result.live_study_evidence
     assert observations[-1]["tool_errors"] == [False]

@@ -806,24 +806,29 @@ def test_interface_diagnostic_grants_require_matching_successful_canaries(live_c
 
 
 @pytest.mark.parametrize("fault", [None, "missing", "failed_canary", "synthetic", "wrong_inventory", "source_drift", "partial_usage"])
+@pytest.mark.parametrize("comparison", ["keyword", "flag_guidance"])
 def test_keyword_grants_require_exact_scope_and_matching_canaries(live_case: tuple,
-        redesigned_pin, keyword_pin, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
-    from bench.manifest import KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
+        redesigned_pin, keyword_pin, flag_pins, monkeypatch: pytest.MonkeyPatch, fault: str | None,
+        comparison: str) -> None:
+    from bench.command_policy import ToolGuidance
+    from bench.manifest import FLAG_GUIDANCE_CONDITIONS, KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
     root, tasks, _, arguments, old_grant = live_case
-    arguments = {**arguments, "conditions": {"redesigned": redesigned_pin, "keyword": keyword_pin}}
+    conditions = KEYWORD_CONDITIONS if comparison == "keyword" else FLAG_GUIDANCE_CONDITIONS
+    pins = {"redesigned": redesigned_pin, "keyword": keyword_pin} if comparison == "keyword" else flag_pins
+    arguments = {**arguments, "conditions": pins, "guidance": ToolGuidance.REFERENCE}
     canary = freeze_campaign(tasks, results_dir=root / "keyword-canary", repetitions=1,
         retry_allowance=0, grant_usd=0.2, reservation_usd=0.1, **arguments)
-    canary_grant = replace(old_grant, experiment_id=canary.identity, conditions=KEYWORD_CONDITIONS,
+    canary_grant = replace(old_grant, experiment_id=canary.identity, conditions=conditions,
         campaign_usd=0.2, max_attempts=2)
     canary_grant.assert_scope(canary)
     diagnostic = freeze_campaign([replace(tasks[0], id=name) for name in KEYWORD_TASK_IDS],
         results_dir=root / "keyword-diagnostic", repetitions=2, retry_allowance=0,
         grant_usd=2.4, reservation_usd=0.1, **arguments)
-    grant = replace(canary_grant, experiment_id=diagnostic.identity, phase="keyword_diagnostic",
+    grant = replace(canary_grant, experiment_id=diagnostic.identity, phase=comparison + "_diagnostic",
         task_ids=KEYWORD_TASK_IDS, repetitions=(0, 1), campaign_usd=2.4, max_attempts=24,
         prerequisite_experiment_id=canary.identity)
     grant.assert_scope(diagnostic)
-    replace(grant, conditions=tuple(reversed(KEYWORD_CONDITIONS))).assert_scope(diagnostic)
+    replace(grant, conditions=tuple(reversed(conditions))).assert_scope(diagnostic)
     for changes in ({"max_attempts": 23}, {"task_ids": KEYWORD_TASK_IDS[:-1]},
             {"repetitions": (0,)}, {"phase": "interface_diagnostic"}, {"campaign_usd": 3}):
         with pytest.raises(RecordIntegrityError):
@@ -838,9 +843,9 @@ def test_keyword_grants_require_exact_scope_and_matching_canaries(live_case: tup
     elif fault == "partial_usage":
         results[0] = replace(results[0], usage=Usage(input_tokens=1, source="claude_terminal", completeness="partial"))
     elif fault == "wrong_inventory":
-        canary = replace(canary, members={name.replace("redesigned", "no-md").replace("keyword", "original-md"): member
-            for name, member in canary.members.items()}, schedule=tuple((task,
-                "no-md" if condition == "redesigned" else "original-md", repetition)
+        other = dict(zip(conditions, ("no-md", "original-md")))
+        canary = replace(canary, members={canary.member_name(name.rsplit("/", 1)[0], other[name.rsplit("/", 1)[1]]): member
+            for name, member in canary.members.items()}, schedule=tuple((task, other[condition], repetition)
                 for task, condition, repetition in canary.schedule))
     elif fault == "source_drift":
         canary = replace(canary, members={name: replace(member, harness_sha256="f" * 64)
