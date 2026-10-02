@@ -23,6 +23,9 @@ CORPUS_PATHS = ("bench/tasks", "bench/inputs", "bench/expected", "bench/holdout"
 INTERFACE_CONDITIONS = (CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COMPACT.value, CliCondition.REDESIGNED.value)
 INTERFACE_TASK_IDS = ("public-tasks", "public-links", "public-frontmatter", "public-checkbox",
                       "public-section-replacement", "public-toml-field")
+KEYWORD_CONDITIONS = (CliCondition.REDESIGNED.value, CliCondition.KEYWORD.value)
+KEYWORD_TASK_IDS = ("grammar-filters", "grammar-section", "grammar-checkbox", "grammar-replace",
+                    "grammar-frontmatter", "grammar-table-row")
 
 
 def selected_conditions(value: object) -> tuple[str, ...]:
@@ -31,7 +34,7 @@ def selected_conditions(value: object) -> tuple[str, ...]:
         raise RecordIntegrityError("invalid selected conditions")
     for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value),
                       (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COMPACT.value),
-                      INTERFACE_CONDITIONS):
+                      INTERFACE_CONDITIONS, KEYWORD_CONDITIONS):
         if set(value) == set(inventory):
             return inventory
     raise RecordIntegrityError("unsupported selected conditions")
@@ -87,7 +90,7 @@ class CampaignConfig:
         if (type(self.task_ids) is not tuple or not self.task_ids or
             any(type(task) is not str for task in self.task_ids) or
             len(set(self.task_ids)) != len(self.task_ids) or
-            (not self.core_study and any(task not in ("T1", "T2", "T10", "T21", "cli-canary", *INTERFACE_TASK_IDS) for task in self.task_ids)) or
+            (not self.core_study and any(task not in ("T1", "T2", "T10", "T21", "cli-canary", *INTERFACE_TASK_IDS, *KEYWORD_TASK_IDS) for task in self.task_ids)) or
             ("cli-canary" in self.task_ids and self.task_ids != ("cli-canary",)) or
             (self.core_study and (type(self.repetitions) is not int or self.repetitions != 5))):
             raise RecordIntegrityError("unsupported configured task scope")
@@ -95,6 +98,10 @@ class CampaignConfig:
                 not self.interface_diagnostic or inventory != INTERFACE_CONDITIONS or
                 self.repetitions != 1 or self.retry_allowance != 0):
             raise RecordIntegrityError("interface diagnostic requires all six public tasks, three producers, one repetition and zero retries")
+        if set(self.task_ids) & set(KEYWORD_TASK_IDS) and (
+                not self.keyword_diagnostic or inventory != KEYWORD_CONDITIONS or
+                self.repetitions != 2 or self.retry_allowance != 0):
+            raise RecordIntegrityError("keyword diagnostic requires all six public tasks, two producers, two repetitions and zero retries")
         for name in ("pin_root", "source_root", "output_root"):
             value = getattr(self, name)
             require_text(value, name)
@@ -148,11 +155,18 @@ class CampaignConfig:
                 and set(self.task_ids) == set(INTERFACE_TASK_IDS))
 
     @property
+    def keyword_diagnostic(self) -> bool:
+        return (type(self.task_ids) is tuple and all(type(task) is str for task in self.task_ids)
+                and set(self.task_ids) == set(KEYWORD_TASK_IDS))
+
+    @property
     def phase(self) -> str:
         if self.core_study:
             return "core_study"
         if self.interface_diagnostic:
             return "interface_diagnostic"
+        if self.keyword_diagnostic:
+            return "keyword_diagnostic"
         return "canary" if self.task_ids == ("cli-canary",) else "public_pilot"
 
 
@@ -528,7 +542,7 @@ class LiveRunGrant:
         require_text(self.thinking_policy, "granted thinking policy")
         if self.effort is not None:
             require_text(self.effort, "granted effort")
-        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic"):
+        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
             raise RecordIntegrityError("unknown live phase")
         if type(self.task_ids) is not tuple or not self.task_ids or any(type(task) is not str for task in self.task_ids) or len(set(self.task_ids)) != len(self.task_ids):
             raise RecordIntegrityError("explicit granted task IDs required")
@@ -584,6 +598,11 @@ class LiveRunGrant:
                     self.repetitions != (0,) or self.max_attempts != len(INTERFACE_TASK_IDS) * len(INTERFACE_CONDITIONS) or
                     spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("interface diagnostic grant requires the complete public zero-retry grid")
+        elif self.phase == "keyword_diagnostic":
+            if (set(self.task_ids) != set(KEYWORD_TASK_IDS) or set(self.conditions) != set(KEYWORD_CONDITIONS) or
+                    self.repetitions != (0, 1) or self.max_attempts != 2 * len(KEYWORD_TASK_IDS) * len(KEYWORD_CONDITIONS) or
+                    spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
+                raise RecordIntegrityError("keyword diagnostic grant requires the complete public zero-retry grid")
         elif not spec.core_study or set(self.task_ids) != core_ids or self.repetitions != tuple(range(5)) or not self.core_contract_risk_acknowledged:
             raise RecordIntegrityError("core grant requires all selected core trials and explicit T14/T23 contract-risk acknowledgment")
         maximum = len(spec.schedule) + sum(spec.retry_allowance((spec.identity, *entry)) for entry in spec.schedule)

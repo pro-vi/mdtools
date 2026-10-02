@@ -463,6 +463,29 @@ def local_test_actual_cli_redesigned_domain_workflows(tmp_path: Path, redesigned
     assert harness.AttemptStore(root / "result").load()[1] == result
 
 
+def local_test_actual_cli_keyword_workflow(tmp_path: Path, keyword_pin) -> None:
+    executable = os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable, "explicit preserved runner required; no PATH fallback"
+    root = tmp_path.resolve()
+    task, inputs, expected = synthetic_task(root)
+    source = b"# Work\n\n- [ ] ship status\n"
+    (inputs / "input.md").write_bytes(source)
+    (expected / "answer.md").write_bytes(source.replace(b"[ ]", b"[x]"))
+    task = replace(task, description="Mark ship status done while preserving every other byte.")
+    command = ('md help tasks && md tasks input.md text status status pending refs && '
+        "ref=$(md tasks input.md refs | jq -er '.[0].ref') && "
+        'md patch input.md set task target "$ref" status done write')
+    with scripted_provider(command) as (endpoint, observations):
+        runner = ClaudeRunner(executable, endpoint, "claude-haiku-4-5-20251001", None, "disabled")
+        result = harness.run_agent(task, fixture_root=inputs, expected_root=expected, command=[],
+            condition=keyword_pin, guidance=command_policy.ToolGuidance.REFERENCE, claude=runner,
+            results_dir=root / "result", timeout_seconds=20)
+    assert result.execution.kind == "completed" and result.grade.kind == "pass"
+    assert not result.live_study_evidence
+    assert observations[-1]["tool_errors"] == [False]
+    assert harness.AttemptStore(root / "result").load()[1] == result
+
+
 @pytest.mark.parametrize("system_auth_environment", [False, True])
 def local_test_private_parent_config_outside_shell_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         system_auth_environment: bool) -> None:

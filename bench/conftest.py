@@ -5,11 +5,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
 
 from bench.command_policy import CliCondition, ConditionPin, build_pinned_condition, verify_condition
+
+# Preserved controller exports are evidence, not this checkout's test sources.
+collect_ignore = ["results"]
 
 
 @pytest.fixture(scope="session")
@@ -41,12 +43,29 @@ def candidate_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
         verify_condition(pin, compact_source_commit=source)
         return pin
     repo = Path(__file__).resolve().parent.parent
-    source = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
+    source = "b8f691c99e5d291ee581a0762f68d4cfc236c8e3"
     cargo = shutil.which("cargo")
     if cargo is None:
         pytest.fail("candidate source build requires cargo")
     return build_pinned_condition(repo, CliCondition.CURRENT_COMPACT,
         tmp_path_factory.mktemp("candidate-cli") / "current", cargo=Path(cargo), compact_source_commit=source)
+
+
+@pytest.fixture(scope="session")
+def keyword_pin(tmp_path_factory: pytest.TempPathFactory) -> ConditionPin:
+    root = os.environ.get("MDTOOLS_KEYWORD_PIN_ROOT")
+    if root:
+        payload = json.loads((Path(root) / "keyword/pin.json").read_bytes())
+        payload["condition"] = CliCondition(payload["condition"])
+        pin = ConditionPin(**payload)
+        assert pin.condition == CliCondition.KEYWORD
+        verify_condition(pin)
+        return pin
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.fail("keyword source build requires cargo")
+    return build_pinned_condition(Path(__file__).resolve().parent.parent, CliCondition.KEYWORD,
+        tmp_path_factory.mktemp("keyword-cli") / "keyword", cargo=Path(cargo))
 
 
 @pytest.fixture(scope="session")

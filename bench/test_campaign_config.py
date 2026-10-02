@@ -107,6 +107,121 @@ def test_interface_diagnostic_config_rejects_partial_mixed_and_repeated_scope(co
     assert not Path(config.output_root).exists()
 
 
+def test_keyword_comparison_runs_exact_grid_and_resumes(config: CampaignConfig,
+        redesigned_pin, keyword_pin, tmp_path: Path) -> None:
+    from bench.manifest import KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
+    from bench.report import report_campaign
+    pins = tmp_path / "keyword-pins"
+    for name, pin in (("redesigned", redesigned_pin), ("keyword", keyword_pin)):
+        directory = pins / name
+        directory.mkdir(parents=True)
+        (directory / "pin.json").write_text(json.dumps(record_dict(pin)))
+    selected = replace(config, task_ids=KEYWORD_TASK_IDS, pin_root=str(pins),
+        conditions=KEYWORD_CONDITIONS, repetitions=2, guidance="reference")
+    assert selected.phase == "keyword_diagnostic" and not selected.core_study
+    proposal = harness.configured_campaign(selected, prepare_only=True)
+    assert len(proposal["spec"]["schedule"]) == 24
+    stopped = harness.configured_campaign(selected, stop_after=2)
+    assert stopped["admission_hold"] == "operator_stop"
+    root = Path(selected.output_root) / "campaign"
+    first = {path: path.read_bytes() for path in (root / "attempts").glob("*/result.json")}
+    assert len(first) == 2
+    summary = harness.configured_campaign(selected)
+    assert summary["complete"] and not summary["core_study_complete"]
+    assert summary["grade_counts"] == {"fail": 24}
+    assert all(cell["requested_trials"] == 12 for cell in summary["cells"].values())
+    assert len(summary["comparisons"]) == 1
+    assert summary == report_campaign((root,))
+    assert all(path.read_bytes() == before for path, before in first.items())
+
+
+def test_keyword_config_requires_all_tasks_two_repetitions_and_no_retries(config: CampaignConfig,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench.manifest import KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
+    selected = replace(config, task_ids=KEYWORD_TASK_IDS, conditions=KEYWORD_CONDITIONS, repetitions=2)
+    for changes in ({"task_ids": KEYWORD_TASK_IDS[:-1]}, {"task_ids": (*KEYWORD_TASK_IDS, "T1")},
+            {"conditions": ("no-md", "original-md")}, {"repetitions": 1}, {"retry_allowance": 1}):
+        with pytest.raises(RecordIntegrityError, match="keyword diagnostic"):
+            replace(selected, **changes)
+    live = replace(selected, command=(), claude_executable="/usr/bin/false", model="claude-haiku-4-5-20251001",
+        effort=None, thinking_policy="disabled")
+    calls = []
+    monkeypatch.setattr(harness, "prepare_campaign_config", lambda *args, **kwargs: calls.append("prepare"))
+    with pytest.raises(RecordIntegrityError, match="explicitly supplied grant"):
+        harness.configured_campaign(live)
+    assert calls == [] and not Path(config.output_root).exists()
+
+
+@pytest.mark.parametrize("task_id", ["grammar-filters", "grammar-section", "grammar-checkbox",
+    "grammar-replace", "grammar-frontmatter", "grammar-table-row"])
+def test_keyword_and_flag_recipes_match_independent_expected_answers(task_id: str,
+        redesigned_pin, keyword_pin, tmp_path: Path) -> None:
+    from bench.neutral_scorer import grade_submission
+    task = harness.public_task(task_id)
+    source = Path(harness.__file__).resolve().parent.parent
+    outputs = []
+    for keyword, pin in ((False, redesigned_pin), (True, keyword_pin)):
+        directory = tmp_path / pin.condition.value
+        directory.mkdir()
+        document = directory / "input.md"
+        document.write_bytes((source / task.input_files[0]).read_bytes())
+        def md(*args: str) -> bytes:
+            return subprocess.run([pin.executable, *args], capture_output=True, check=True, timeout=10).stdout
+        final_text = b""
+        if task_id == "grammar-filters":
+            args = (["status", "pending", "text", "ship", "section", "status"] if keyword else
+                    ["--status", "pending", "--contains", "ship", "--section", "status"])
+            final_text = md("tasks", str(document), *args)
+        elif task_id == "grammar-section":
+            final_text = md("read", str(document), "section" if keyword else "--section", "help").removesuffix(b"\n")
+        else:
+            if task_id == "grammar-checkbox":
+                args = (["section", "Details", "refs"] if keyword else ["--section", "Details", "--refs"])
+                rows = json.loads(md("tasks", str(document), *args))
+                assert len(rows) == 1
+                reference = rows[0]["ref"]
+                action = ["set", "task", "status", "done"] if keyword else ["set-task-status", "--status", "done"]
+            elif task_id == "grammar-replace":
+                args = ["section", "write", "refs"] if keyword else ["--section", "write", "--refs"]
+                reference = json.loads(md("read", str(document), *args))["ref"]
+                payload = str(source / task.support_files[0])
+                action = ["replace", "section", "from", payload, "literal"] if keyword else ["replace-section", "--from", payload, "--literal"]
+            elif task_id == "grammar-frontmatter":
+                reference = json.loads(md("frontmatter", str(document), "refs" if keyword else "--refs"))["ref"]
+                action = (["set", "frontmatter", "keypath", '["literal.key"]', "value", '"write"'] if keyword else
+                    ["set-frontmatter", "--key-path", '["literal.key"]', "--value", '"write"'])
+            else:
+                args = ["kind", "table_row", "refs"] if keyword else ["--kind", "table_row", "--refs"]
+                rows = json.loads(md("query", str(document), *args))
+                selected = [row for row in rows if row["target"]["address"]["table"]["section"]["path"][-1]["text"] == "Settings"
+                    and row["target"]["summary"]["row"] == 1]
+                assert len(selected) == 1
+                reference = selected[0]["target"]["ref"]
+                payload = str(source / task.support_files[0])
+                action = ["replace", "table", "row", "from", payload] if keyword else ["replace-table-row", "--from", payload]
+            target, write = ("target", "write") if keyword else ("--target", "-i")
+            preview = md("patch", str(document), *action, target, reference)
+            assert document.read_bytes() == (source / task.input_files[0]).read_bytes()
+            md("patch", str(document), *action, target, reference, write)
+            assert document.read_bytes() == preview
+        actual = document.read_bytes()
+        expected = (source / task.expected_output).read_bytes()
+        grade = grade_submission(task.scorer, artifact=task.expected_artifact,
+            final_text=final_text, actual_file=actual, expected=expected)
+        assert grade.kind == "pass", (task_id, pin.condition, grade.reason)
+        if task.expected_artifact == "json_envelope":
+            wrong_text, wrong_file = b"[]", actual
+        elif task.expected_artifact == "stdout_text":
+            wrong_text, wrong_file = final_text.replace(b"pending", b"done"), actual
+        else:
+            wrong_text, wrong_file = final_text, (source / task.input_files[0]).read_bytes()
+        wrong = grade_submission(task.scorer, artifact=task.expected_artifact,
+            final_text=wrong_text, actual_file=wrong_file, expected=expected)
+        assert wrong.kind == "fail", (task_id, wrong.reason)
+        outputs.append((final_text, actual))
+    assert outputs[0] == outputs[1]
+
+
 def test_interface_public_task_packaging_rejects_core_identifiers() -> None:
     from bench.manifest import INTERFACE_TASK_IDS
     from bench.neutral_scorer import validate_expected

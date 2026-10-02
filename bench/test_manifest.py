@@ -181,3 +181,23 @@ def test_interface_diagnostic_grid_is_separate_from_core_and_existing_defaults()
     assert CONDITIONS == ("no-md", "legacy", "current-compact")
     with pytest.raises(RecordIntegrityError, match="conditions"):
         selected_conditions((*conditions, "no-md"))
+
+
+def test_keyword_grid_preserves_pairs_repetitions_and_existing_defaults() -> None:
+    from bench.manifest import CampaignSpec, selected_conditions, serial_schedule
+    from bench.trial_records import CONDITIONS
+    conditions = ("redesigned", "keyword")
+    tasks = ("grammar-filters", "grammar-section", "grammar-checkbox", "grammar-replace",
+             "grammar-frontmatter", "grammar-table-row")
+    assert selected_conditions(tuple(reversed(conditions))) == conditions
+    schedule = serial_schedule(tasks, repetitions=2, seed=1729, conditions=conditions)
+    members = {f"{task}/{condition}": replace(synthetic_spec(), task_sha256=sha256_text(task))
+               for task in tasks for condition in conditions}
+    spec = CampaignSpec(members, schedule)
+    assert len(spec.schedule) == len(set(spec.schedule)) == 24
+    assert set(spec.schedule) == {(task, condition, repetition) for task in tasks
+                                 for condition in conditions for repetition in range(2)}
+    assert spec.conditions == conditions and not spec.core_study
+    assert CONDITIONS == ("no-md", "legacy", "current-compact")
+    with pytest.raises(RecordIntegrityError):
+        selected_conditions((*conditions, "original-md"))

@@ -43,6 +43,7 @@ SOURCE_PINS = {
     CliCondition.LEGACY: "4d857d2d8ab39d60613498e4a732c66a4494f4be",
     CliCondition.CURRENT_COMPACT: "3853f024eaebe5957c4f4ca60ddc109076dcd8c8",
     CliCondition.REDESIGNED: "df2a14ec51e36b295c8fc600e6152724b0327061",
+    CliCondition.KEYWORD: "32c2952a37697ae981f9af3f44196e910a41a82f",
 }
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
@@ -135,7 +136,7 @@ def decode_schema(payload: bytes, condition: CliCondition) -> tuple[CommandMetad
             if not isinstance(entry.get("args"), list) or not isinstance(entry.get("flags"), list):
                 raise ValueError("invalid legacy command arguments")
             kind, summary = entry["kind"], ""
-        elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED):
+        elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED, CliCondition.KEYWORD):
             if raw["schema_version"] != "mdtools.v3" or type(entry.get("mutating")) is not bool:
                 raise ValueError("invalid current command metadata")
             if any(not isinstance(entry.get(key), str) for key in ("summary", "input", "output")):
@@ -206,11 +207,11 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
         if _capture_original_help(str(executable)) != payload:
             raise ValueError("runtime original help mismatch")
         return commands
-    actual = subprocess.run([str(executable), "--json", "schema"], capture_output=True,
+    actual = subprocess.run([str(executable), *(["schema"] if pin.condition == CliCondition.KEYWORD else ["--json", "schema"])], capture_output=True,
         env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout
     if actual != payload:
         raise ValueError("runtime schema mismatch")
-    version = subprocess.run([str(executable), "--version"], capture_output=True,
+    version = subprocess.run([str(executable), "version" if pin.condition == CliCondition.KEYWORD else "--version"], capture_output=True,
         env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode().strip()
     expected_version = "md 0.2.0" if pin.condition == CliCondition.LEGACY else "md 0.4.1"
     if version != expected_version:
@@ -268,7 +269,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
             sha256_text(canonical_json(build)), sha256_file(executable), None, None,
             hashlib.sha256(help_payload).hexdigest(), str(output / "help.json"))
     else:
-        schema = subprocess.run([str(executable), "--json", "schema"], capture_output=True, check=True, timeout=30).stdout
+        schema = subprocess.run([str(executable), *(["schema"] if condition == CliCondition.KEYWORD else ["--json", "schema"])], capture_output=True, check=True, timeout=30).stdout
         decode_schema(schema, condition)
         _write_pin_file(output / "schema.json", schema)
         pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
@@ -325,7 +326,9 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
     if pin.condition == CliCondition.NO_MD:
         return "\n".join([*lines, "md is unavailable; its stub exits 1. Use ordinary tools.", *context])
     if guidance == ToolGuidance.DISCOVERY:
-        return "\n".join([*lines, "md is available. Discover its commands with md --help and md <command> --help."])
+        discovery = ("md is available. Discover its commands with md help and md help COMMAND."
+            if pin.condition == CliCondition.KEYWORD else "md is available. Discover its commands with md --help and md <command> --help.")
+        return "\n".join([*lines, discovery])
     if concise:
         if guidance == ToolGuidance.REFERENCE:
             lines.append("Choose the best tool for each step: md handles Markdown structure "
@@ -342,6 +345,8 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
                 if type(reference) is not str or not reference.strip():
                     raise ValueError("producer agent_reference must be nonempty text")
                 return "\n".join([*lines, reference, *context])
+        if pin.condition == CliCondition.KEYWORD:
+            raise ValueError("keyword producer requires its agent reference")
         lines.extend(["md selects structural objects rather than text lookalikes or guessed line numbers. "
             "Its query results supply exact target addresses or locators for subsequent reads and edits.",
             "Use md <command> --help for flags and examples before an unfamiliar operation; do not guess its arguments. "
@@ -349,7 +354,21 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
             "Document edits need --in-place (-i) to be saved; printing changed Markdown is only a preview.",
             "Command reference (FILE is the input document):"])
     if not concise:
-        lines.append(f"CLI condition: {pin.condition.value}; explicit --json is available.")
+        json_option = "json" if pin.condition == CliCondition.KEYWORD else "--json"
+        lines.append(f"CLI condition: {pin.condition.value}; explicit {json_option} is available.")
+    if pin.condition == CliCondition.KEYWORD:
+        producer = decode_record_json(Path(pin.schema_path).read_bytes())
+        syntax = producer.get("cli_syntax")
+        if type(syntax) is not dict or syntax.get("style") != "keywords" or type(syntax.get("commands")) is not list:
+            raise ValueError("keyword producer requires reflected syntax metadata")
+        for entry in syntax["commands"]:
+            path = entry.get("path") if type(entry) is dict else None
+            if type(path) is not list or not path or any(type(word) is not str or not word for word in path):
+                raise ValueError("invalid keyword help path")
+            help_output = subprocess.run([pin.executable, "help", *path], capture_output=True,
+                env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
+            lines.append(help_output.rstrip())
+        return "\n".join([*lines, *context])
     for command in commands:
         help_output = subprocess.run([pin.executable, command.name, "--help"], capture_output=True,
             env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()

@@ -34,7 +34,7 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
-from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, INTERFACE_TASK_IDS, CampaignConfig, CampaignSpec,
+from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json, sha256_file, sha256_text, serial_schedule, selected_conditions)
 from bench.neutral_scorer import (GRADER_VERSION, SubmissionFormat, StructuralDiffPolicy,
     answer_instructions, answer_policy_snapshot, grade_submission, validate_expected, validate_policy)
@@ -59,7 +59,7 @@ class BenchTask:
 
 def public_task(task_id: str) -> BenchTask:
     """Project only the requested public row; no holdout rows enter Python."""
-    if task_id not in ("T1", "T2", "T10", "T21", *INTERFACE_TASK_IDS):
+    if task_id not in ("T1", "T2", "T10", "T21", *INTERFACE_TASK_IDS, *KEYWORD_TASK_IDS):
         raise ValueError("public packaging fixture is not allowlisted")
     import shutil
     jq = shutil.which("jq")
@@ -67,7 +67,8 @@ def public_task(task_id: str) -> BenchTask:
         raise RuntimeError("public-fixture projection requires jq")
     projected = subprocess.run([jq, "--arg", "id", task_id,
         '.[] | select(.id == $id) | {id,description,input_files,expected_output,expected_artifact,difficulty,scorer,expected_stdout,support_files}',
-        str(Path(__file__).resolve().parent / ("redesign/tasks.json" if task_id in INTERFACE_TASK_IDS else "tasks/tasks.json"))], check=True, capture_output=True)
+        str(Path(__file__).resolve().parent / ("grammar/tasks.json" if task_id in KEYWORD_TASK_IDS else
+            "redesign/tasks.json" if task_id in INTERFACE_TASK_IDS else "tasks/tasks.json"))], check=True, capture_output=True)
     record = decode_record_json(projected.stdout)
     record["scorer"] = StructuralDiffPolicy(**record["scorer"])
     return BenchTask(**record)
@@ -1479,7 +1480,7 @@ def _assert_live_prerequisite(grant: LiveRunGrant, bundle: Path | None, spec: Ca
 def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
                         prerequisite_experiment_id: str | None) -> None:
     """Validate evidence without constructing or supplying launch authority."""
-    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic"):
+    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
         raise RecordIntegrityError("unknown prerequisite phase")
     if phase == "canary":
         if bundle is not None:
@@ -1495,7 +1496,7 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
     from bench.report import trial_views
     views = trial_views(tuple((prior.identity, *entry) for entry in prior.schedule), starts, results, campaign=prior)
     prior_ids = {entry[0] for entry in prior.schedule}
-    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic"):
+    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic"):
         if len(prior_ids) != 1 or prior_ids & set(CORE_TASK_IDS) or len(views) != len(spec.conditions) or len(starts) != len(spec.conditions) or any(
                 member.retry_allowance != 0 for member in prior.members.values()) or any(not view.workflow_success for view in views):
             raise RecordIntegrityError("public pilot requires one successful zero-retry canary per condition")
@@ -1516,7 +1517,7 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
             if getattr(previous, field) != getattr(current, field):
                 raise RecordIntegrityError("live prerequisite runner/model/condition content mismatch")
     prior_grant, _ = load_authorization_evidence(_root(bundle), prior)
-    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic") else "public_pilot"):
+    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic") else "public_pilot"):
         raise RecordIntegrityError("live prerequisite requires its admitted phase grant")
     from bench.agg_util import can_reserve_estimated_usd, estimated_usd_total
     if len(starts) > prior_grant.max_attempts or not can_reserve_estimated_usd(float(estimated_usd_total(results)), 0, prior_grant.campaign_usd) or any(
@@ -1676,7 +1677,8 @@ def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = N
     """Load only the declared producers; never fall back to installed md."""
     pins = {}
     directories = {CliCondition.LEGACY: "legacy", CliCondition.CURRENT_COMPACT: "current",
-                   CliCondition.ORIGINAL_MD: "original", CliCondition.REDESIGNED: "redesigned"}
+                   CliCondition.ORIGINAL_MD: "original", CliCondition.REDESIGNED: "redesigned",
+                   CliCondition.KEYWORD: "keyword"}
     for value in selected_conditions(conditions):
         condition = CliCondition(value)
         if condition == CliCondition.NO_MD:

@@ -805,6 +805,61 @@ def test_interface_diagnostic_grants_require_matching_successful_canaries(live_c
             harness._assert_live_prerequisite(grant, None if fault == "missing" else root, diagnostic)
 
 
+@pytest.mark.parametrize("fault", [None, "missing", "failed_canary", "synthetic", "wrong_inventory", "source_drift", "partial_usage"])
+def test_keyword_grants_require_exact_scope_and_matching_canaries(live_case: tuple,
+        redesigned_pin, keyword_pin, monkeypatch: pytest.MonkeyPatch, fault: str | None) -> None:
+    from bench.manifest import KEYWORD_CONDITIONS, KEYWORD_TASK_IDS
+    root, tasks, _, arguments, old_grant = live_case
+    arguments = {**arguments, "conditions": {"redesigned": redesigned_pin, "keyword": keyword_pin}}
+    canary = freeze_campaign(tasks, results_dir=root / "keyword-canary", repetitions=1,
+        retry_allowance=0, grant_usd=0.2, reservation_usd=0.1, **arguments)
+    canary_grant = replace(old_grant, experiment_id=canary.identity, conditions=KEYWORD_CONDITIONS,
+        campaign_usd=0.2, max_attempts=2)
+    canary_grant.assert_scope(canary)
+    diagnostic = freeze_campaign([replace(tasks[0], id=name) for name in KEYWORD_TASK_IDS],
+        results_dir=root / "keyword-diagnostic", repetitions=2, retry_allowance=0,
+        grant_usd=2.4, reservation_usd=0.1, **arguments)
+    grant = replace(canary_grant, experiment_id=diagnostic.identity, phase="keyword_diagnostic",
+        task_ids=KEYWORD_TASK_IDS, repetitions=(0, 1), campaign_usd=2.4, max_attempts=24,
+        prerequisite_experiment_id=canary.identity)
+    grant.assert_scope(diagnostic)
+    replace(grant, conditions=tuple(reversed(KEYWORD_CONDITIONS))).assert_scope(diagnostic)
+    for changes in ({"max_attempts": 23}, {"task_ids": KEYWORD_TASK_IDS[:-1]},
+            {"repetitions": (0,)}, {"phase": "interface_diagnostic"}, {"campaign_usd": 3}):
+        with pytest.raises(RecordIntegrityError):
+            replace(grant, **changes).assert_scope(diagnostic)
+    results = [replace(synthetic_result(), key=AttemptKey(canary.identity, *entry, 0),
+        backend="claude_cli", requested_model=grant.model, observed_model=grant.model,
+        usage=Usage(1, 1, 0, 0, 0.01, 1, 0, "claude_terminal", "complete")) for entry in canary.schedule]
+    if fault == "failed_canary":
+        results[0] = replace(results[0], grade=Grade("fail", "synthetic_mismatch"))
+    elif fault == "synthetic":
+        results[0] = replace(results[0], backend="synthetic", usage=replace(results[0].usage, source="synthetic_receipt"))
+    elif fault == "partial_usage":
+        results[0] = replace(results[0], usage=Usage(input_tokens=1, source="claude_terminal", completeness="partial"))
+    elif fault == "wrong_inventory":
+        canary = replace(canary, members={name.replace("redesigned", "no-md").replace("keyword", "original-md"): member
+            for name, member in canary.members.items()}, schedule=tuple((task,
+                "no-md" if condition == "redesigned" else "original-md", repetition)
+                for task, condition, repetition in canary.schedule))
+    elif fault == "source_drift":
+        canary = replace(canary, members={name: replace(member, harness_sha256="f" * 64)
+            for name, member in canary.members.items()})
+    if fault in ("wrong_inventory", "source_drift"):
+        grant = replace(grant, prerequisite_experiment_id=canary.identity)
+        results = [replace(result, key=AttemptKey(canary.identity, *entry, 0))
+                   for result, entry in zip(results, canary.schedule)]
+    starts = [AttemptStart(result.key, result.backend, reservation_usd=0.1, requested_model=result.requested_model)
+              for result in results]
+    monkeypatch.setattr(harness, "load_campaign_bundles", lambda bundles: (canary, starts, results, []))
+    monkeypatch.setattr(harness, "load_authorization_evidence", lambda directory, spec: (canary_grant, None))
+    if fault is None:
+        harness._assert_live_prerequisite(grant, root, diagnostic)
+    else:
+        with pytest.raises(RecordIntegrityError):
+            harness._assert_live_prerequisite(grant, None if fault == "missing" else root, diagnostic)
+
+
 def test_live_pilot_cannot_inherit_missing_or_synthetic_canaries(live_case: tuple, campaign_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
     root, tasks, _, arguments, grant = live_case
     public = [replace(tasks[0], id=name) for name in ("T1", "T2", "T10")]

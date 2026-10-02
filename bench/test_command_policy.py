@@ -43,6 +43,32 @@ def test_invalid_producer_reference_cannot_fall_back_to_other_instructions(redes
             tool_reference(replace(redesigned_pin, schema_path=str(path)), guidance=command_policy.ToolGuidance.REFERENCE)
 
 
+def test_keyword_pin_guidance_and_strict_syntax(keyword_pin, redesigned_pin, tmp_path: Path) -> None:
+    import hashlib
+    from bench.command_policy import ToolGuidance, SOURCE_PINS
+    pin = keyword_pin
+    assert pin.source_commit == SOURCE_PINS[CliCondition.KEYWORD]
+    for guidance in ToolGuidance:
+        reference = tool_reference(pin, guidance=guidance)
+        assert "--" not in reference
+        assert "md help" in reference
+    reference = tool_reference(redesigned_pin, guidance=ToolGuidance.REFERENCE)
+    assert hashlib.sha256(reference.encode()).hexdigest() == "9cf44e8d00a28744ebe719f9b1f593ac0898bfcf08bc11fcfeff97844f104dfd"
+    with pytest.raises(ValueError, match="source pin mismatch"):
+        verify_condition(replace(redesigned_pin, condition=CliCondition.KEYWORD))
+    document = tmp_path / "doc.md"
+    document.write_text("# Work\n\n- [ ] ship\n")
+    valid = subprocess.run([pin.executable, "tasks", str(document), "status", "pending"], capture_output=True)
+    assert valid.returncode == 0 and json.loads(valid.stdout)[0]["text"] == "ship"
+    for args in (["--help"], ["--version"], ["--json", "schema"],
+            ["tasks", str(document), "--help"], ["tasks", str(document), "--status", "pending"],
+            ["patch", str(document), "set-task-status"], ["patch", str(document), "--in-place"]):
+        rejected = subprocess.run([pin.executable, *args], capture_output=True)
+        assert rejected.returncode == 2 and b"md help" in rejected.stderr
+    before = document.read_bytes()
+    assert before == b"# Work\n\n- [ ] ship\n"
+
+
 def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
     from bench.command_policy import ToolGuidance
     from bench.trial_records import AttemptKey
