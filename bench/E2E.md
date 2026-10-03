@@ -73,9 +73,12 @@ restriction, and Bash receives the production native profile.
 - **Observe:** admission holds before another launch; records and unresolved
   reservations remain visible. Rejection never substitutes for an infrastructure
   fault, and missing confirmation trials stay missing.
-- **Product checks:** after a successful build, completed test exit 101 is a
-  rejected precheck with replayable output evidence and a consumed idea slot.
-  Other nonzero exits and timeouts hold. Test processes have an owned session;
+- **Product checks:** initialization checks the pinned manifests and runs
+  `cargo fetch --locked --offline` before any proposal admission. A missing
+  cache requires an explicit dependency fetch before retrying. Tests then run
+  with `--offline`; exit 101 is a rejected precheck only with a libtest failure
+  summary or a coded rustc error diagnostic. Replay checks that diagnostic too.
+  Other failures and timeouts hold. Test processes have an owned session;
   cleanup stops their descendants as well as the parent.
 - **Admission:** attempt and iteration exhaustion, failed canaries and named
   child holds refuse further work. Protected rename sources remain in scope

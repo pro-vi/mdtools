@@ -90,6 +90,8 @@ def research_case(tmp_path: Path) -> dict:
         "bench/expected/output.md","file_contents","synthetic",policy) for name in research.TASKS]
     (source/"bench/tasks/tasks.json").write_text(json.dumps([asdict(task) for task in tasks]))
     (source/"bench/inputs/input.md").write_bytes(b"before\n")
+    for name in ("t5_progress.md", "t19_scale.md", "t21_frontmatter.md"):
+        (source/"bench/inputs"/name).write_text("Synthetic product benchmark fixture\n")
     (source/"bench/expected/output.md").write_bytes(b"after\n")
     (source/"bench/holdout/task_ids.json").write_text("[]\n")
 
@@ -106,9 +108,24 @@ def research_case(tmp_path: Path) -> dict:
 from pathlib import Path
 if '--version' in sys.argv or '-vV' in sys.argv:
  print('synthetic toolchain'); raise SystemExit(0)
+if sys.argv[1]=='fetch':
+ marker=Path(__file__).with_name('fetch-exit')
+ Path(__file__).with_name('fetch-invoked.json').write_text(json.dumps(sys.argv[1:]))
+ raise SystemExit(int(marker.read_text()) if marker.exists() else 0)
 if sys.argv[1]=='test':
  guide=Path('src/protocol.rs').read_text()
- if guide.startswith('test exit '): raise SystemExit(int(guide.split()[-1]))
+ if guide.startswith('test exit '):
+  code=int(guide.split()[-1])
+  if code==101: print('test result: FAILED. 0 passed; 1 failed;')
+  raise SystemExit(code)
+ if guide=='test rustc diagnostic':
+  print('error[E0308]: mismatched types',file=sys.stderr); raise SystemExit(101)
+ if guide=='test fetch failure':
+  print('error: failed to download dependency',file=sys.stderr); raise SystemExit(101)
+ if guide=='test disk full':
+  print('error: No space left on device',file=sys.stderr); raise SystemExit(101)
+ if guide=='test quoted diagnostic':
+  print('log quoting error[E0308]: not a compiler diagnostic',file=sys.stderr); raise SystemExit(101)
  if guide=='test hang':
   import subprocess,time
   child=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

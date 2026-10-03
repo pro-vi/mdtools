@@ -14,6 +14,7 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from typing import Iterator, Mapping, Sequence
@@ -300,6 +301,8 @@ def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict
             if load_research(root).identity != spec.identity:
                 raise RecordIntegrityError("changed immutable research definition")
             _authority(root,spec,grant)
+        else:
+            _prefetch_dependencies(spec)
         _publish(root, "research.json", spec)
         _publish(root, "authorization-evidence.json", {"grant":record_dict(grant),
                   "grant_id":grant.identity,"launch_authority":False})
@@ -458,18 +461,44 @@ def _product_verification(directory: Path, spec: ResearchSpec, *, exit_code: int
     if (type(verification) is not dict or set(verification) != {"argv", "exit_code", "artifacts"} or
             type(verification["exit_code"]) is not int or verification["exit_code"] != exit_code):
         raise RecordIntegrityError("required product verification unavailable")
-    if verification["argv"] != [spec.cargo, "test", "--locked", "--all-targets"]:
+    if verification["argv"] != [spec.cargo, "test", "--locked", "--offline", "--all-targets"]:
         raise RecordIntegrityError("product verification command changed")
     if type(verification["artifacts"]) is not dict or set(verification["artifacts"]) != {"product-check.stdout", "product-check.stderr"}:
         raise RecordIntegrityError("product verification artifacts missing")
     for name, digest in verification["artifacts"].items():
         if hashlib.sha256(harness._read_source(directory, name)).hexdigest() != digest:
             raise RecordIntegrityError("product verification artifact changed")
+    if exit_code == 101 and not _has_product_failure_diagnostic(
+            harness._read_source(directory, "product-check.stdout"),
+            harness._read_source(directory, "product-check.stderr")):
+        raise RecordIntegrityError("product failure diagnostic is missing")
     return verification
 
 
-def _run_product_tests(command: list[str], source: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
-    """Own test descendants as well as Cargo, including on timeout or interruption."""
+def _has_product_failure_diagnostic(stdout: bytes, stderr: bytes) -> bool:
+    pattern = rb"(?m)^(?:test result: FAILED(?:[. ;]|$)|error\[E[0-9]{4}\]:)"
+    return any(re.search(pattern, stream) is not None for stream in (stdout, stderr))
+
+
+def _prefetch_dependencies(spec: ResearchSpec) -> None:
+    source = Path(spec.product_root)
+    expected = {name: harness._core_git(source, "show", f"{spec.initial_baseline}:{name}")
+                for name in ("Cargo.toml", "Cargo.lock")}
+    if any(harness._read_source(source, name) != data for name, data in expected.items()):
+        raise RecordIntegrityError("dependency manifest differs from the frozen baseline")
+    try:
+        checked = _run_product_check([spec.cargo, "fetch", "--locked", "--offline"], source,
+            {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
+    except subprocess.SubprocessError:
+        raise RecordIntegrityError("dependency cache preflight did not finish before admission") from None
+    if checked.returncode:
+        raise RecordIntegrityError("dependency cache preflight failed before admission; explicitly fetch dependencies before retrying")
+    if any(harness._read_source(source, name) != data for name, data in expected.items()):
+        raise RecordIntegrityError("dependency manifest changed during preflight")
+
+
+def _run_product_check(command: list[str], source: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Own Cargo and its descendants, including on timeout or interruption."""
     with subprocess.Popen(command, cwd=source, env=environment, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
         try:
@@ -534,9 +563,9 @@ def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
         _publish(directory, "decision.json", ResearchDecision(item.identity, item.baseline, item.candidate,
             "rejected", "unchanged_producer", sha256_text(canonical_json(evidence))))
         return
-    command = [spec.cargo, "test", "--locked", "--all-targets"]
+    command = [spec.cargo, "test", "--locked", "--offline", "--all-targets"]
     source = Path(configs["assessment"].pin_root) / "candidate/source"
-    checked = _run_product_tests(command, source,
+    checked = _run_product_check(command, source,
         {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
     artifacts = {}
     for name, payload in (("product-check.stdout", checked.stdout), ("product-check.stderr", checked.stderr)):
@@ -545,7 +574,7 @@ def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
         artifacts[name] = sha256_file(_publish_bytes)
     verification = {"argv": command, "exit_code": checked.returncode, "artifacts": artifacts}
     _publish(directory, "product-check.json", verification)
-    if checked.returncode == 101:
+    if checked.returncode == 101 and _has_product_failure_diagnostic(checked.stdout, checked.stderr):
         evidence = {"iteration_id": item.identity, "reason": "product_tests_failed",
                     "pins": {name: record_dict(pin) for name, pin in pins.items()}, "verification": verification}
         _publish(directory, "precheck.json", evidence)

@@ -5,6 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 import json
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -181,3 +182,72 @@ def test_product_test_timeout_stops_descendants_not_sentinel(research_case: dict
                 os.kill(survivor.identity.pid, signal.SIGKILL)
         sentinel.terminate()
         sentinel.wait(timeout=5)
+
+
+@pytest.mark.parametrize("guide", ["test fetch failure", "test disk full", "test quoted diagnostic"])
+def test_general_cargo_error_does_not_reject_candidate(research_case: dict, guide: str) -> None:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    register(case, guide)
+    result = research.advance_research(case["root"], grant=case["grant"])
+    assert result["state"] == "held" and not result["decisions"] and result["started_attempts"] == 0, result
+
+
+def test_coded_rustc_diagnostic_is_a_demonstrated_precheck_failure(research_case: dict) -> None:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    register(case, "test rustc diagnostic")
+    result = research.advance_research(case["root"], grant=case["grant"])
+    assert result["decisions"][0]["reason"] == "product_tests_failed"
+    assert research.report_research(case["root"]) == result
+
+
+def test_dependency_cache_failure_precedes_admission(research_case: dict) -> None:
+    case = research_case
+    marker = Path(case["spec"].cargo).with_name("fetch-exit")
+    marker.write_text("101")
+    with pytest.raises(RecordIntegrityError, match="dependency cache preflight"):
+        research.initialize_research(case["spec"], case["grant"])
+    assert not (case["root"] / "research.json").exists()
+    assert not (case["root"] / "iterations").exists()
+    marker.unlink()
+    research.initialize_research(case["spec"], case["grant"])
+    args = json.loads(marker.with_name("fetch-invoked.json").read_bytes())
+    assert args == ["fetch", "--locked", "--offline"]
+    assert register(case, "first admitted idea after cache repair").number == 1
+
+
+def test_dependency_preflight_refuses_unpinned_manifest(research_case: dict) -> None:
+    case = research_case
+    (case["source"] / "Cargo.lock").write_text("uncommitted dependency drift")
+    with pytest.raises(RecordIntegrityError, match="dependency manifest"):
+        research.initialize_research(case["spec"], case["grant"])
+    assert not Path(case["spec"].cargo).with_name("fetch-invoked.json").exists()
+
+
+def test_product_verification_is_offline_and_rechecks_failure_diagnostic(research_case: dict) -> None:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    register(case, "test exit 101")
+    research.advance_research(case["root"], grant=case["grant"])
+    directory = case["root"] / "iterations/0001"
+    verification = json.loads((directory / "product-check.json").read_bytes())
+    assert "--offline" in verification["argv"]
+    for name in ("t5_progress.md", "t19_scale.md", "t21_frontmatter.md"):
+        exported = case["root"] / "pins/0001/candidate/source/bench/inputs" / name
+        assert exported.read_bytes() == (case["source"] / "bench/inputs" / name).read_bytes()
+    (directory / "product-check.stdout").write_bytes(b"error: network unavailable\n")
+    verification["artifacts"]["product-check.stdout"] = research.sha256_file(directory / "product-check.stdout")
+    (directory / "product-check.json").write_text(research.canonical_json(verification))
+    with pytest.raises(RecordIntegrityError, match="failure diagnostic"):
+        research._product_verification(directory, case["spec"], exit_code=101)
+
+
+def test_dependency_preflight_timeout_is_a_closed_failure(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = research_case
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired([case["spec"].cargo, "fetch"], 600)
+    monkeypatch.setattr(research, "_run_product_check", timeout)
+    with pytest.raises(RecordIntegrityError, match="dependency cache preflight"):
+        research.initialize_research(case["spec"], case["grant"])
+    assert not (case["root"] / "research.json").exists()

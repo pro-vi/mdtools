@@ -334,7 +334,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         raise ValueError("source selection is not the exact resolved commit")
     source_paths = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs") if condition == CliCondition.ORIGINAL_MD else ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
     if condition.value in DEVELOPMENT_CONDITIONS:
-        source_paths = (*source_paths, "tests")
+        source_paths = (*source_paths, "tests", "bench/inputs/t5_progress.md",
+                        "bench/inputs/t19_scale.md", "bench/inputs/t21_frontmatter.md")
     archive = subprocess.run(["git", "archive", source_commit, *source_paths],
         cwd=repo, capture_output=True, check=True).stdout
     output = output.resolve()
