@@ -14,6 +14,47 @@ def synthetic_spec() -> ExperimentSpec:
         answer_policy_sha256=digest("answer"))
 
 
+def test_development_grant_cannot_be_relabelled_as_core_or_public() -> None:
+    from bench.manifest import CampaignSpec, DEVELOPMENT_CONDITIONS, LiveRunGrant, serial_schedule
+    digest = sha256_text("synthetic-live-boundary")
+    member = replace(synthetic_spec(), backend="claude_cli", requested_model="synthetic-live-model",
+        thinking_policy="disabled", runner_source_sha256=digest, runner_pin_sha256=digest,
+        runner_configuration_sha256=digest, launcher_sha256=digest, profile_sha256=digest,
+        condition_sha256=digest, condition_source_commit="1"*40, condition_binary_sha256=digest,
+        retry_allowance=0)
+    tasks = ("T9", "T22")
+    members = {f"{task}/{role}": replace(member, task_sha256=sha256_text(task),
+        condition_source_commit=("1" if role == "baseline" else "2")*40)
+        for task in tasks for role in DEVELOPMENT_CONDITIONS}
+    spec = CampaignSpec(members, serial_schedule(tasks, repetitions=2, conditions=DEVELOPMENT_CONDITIONS),
+        grant_usd=2, reservation_usd=0.1, study_mode="development")
+    grant = LiveRunGrant(spec.identity, "synthetic-live-model", None, "disabled", "development",
+        tasks, DEVELOPMENT_CONDITIONS, (0, 1), 10, 30, 0.1, 2, 8, False, sha256_text("prior"))
+    grant.assert_scope(spec)
+    assert CampaignSpec.from_dict(record_dict(spec)).identity == spec.identity
+    for phase in ("core_study", "public_pilot", "prompt_comparison"):
+        with pytest.raises(RecordIntegrityError, match="development"):
+            replace(grant, phase=phase)
+    for changes in ({"max_attempts": 7}, {"repetitions": (1, 0)}):
+        with pytest.raises(RecordIntegrityError, match="development grant"):
+            replace(grant, **changes).assert_scope(spec)
+    with pytest.raises(RecordIntegrityError, match="development"):
+        replace(spec, study_mode=None)
+    with pytest.raises(RecordIntegrityError, match="development"):
+        replace(spec, prefix_length=2)
+
+
+def test_prior_campaign_serialization_omits_development_mode() -> None:
+    from bench.manifest import CampaignSpec, serial_schedule
+    from bench.trial_records import CONDITIONS
+    spec = CampaignSpec({f"T1/{name}": synthetic_spec() for name in CONDITIONS},
+                        serial_schedule(("T1",), repetitions=1))
+    raw = record_dict(spec)
+    assert "study_mode" not in raw
+    assert CampaignSpec.from_dict(raw).identity == spec.identity
+    assert dict(spec.producer_commits) == {}
+
+
 def test_condition_and_toolkit_content_bind_synthetic_identity() -> None:
     spec = synthetic_spec()
     bound = replace(spec, condition_sha256=sha256_text("condition"), toolkit_sha256={"cat": sha256_text("cat-bytes")})

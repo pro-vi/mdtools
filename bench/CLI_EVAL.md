@@ -25,6 +25,41 @@ An optional `--results-dir` must name a new controller-owned directory.
 The output identifies its absolute artifact location. Temporary receipts use
 `mdtools.cli-eval/1` with backend `synthetic`; they cannot serve as live-study evidence.
 
+## Configured development comparisons
+
+Development comparisons use the existing configured-campaign runner and report
+path. Set `study_mode` to `development`, select exactly `baseline` and
+`candidate`, and supply both full source commits in `producer_commits`.
+Use `reference` guidance and zero retries. The historical compact-source override
+cannot be combined with these bindings.
+
+The roles are comparison labels, not fixed binaries. Each pin requires the
+selected source, executable/schema digests and a build receipt whose package
+version matches the executable. The source mapping is checked through preparation,
+guidance, staging and execution. Identical bytes do not become a new producer
+merely because their directory or role label changed.
+
+A `DevelopmentPreparationConsent` declares the exact exposed task IDs, source
+commit and corpus object IDs, private output destinations and prior-exposure
+acknowledgment. It is separate from full-core consent. Preparation projects only
+the declared registry rows and verifies every source blob it reads.
+
+```sh
+python -I bench/harness.py --prepare-config /absolute/development-config.json \
+  --preparation-consent /absolute/development-consent.json
+```
+
+Preparation writes an explicitly unapproved proposal; it makes no provider call
+and grants no launch authority. A live development campaign needs its own exact
+`development` phase grant and a fresh, successful canary for each producer.
+Saved authorization evidence never grants a resumed launch.
+
+Reports include `study_mode: development`, the role-to-commit mapping and
+`fresh_validation: false`. Even all 24 task IDs remain development when that mode
+was selected; they cannot silently claim the original full benchmark. Old
+configurations retain their existing inferred public/core scope.
+
+
 ## Module owners and sources
 
 H is `c93352002e3855527980dbdba0941c8099143e45`; P is

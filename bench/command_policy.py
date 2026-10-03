@@ -26,7 +26,13 @@ import platform
 import re
 from urllib.parse import urlsplit
 
-from bench.manifest import canonical_json, require_git_revision, sha256_file, sha256_text
+try:
+    import tomllib
+except ModuleNotFoundError:
+    import tomli as tomllib
+
+from bench.manifest import (DEVELOPMENT_CONDITIONS, canonical_json, producer_bindings,
+                            require_git_revision, sha256_file, sha256_text)
 from bench.trial_records import CliCondition, decode_record_json, record_dict
 
 
@@ -203,7 +209,7 @@ def decode_schema(payload: bytes, condition: CliCondition) -> tuple[CommandMetad
                 raise ValueError("invalid legacy command arguments")
             kind, summary = entry["kind"], ""
         elif condition in (CliCondition.CURRENT_COMPACT, CliCondition.REDESIGNED, CliCondition.KEYWORD,
-                            CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
+                            CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS, CliCondition.BASELINE, CliCondition.CANDIDATE):
             if raw["schema_version"] != "mdtools.v3" or type(entry.get("mutating")) is not bool:
                 raise ValueError("invalid current command metadata")
             if any(not isinstance(entry.get(key), str) for key in ("summary", "input", "output")):
@@ -232,20 +238,39 @@ def resolve_toolkit(search_path: str = "/usr/bin:/bin:/opt/homebrew/bin") -> dic
     return resolved
 
 
-def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = None) -> tuple[CommandMetadata, ...]:
+def selected_source(condition: CliCondition, *, compact_source_commit: str | None = None,
+                    producer_commits: Mapping[str, str] | None = None) -> str:
+    if not isinstance(condition, CliCondition):
+        raise ValueError("unknown CLI condition")
+    if compact_source_commit is not None:
+        require_git_revision(compact_source_commit)
+    if condition.value in DEVELOPMENT_CONDITIONS:
+        if compact_source_commit is not None:
+            raise ValueError("development source cannot use the compact override")
+        return producer_bindings(producer_commits)[condition.value]
+    if producer_commits is not None:
+        raise ValueError("development source bindings cannot relabel historical conditions")
+    return compact_source_commit if condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[condition]
+
+
+def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = None,
+                     producer_commits: Mapping[str, str] | None = None) -> tuple[CommandMetadata, ...]:
     if compact_source_commit is not None:
         require_git_revision(compact_source_commit)
     executable = Path(pin.executable).resolve(strict=True)
     if not executable.is_file() or not os.access(executable, os.X_OK) or sha256_file(executable) != pin.binary_sha256:
         raise ValueError("condition binary digest mismatch")
     if pin.condition == CliCondition.NO_MD:
+        if producer_commits is not None:
+            raise ValueError("development source bindings cannot select unavailable md")
         if executable.read_bytes() != UNAVAILABLE_MD or any(value is not None for value in
                 (pin.schema_sha256, pin.schema_path, pin.source_commit, pin.help_sha256, pin.help_path)):
             raise ValueError("invalid unavailable-md condition")
         if pin.source_sha256 != pin.binary_sha256 or pin.build_sha256 != pin.binary_sha256:
             raise ValueError("unavailable-md content identity mismatch")
         return ()
-    expected_source = compact_source_commit if pin.condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[pin.condition]
+    expected_source = selected_source(pin.condition, compact_source_commit=compact_source_commit,
+                                      producer_commits=producer_commits)
     if pin.source_commit != expected_source:
         raise ValueError("condition source pin mismatch")
     original = pin.condition == CliCondition.ORIGINAL_MD
@@ -267,7 +292,10 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
             any(type(build[name]) is not str or not build[name] for name in build if name != "argv") or
             build["argv"] != ["cargo", "build", "--locked", "--release", "--bin", "md"]):
         raise ValueError("invalid original build receipt")
-    if build.get("source_commit", SOURCE_PINS[pin.condition]) != expected_source:
+    recorded_source = build.get("source_commit")
+    if recorded_source is None and pin.condition.value not in DEVELOPMENT_CONDITIONS:
+        recorded_source = SOURCE_PINS[pin.condition]
+    if recorded_source != expected_source:
         raise ValueError("condition build source commit mismatch")
     if original:
         commands = _decode_original_help(payload)
@@ -278,24 +306,35 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
     if actual != payload:
         raise ValueError("runtime schema mismatch")
     version = inspect_producer([str(executable), "version" if pin.condition == CliCondition.KEYWORD else "--version"]).decode().strip()
-    expected_version = "md 0.2.0" if pin.condition == CliCondition.LEGACY else "md 0.4.1"
+    if pin.condition.value in DEVELOPMENT_CONDITIONS:
+        package_version = build.get("package_version")
+        if type(package_version) is not str or not package_version:
+            raise ValueError("development build requires pinned package version")
+        expected_version = "md " + package_version
+    else:
+        expected_version = "md 0.2.0" if pin.condition == CliCondition.LEGACY else "md 0.4.1"
     if version != expected_version:
         raise ValueError("runtime binary version mismatch")
     return decode_schema(payload, pin.condition)
 
 
 def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
-                           *, cargo: Path, compact_source_commit: str | None = None) -> ConditionPin:
+                           *, cargo: Path, compact_source_commit: str | None = None,
+                           producer_commits: Mapping[str, str] | None = None) -> ConditionPin:
     """Build a pinned Git source export; never change the active checkout."""
-    if condition not in SOURCE_PINS:
+    if not isinstance(condition, CliCondition):
+        raise ValueError("unknown CLI condition")
+    if condition not in SOURCE_PINS and condition.value not in DEVELOPMENT_CONDITIONS:
         raise ValueError("unavailable-md has no source build")
     if compact_source_commit is not None:
         require_git_revision(compact_source_commit)
-    source_commit = compact_source_commit if condition == CliCondition.CURRENT_COMPACT and compact_source_commit is not None else SOURCE_PINS[condition]
+    source_commit = selected_source(condition, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     resolved = subprocess.run(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
     if resolved != source_commit:
         raise ValueError("source selection is not the exact resolved commit")
     source_paths = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs") if condition == CliCondition.ORIGINAL_MD else ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
+    if condition.value in DEVELOPMENT_CONDITIONS:
+        source_paths = (*source_paths, "tests")
     archive = subprocess.run(["git", "archive", source_commit, *source_paths],
         cwd=repo, capture_output=True, check=True).stdout
     output = output.resolve()
@@ -317,6 +356,12 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         "cargo": subprocess.run([str(cargo), "--version"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
         "rustc": subprocess.run([str(rustc), "-vV"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
         "source_commit": source_commit, "source_sha256": hashlib.sha256(archive).hexdigest(), "lock_sha256": sha256_file(source / "Cargo.lock")}
+    if condition.value in DEVELOPMENT_CONDITIONS:
+        metadata = tomllib.loads((source / "Cargo.toml").read_text())
+        package = metadata.get("package")
+        if type(package) is not dict or type(package.get("version")) is not str or not package["version"]:
+            raise ValueError("development producer requires explicit package version")
+        build["package_version"] = package["version"]
     completed = subprocess.run(command, cwd=source, env=build_env, capture_output=True, timeout=600)
     _write_pin_file(output / "build.stdout", completed.stdout)
     _write_pin_file(output / "build.stderr", completed.stderr)
@@ -340,7 +385,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
             sha256_text(canonical_json(build)), sha256_file(executable), hashlib.sha256(schema).hexdigest(), str(output / "schema.json"))
     _write_pin_file(output / "pin.json", canonical_json(record_dict(pin)).encode())
-    verify_condition(pin, compact_source_commit=compact_source_commit)
+    verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     return pin
 
 
@@ -350,12 +395,15 @@ def _write_pin_file(path: Path, payload: bytes) -> None:
         handle.write(payload)
 
 
-def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str, str], compact_source_commit: str | None = None) -> ConditionPin:
+def stage_condition(pin: ConditionPin | None, output: Path, *, toolkit: dict[str, str], compact_source_commit: str | None = None,
+                    producer_commits: Mapping[str, str] | None = None) -> ConditionPin:
     """Stage one selected md and shared utilities. This is not OS containment."""
     if set(toolkit) != set((*ORDINARY_TOOLS, "bash", "sh")):
         raise ValueError("toolkit names differ from frozen ordinary set")
     if pin is not None:
-        verify_condition(pin, compact_source_commit=compact_source_commit)
+        verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
+    elif producer_commits is not None:
+        raise ValueError("development source bindings require a producer")
     output = output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     for name, source in toolkit.items():
@@ -396,11 +444,14 @@ def flag_reference(reference: str, aliases: object, condition: CliCondition) -> 
     raise ValueError("not a flag guidance condition")
 
 
-def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
+def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None,
+                   producer_commits: Mapping[str, str] | None = None) -> str:
     guidance = ToolGuidance(guidance)
     if pin.condition in (CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS) and guidance != ToolGuidance.REFERENCE:
         raise ValueError("flag guidance comparison requires reference guidance")
-    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
+    if pin.condition.value in DEVELOPMENT_CONDITIONS and guidance != ToolGuidance.REFERENCE:
+        raise ValueError("development comparison requires reference guidance")
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     concise = guidance in (ToolGuidance.REFERENCE, ToolGuidance.GUIDED)
     context = [
         "Workspace: INPUT FILES and SUPPORT FILES paths are relative to your starting working directory. "
@@ -434,7 +485,8 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
                 if pin.condition in (CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
                     reference = flag_reference(reference, producer.get("cli_option_aliases"), pin.condition)
                 return "\n".join([*lines, reference, *context])
-        if pin.condition in (CliCondition.KEYWORD, CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS):
+        if pin.condition in (CliCondition.KEYWORD, CliCondition.LONG_FLAGS, CliCondition.SHORT_FLAGS,
+                             CliCondition.BASELINE, CliCondition.CANDIDATE):
             raise ValueError("selected producer requires its agent reference")
         lines.extend(["md selects structural objects rather than text lookalikes or guessed line numbers. "
             "Its query results supply exact target addresses or locators for subsequent reads and edits.",
@@ -714,7 +766,8 @@ never inspects the inherited environment, even if live auth exists there.
 
 
 def prepare_native_boundary(workspace: Path, condition: ConditionPin | None,
-                            *, toolkit: dict[str, str], compact_source_commit: str | None = None) -> NativeBoundary:
+                            *, toolkit: dict[str, str], compact_source_commit: str | None = None,
+                            producer_commits: Mapping[str, str] | None = None) -> NativeBoundary:
     """Create controller-private launcher/config and stage only the selected md.
 
 The standalone Python file is a separate boundary because it must run before
@@ -731,7 +784,8 @@ the Bash sandbox without importing agent-writable or third-party Python code.
             raise ValueError("native workspace requires private fixture/scratch directories")
     if toolkit.get("bash") != "/bin/bash" or toolkit.get("sh") != "/bin/sh":
         raise ValueError("native launcher requires verified system Bash/sh")
-    stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit)
+    stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit,
+                    producer_commits=producer_commits)
     control = workspace / "control"
     control.mkdir(mode=0o700)
     for name in ("registry", "config", "config/shell-snapshots"):

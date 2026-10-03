@@ -25,6 +25,7 @@ INTERFACE_TASK_IDS = ("public-tasks", "public-links", "public-frontmatter", "pub
                       "public-section-replacement", "public-toml-field")
 KEYWORD_CONDITIONS = (CliCondition.REDESIGNED.value, CliCondition.KEYWORD.value)
 FLAG_GUIDANCE_CONDITIONS = (CliCondition.LONG_FLAGS.value, CliCondition.SHORT_FLAGS.value)
+DEVELOPMENT_CONDITIONS = (CliCondition.BASELINE.value, CliCondition.CANDIDATE.value)
 KEYWORD_TASK_IDS = ("grammar-filters", "grammar-section", "grammar-checkbox", "grammar-replace",
                     "grammar-frontmatter", "grammar-table-row")
 
@@ -35,7 +36,7 @@ def selected_conditions(value: object) -> tuple[str, ...]:
         raise RecordIntegrityError("invalid selected conditions")
     for inventory in (CONDITIONS, (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value),
                       (CliCondition.NO_MD.value, CliCondition.ORIGINAL_MD.value, CliCondition.CURRENT_COMPACT.value),
-                      INTERFACE_CONDITIONS, KEYWORD_CONDITIONS, FLAG_GUIDANCE_CONDITIONS):
+                      INTERFACE_CONDITIONS, KEYWORD_CONDITIONS, FLAG_GUIDANCE_CONDITIONS, DEVELOPMENT_CONDITIONS):
         if set(value) == set(inventory):
             return inventory
     raise RecordIntegrityError("unsupported selected conditions")
@@ -56,6 +57,15 @@ def canonical_json(value: object) -> str:
 def require_git_revision(value: object) -> None:
     if type(value) is not str or len(value) != 40 or any(c not in "0123456789abcdef" for c in value):
         raise RecordIntegrityError("source selection requires a full lowercase Git commit identity")
+
+
+def producer_bindings(value: object) -> Mapping[str, str]:
+    if not isinstance(value, Mapping) or set(value) != set(DEVELOPMENT_CONDITIONS):
+        raise RecordIntegrityError("development requires explicit baseline/candidate source bindings")
+    bindings = dict(value)
+    for revision in bindings.values():
+        require_git_revision(revision)
+    return MappingProxyType(bindings)
 
 
 @dataclass(frozen=True)
@@ -81,17 +91,30 @@ class CampaignConfig:
     campaign_usd: float
     compact_source_commit: str | None = None
     conditions: tuple[str, ...] = CONDITIONS
+    study_mode: str | None = field(default=None, metadata={"omit_if_none": True})
+    producer_commits: Mapping[str, str] | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         from bench.command_policy import ClaudeRunner, ToolGuidance
         ToolGuidance(self.guidance)
         inventory = selected_conditions(self.conditions)
+        if self.study_mode not in (None, "development"):
+            raise RecordIntegrityError("unsupported development study mode")
+        if self.development_study:
+            if inventory != DEVELOPMENT_CONDITIONS or self.compact_source_commit is not None:
+                raise RecordIntegrityError("development requires paired roles without the compact override")
+            object.__setattr__(self, "producer_commits", producer_bindings(self.producer_commits))
+            if self.guidance != "reference" or self.retry_allowance != 0:
+                raise RecordIntegrityError("development requires reference guidance and zero retries")
+        elif inventory == DEVELOPMENT_CONDITIONS or self.producer_commits is not None:
+            raise RecordIntegrityError("development bindings require explicit development mode")
         if self.compact_source_commit is not None:
             require_git_revision(self.compact_source_commit)
         if (type(self.task_ids) is not tuple or not self.task_ids or
             any(type(task) is not str for task in self.task_ids) or
             len(set(self.task_ids)) != len(self.task_ids) or
-            (not self.core_study and any(task not in ("T1", "T2", "T10", "T21", "cli-canary", *INTERFACE_TASK_IDS, *KEYWORD_TASK_IDS) for task in self.task_ids)) or
+            (self.development_study and any(task not in (*CORE_TASK_IDS, "cli-canary") for task in self.task_ids)) or
+            (not self.core_study and not self.development_study and any(task not in ("T1", "T2", "T10", "T21", "cli-canary", *INTERFACE_TASK_IDS, *KEYWORD_TASK_IDS) for task in self.task_ids)) or
             ("cli-canary" in self.task_ids and self.task_ids != ("cli-canary",)) or
             (self.core_study and (type(self.repetitions) is not int or self.repetitions != 5))):
             raise RecordIntegrityError("unsupported configured task scope")
@@ -138,7 +161,7 @@ class CampaignConfig:
     @classmethod
     def from_dict(cls, raw: object) -> CampaignConfig:
         expected = {entry.name for entry in fields(cls)}
-        if (type(raw) is not dict or not expected - {"compact_source_commit", "conditions"} <= set(raw)
+        if (type(raw) is not dict or not expected - {"compact_source_commit", "conditions", "study_mode", "producer_commits"} <= set(raw)
                 or not set(raw) <= expected):
             raise RecordIntegrityError("missing/unknown campaign config fields")
         payload = dict(raw)
@@ -152,8 +175,12 @@ class CampaignConfig:
 
     @property
     def core_study(self) -> bool:
-        return (type(self.task_ids) is tuple and all(type(task) is str for task in self.task_ids)
+        return (not self.development_study and type(self.task_ids) is tuple and all(type(task) is str for task in self.task_ids)
                 and set(self.task_ids) == set(CORE_TASK_IDS))
+
+    @property
+    def development_study(self) -> bool:
+        return self.study_mode == "development"
 
     @property
     def interface_diagnostic(self) -> bool:
@@ -172,6 +199,8 @@ class CampaignConfig:
 
     @property
     def phase(self) -> str:
+        if self.development_study:
+            return "canary" if self.task_ids == ("cli-canary",) else "development"
         if self.core_study:
             return "core_study"
         if self.interface_diagnostic:
@@ -205,6 +234,9 @@ class CorePreparationConsent:
             len(self.task_ids) != len(CORE_TASK_IDS) or set(self.task_ids) != set(CORE_TASK_IDS) or
             self.prior_exposure_acknowledged is not True):
             raise RecordIntegrityError("core preparation requires exact scope and exposure acknowledgment")
+        self._validate_locations()
+
+    def _validate_locations(self) -> None:
         if (not isinstance(self.corpus_objects, Mapping) or set(self.corpus_objects) != set(CORPUS_PATHS)):
             raise RecordIntegrityError("explicit corpus object identities required")
         for revision in (self.source_commit, *self.corpus_objects.values()):
@@ -235,6 +267,35 @@ class CorePreparationConsent:
                 raise RecordIntegrityError("invalid preparation consent list")
             payload[field_name] = tuple(payload[field_name])
         return cls(**payload)
+
+
+@dataclass(frozen=True)
+class DevelopmentPreparationConsent(CorePreparationConsent):
+    """Read consent for a declared exposed subset; never a core-study grant."""
+
+    action: str = "prepare_development_corpus"
+    schema: str = "mdtools.development-preparation-consent"
+
+    def __post_init__(self) -> None:
+        require_text(self.approval_quote, "explicit preparation approval quote")
+        if self.action != "prepare_development_corpus" or self.schema != "mdtools.development-preparation-consent":
+            raise RecordIntegrityError("unknown development preparation consent")
+        if (type(self.task_ids) is not tuple or not self.task_ids or
+                any(type(task) is not str or task not in CORE_TASK_IDS for task in self.task_ids) or
+                len(set(self.task_ids)) != len(self.task_ids) or self.prior_exposure_acknowledged is not True):
+            raise RecordIntegrityError("development consent requires an exact exposed task subset")
+        self._validate_locations()
+
+    def assert_scope(self, config: CampaignConfig) -> None:
+        if (not config.development_study or config.source_root != self.source_root or
+                config.output_root not in self.output_roots or set(config.task_ids) != set(self.task_ids)):
+            raise RecordIntegrityError("development consent does not match source, scope or destination")
+
+
+def preparation_consent_from_dict(raw: object) -> CorePreparationConsent:
+    if type(raw) is dict and raw.get("action") == "prepare_development_corpus":
+        return DevelopmentPreparationConsent.from_dict(raw)
+    return CorePreparationConsent.from_dict(raw)
 
 
 @dataclass(frozen=True)
@@ -386,10 +447,13 @@ class CampaignSpec:
     core_study: bool = False
     schema: str = SCHEMA
     record: str = "campaign_spec"
+    study_mode: str | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         if self.schema != SCHEMA or self.record != "campaign_spec" or type(self.core_study) is not bool:
             raise RecordIntegrityError("unknown campaign schema")
+        if self.study_mode not in (None, "development") or (self.core_study and self.development_study):
+            raise RecordIntegrityError("invalid development campaign mode")
         if not isinstance(self.members, Mapping) or not self.members:
             raise RecordIntegrityError("campaign requires checked members")
         members = dict(self.members)
@@ -421,6 +485,19 @@ class CampaignSpec:
         tasks = {entry[0] for entry in self.schedule}
         repetitions = {entry[2] for entry in self.schedule}
         conditions = self.conditions
+        if (conditions == DEVELOPMENT_CONDITIONS) != self.development_study:
+            raise RecordIntegrityError("development roles require explicit campaign mode")
+        if self.development_study:
+            if (not (tasks <= set(CORE_TASK_IDS) or tasks == {"cli-canary"}) or self.prefix_length != 0 or
+                    any(member.retry_allowance != 0 for member in members.values())):
+                raise RecordIntegrityError("development campaign requires declared tasks and zero retries")
+            for role in conditions:
+                selected = [members[self.member_name(task, role)] for task in tasks]
+                sources = {member.condition_source_commit for member in selected}
+                binaries = {member.condition_binary_sha256 for member in selected}
+                identities = {member.condition_sha256 for member in selected}
+                if None in sources or None in binaries or None in identities or len(sources) != 1 or len(binaries) != 1 or len(identities) != 1:
+                    raise RecordIntegrityError("development role requires one explicit producer across tasks")
         width = len(conditions)
         if sorted(repetitions) != list(range(len(repetitions))) or set(self.schedule) != {
                 (task, condition, repetition) for task in tasks for condition in conditions for repetition in repetitions}:
@@ -466,6 +543,17 @@ class CampaignSpec:
     def conditions(self) -> tuple[str, ...]:
         return selected_conditions(tuple(dict.fromkeys(entry[1] for entry in self.schedule)))
 
+    @property
+    def development_study(self) -> bool:
+        return self.study_mode == "development"
+
+    @property
+    def producer_commits(self) -> Mapping[str, str]:
+        if not self.development_study:
+            return MappingProxyType({})
+        return producer_bindings({condition: self.members[self.member_name(self.schedule[0][0], condition)].condition_source_commit
+                                  for condition in self.conditions})
+
     @staticmethod
     def member_name(task_id: str, condition: str) -> str:
         require_artifact_path(task_id)
@@ -473,11 +561,14 @@ class CampaignSpec:
 
     @cached_property
     def identity(self) -> str:
-        return sha256_text(canonical_json({"schema": self.schema, "record": self.record,
+        content = {"schema": self.schema, "record": self.record,
             "members": {name: spec.identity for name, spec in self.members.items()},
             "schedule": self.schedule, "prefix_length": self.prefix_length,
             "grant_usd": self.grant_usd, "reservation_usd": self.reservation_usd,
-            "core_study": self.core_study}))
+            "core_study": self.core_study}
+        if self.study_mode is not None:
+            content["study_mode"] = self.study_mode
+        return sha256_text(canonical_json(content))
 
     def retry_allowance(self, trial: tuple[str, str, str, int]) -> int:
         self.assert_trial(trial)
@@ -494,7 +585,8 @@ class CampaignSpec:
 
     @classmethod
     def from_dict(cls, raw: object) -> CampaignSpec:
-        if type(raw) is not dict or set(raw) != {f.name for f in fields(cls)} or type(raw.get("members")) is not dict or type(raw.get("schedule")) is not list:
+        expected = {f.name for f in fields(cls)}
+        if type(raw) is not dict or not expected - {"study_mode"} <= set(raw) <= expected or type(raw.get("members")) is not dict or type(raw.get("schedule")) is not list:
             raise RecordIntegrityError("missing/unknown campaign fields")
         payload = dict(raw)
         payload["members"] = {name: ExperimentSpec.from_dict(spec) for name, spec in payload["members"].items()}
@@ -560,13 +652,17 @@ class LiveRunGrant:
         require_text(self.thinking_policy, "granted thinking policy")
         if self.effort is not None:
             require_text(self.effort, "granted effort")
-        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
+        if self.phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic", "development"):
             raise RecordIntegrityError("unknown live phase")
         if type(self.task_ids) is not tuple or not self.task_ids or any(type(task) is not str for task in self.task_ids) or len(set(self.task_ids)) != len(self.task_ids):
             raise RecordIntegrityError("explicit granted task IDs required")
         for task in self.task_ids:
             require_artifact_path(task)
         selected_conditions(self.conditions)
+        if selected_conditions(self.conditions) == DEVELOPMENT_CONDITIONS and self.phase not in ("canary", "development"):
+            raise RecordIntegrityError("development roles require their own live phase")
+        if self.phase == "development" and selected_conditions(self.conditions) != DEVELOPMENT_CONDITIONS:
+            raise RecordIntegrityError("development phase requires its paired roles")
         if self.phase == "prompt_comparison" and set(self.conditions) != set(CONDITIONS):
             raise RecordIntegrityError("prompt comparison requires its three-condition design")
         if type(self.repetitions) is not tuple or not self.repetitions:
@@ -603,6 +699,12 @@ class LiveRunGrant:
         if set(spec.schedule) != schedule:
             raise RecordIntegrityError("live grant trial scope mismatch")
         core_ids = set(CORE_TASK_IDS)
+        if spec.development_study:
+            expected_phase = "canary" if set(self.task_ids) == {"cli-canary"} else "development"
+            if self.phase != expected_phase:
+                raise RecordIntegrityError("development grant phase mismatch")
+        elif self.phase == "development":
+            raise RecordIntegrityError("development grant requires a development campaign")
         if self.phase == "canary":
             if len(self.task_ids) != 1 or set(self.task_ids) & core_ids or self.repetitions != (0,) or self.max_attempts != len(self.conditions) or spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values()):
                 raise RecordIntegrityError("canary grant requires one synthetic trial per condition and zero retries")
@@ -622,8 +724,14 @@ class LiveRunGrant:
                     self.repetitions != (0, 1) or self.max_attempts != 2 * len(KEYWORD_TASK_IDS) * len(inventory) or
                     spec.core_study or any(member.retry_allowance != 0 for member in spec.members.values())):
                 raise RecordIntegrityError("grammar diagnostic grant requires the complete public zero-retry grid")
-        elif not spec.core_study or set(self.task_ids) != core_ids or self.repetitions != tuple(range(5)) or not self.core_contract_risk_acknowledged:
-            raise RecordIntegrityError("core grant requires all selected core trials and explicit T14/T23 contract-risk acknowledgment")
+        elif self.phase == "development":
+            if (not set(self.task_ids) <= core_ids or spec.conditions != DEVELOPMENT_CONDITIONS or
+                    self.repetitions != tuple(range(len(self.repetitions))) or
+                    self.max_attempts != len(spec.schedule) or any(member.retry_allowance != 0 for member in spec.members.values())):
+                raise RecordIntegrityError("development grant requires its exact zero-retry grid")
+        elif self.phase == "core_study":
+            if not spec.core_study or set(self.task_ids) != core_ids or self.repetitions != tuple(range(5)) or not self.core_contract_risk_acknowledged:
+                raise RecordIntegrityError("core grant requires all selected core trials and explicit T14/T23 contract-risk acknowledgment")
         maximum = len(spec.schedule) + sum(spec.retry_allowance((spec.identity, *entry)) for entry in spec.schedule)
         if self.max_attempts > maximum:
             raise RecordIntegrityError("grant attempts exceed frozen retry policy")

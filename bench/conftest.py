@@ -10,9 +10,33 @@ import shutil
 import pytest
 
 from bench.command_policy import CliCondition, ConditionPin, build_pinned_condition, verify_condition
+from bench.manifest import canonical_json, sha256_text
 
 # Preserved controller exports are evidence, not this checkout's test sources.
 collect_ignore = ["results"]
+
+
+@pytest.fixture(scope="session")
+def development_pins(tmp_path_factory: pytest.TempPathFactory, redesigned_pin, flag_pins) -> dict[str, ConditionPin]:
+    """Independent role receipts over two already verified native producers."""
+    from bench.command_policy import tomllib
+    root = tmp_path_factory.mktemp("development-producers")
+    pins = {}
+    for role, original in (("baseline", redesigned_pin), ("candidate", flag_pins["long-flags"])):
+        directory = root / role
+        directory.mkdir()
+        evidence = Path(original.schema_path)
+        build = json.loads(evidence.with_name("build.json").read_bytes())
+        package = tomllib.loads((evidence.parent / "source/Cargo.toml").read_text())["package"]
+        build["package_version"] = package["version"]
+        (directory / "build.json").write_text(canonical_json(build))
+        shutil.copyfile(evidence, directory / "schema.json")
+        pins[role] = replace(original, condition=CliCondition(role), schema_path=str(directory / "schema.json"),
+                             build_sha256=sha256_text(canonical_json(build)))
+    sources = {role: pin.source_commit for role, pin in pins.items()}
+    for pin in pins.values():
+        verify_condition(pin, producer_commits=sources)
+    return pins
 
 
 @pytest.fixture(scope="session")

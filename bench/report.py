@@ -170,6 +170,10 @@ def report_campaign(bundles: Sequence[Path]) -> dict[str, object]:
     summary.update({"backend": configuration.backend, "requested_model": configuration.requested_model,
                     "effort": configuration.effort, "thinking_policy": configuration.thinking_policy})
     summary.update(metadata)
+    if spec.development_study:
+        summary.update(study_mode="development", producer_commits=dict(spec.producer_commits),
+                       fresh_validation=False)
+        summary["limits"].append("Declared development scope is not fresh validation or the original full benchmark.")
     summary["source_mismatches"] = mismatches
     formats = {condition: {} for condition in spec.conditions}
     by_name = {campaign_attempt_name(result.key): result for result in results}

@@ -34,8 +34,9 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
-from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
-    CorePreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json, sha256_file, sha256_text, serial_schedule, selected_conditions)
+from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
+    CorePreparationConsent, DevelopmentPreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json,
+    preparation_consent_from_dict, sha256_file, sha256_text, serial_schedule, selected_conditions)
 from bench.neutral_scorer import (GRADER_VERSION, SubmissionFormat, StructuralDiffPolicy,
     answer_instructions, answer_policy_snapshot, grade_submission, validate_expected, validate_policy)
 from bench.trial_records import (SCHEMA, CONDITIONS, AttemptKey, AttemptStart, AttemptResult,
@@ -349,13 +350,13 @@ def _overlaps(left: Path, right: Path) -> bool:
 
 
 def build_prompt(task: BenchTask, *, condition: ConditionPin | None = None,
-                 guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None) -> str:
+                 guidance: ToolGuidance = ToolGuidance.FULL_HELP, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> str:
     """Task text and relative references only; never preload input or expected bytes."""
     guidance = ToolGuidance(guidance)
     contract = (f"TASK: {task.description}\nINPUT FILES: {json.dumps(task.input_files)}\n"
             f"SUPPORT FILES: {json.dumps(task.support_files or [])}\n"
             f"OUTPUT: {answer_instructions(task.scorer, artifact=task.expected_artifact)}\n")
-    return contract if condition is None else contract + "\nTOOLS:\n" + tool_reference(condition, guidance=guidance, compact_source_commit=compact_source_commit) + "\n"
+    return contract if condition is None else contract + "\nTOOLS:\n" + tool_reference(condition, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits) + "\n"
 
 
 @dataclass(frozen=True)
@@ -413,8 +414,8 @@ class ExampleRecord(TypedDict):
 
 
 def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
-                 stdin: bytes, output: Path, measure: bool = False, compact_source_commit: str | None = None) -> CliInvocation:
-    verify_condition(pin, compact_source_commit=compact_source_commit)
+                 stdin: bytes, output: Path, measure: bool = False, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> CliInvocation:
+    verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     effective = [str(Path(pin.executable).resolve(strict=True)), *argv]
     usage_path = output / "usage.jsonl"
@@ -459,9 +460,9 @@ def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
 
 
 def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
-                     *, output: Path, compact_source_commit: str | None = None) -> ReplayRecord:
+                     *, output: Path, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> ReplayRecord:
     """Replay one identical read request, differing only by global --json."""
-    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     if pin.condition != CliCondition.CURRENT_COMPACT:
         raise ValueError("replay requires the pinned current binary")
     if compact != full:
@@ -490,7 +491,7 @@ def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
         if document.read_bytes() != compact.document:
             raise ValueError("replay fixture changed before invocation")
         records.append(_capture_cli(pin, argv, cwd=output, stdin=compact.stdin,
-                                   output=output / name, measure=True, compact_source_commit=compact_source_commit))
+                                   output=output / name, measure=True, compact_source_commit=compact_source_commit, producer_commits=producer_commits))
         if document.read_bytes() != compact.document:
             raise ValueError("read replay changed fixture bytes")
     if records[0]["exit_code"] != records[1]["exit_code"]:
@@ -513,9 +514,9 @@ def replay_read_pair(pin: ConditionPin, compact: ReadRequest, full: ReadRequest,
     return record
 
 
-def exercise_cli_examples(pin: ConditionPin, *, output: Path, compact_source_commit: str | None = None) -> ExampleRecord:
+def exercise_cli_examples(pin: ConditionPin, *, output: Path, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> ExampleRecord:
     """Execute the documented controller recipes on disposable synthetic Markdown."""
-    commands = verify_condition(pin, compact_source_commit=compact_source_commit)
+    commands = verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     output = _root(output)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     filename = 'document with "quotes".md'
@@ -525,7 +526,7 @@ def exercise_cli_examples(pin: ConditionPin, *, output: Path, compact_source_com
     invocations: list[CliInvocation] = []
     def run(argv: Sequence[str], stdin: bytes = b"") -> CliInvocation:
         record = _capture_cli(pin, argv, cwd=output, stdin=stdin,
-            output=output / f"example-{len(invocations):02d}", compact_source_commit=compact_source_commit)
+            output=output / f"example-{len(invocations):02d}", compact_source_commit=compact_source_commit, producer_commits=producer_commits)
         invocations.append(record)
         return record
     if pin.condition == CliCondition.NO_MD:
@@ -1043,7 +1044,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
               retry_allowance: int = 1,
               claude: ClaudeRunner | None = None,
               guidance: ToolGuidance = ToolGuidance.FULL_HELP,
-              compact_source_commit: str | None = None) -> PreparedAgent:
+              compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> PreparedAgent:
     """Validate and hash every behavior input without creating state or spawning."""
     guidance = ToolGuidance(guidance)
     if claude is not None:
@@ -1079,7 +1080,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
            (fixture_root / reference).stat().st_dev == expected_stat.st_dev for reference in references):
         raise ValueError("expected source aliases a worker input")
     toolkit = resolve_toolkit() if condition is not None or claude is not None else {}
-    prompt = build_prompt(task, condition=condition, guidance=guidance, compact_source_commit=compact_source_commit)
+    prompt = build_prompt(task, condition=condition, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     spec = ExperimentSpec(claude.backend if claude else "synthetic", sha256_text(canonical_json(asdict(task))),
         sha256_text(prompt), {name: hashlib.sha256(sources[name]).hexdigest() for name in task.input_files},
         hashlib.sha256(expected).hexdigest(), tuple(argv), sha256_file(argv[0]),
@@ -1190,7 +1191,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
               live_grant: LiveRunGrant | None = None,
               prerequisite_bundle: Path | None = None,
               guidance: ToolGuidance = ToolGuidance.FULL_HELP,
-              compact_source_commit: str | None = None) -> AttemptResult:
+              compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> AttemptResult:
     """Run checked synthetic argv, retaining final evidence and immutable records.
 
     Campaign keys are admitted only after their constituent content identity
@@ -1199,7 +1200,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     prepared = prepare_agent(task, fixture_root=fixture_root, expected_root=expected_root,
         command=command, results_dir=results_dir, runner=runner, timeout_seconds=timeout_seconds,
         condition=condition, event_format=event_format, retry_allowance=retry_allowance,
-        claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
+        claude=claude, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     spec, argv, sources, expected, expected_stdout, prompt, toolkit, results_dir = (
         prepared.spec, prepared.argv, prepared.sources, prepared.expected, prepared.expected_stdout,
         prepared.prompt, prepared.toolkit, prepared.results_dir)
@@ -1265,7 +1266,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
             _write_private(worker / reference, content)
         child_env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(scratch),
                      "LANG": "C.UTF-8", "LC_ALL": "C", "PYTHONNOUSERSITE": "1"}
-        boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit, compact_source_commit=compact_source_commit) if claude else None
+        boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit, compact_source_commit=compact_source_commit, producer_commits=producer_commits) if claude else None
         if boundary is not None:
             boundary.verify()
             child_env = boundary.parent_environment(claude)
@@ -1273,7 +1274,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
                 reference = "workspace/control/" + name
                 artifacts[reference] = sha256_file(results_dir / reference)
         elif condition is not None:
-            stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit)
+            stage_condition(condition, workspace / "bin", toolkit=toolkit, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
             child_env["PATH"] = str(workspace / "bin")
         try:
             if claude is not None and claude.backend == "claude_cli":
@@ -1375,13 +1376,13 @@ def campaign_attempt_name(key: AttemptKey) -> str:
 def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_root: Path,
                     command: Sequence[str], results_dir: Path,
                     conditions: Mapping[str, ConditionPin], repetitions: int = 5,
-                    seed: int = 1729, core_study: bool = False,
+                    seed: int = 1729, core_study: bool = False, study_mode: str | None = None,
                     event_format: str = "text", timeout_seconds: float = 10,
                     retry_allowance: int = 1, grant_usd: float | None = None,
                     reservation_usd: float | None = None,
                     claude: ClaudeRunner | None = None,
                     guidance: ToolGuidance = ToolGuidance.FULL_HELP,
-                    compact_source_commit: str | None = None) -> CampaignSpec:
+                    compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> CampaignSpec:
     """Freeze trusted synthetic task content and exact condition/schedule inputs.
 
     No corpus discovery, provider call or launch authority is provided here.
@@ -1397,9 +1398,10 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
         for condition, pin in conditions.items():
             prepared = prepare_agent(task, fixture_root=fixture_root, expected_root=expected_root,
                 command=command, results_dir=results_dir, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
+                timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
             members[CampaignSpec.member_name(task.id, condition)] = prepared.spec
-    return CampaignSpec(members, schedule, 2 * len(inventory) if core_study else 0, grant_usd, reservation_usd, core_study)
+    return CampaignSpec(members, schedule, 2 * len(inventory) if core_study else 0, grant_usd, reservation_usd, core_study,
+                        study_mode=study_mode)
 
 
 def _load_campaign(directory: Path) -> CampaignSpec:
@@ -1464,7 +1466,7 @@ def _assert_live_prerequisite(grant: LiveRunGrant, bundle: Path | None, spec: Ca
 def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
                         prerequisite_experiment_id: str | None) -> None:
     """Validate evidence without constructing or supplying launch authority."""
-    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
+    if phase not in ("canary", "public_pilot", "core_study", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic", "development"):
         raise RecordIntegrityError("unknown prerequisite phase")
     if phase == "canary":
         if bundle is not None:
@@ -1480,12 +1482,13 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
     from bench.report import trial_views
     views = trial_views(tuple((prior.identity, *entry) for entry in prior.schedule), starts, results, campaign=prior)
     prior_ids = {entry[0] for entry in prior.schedule}
-    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic"):
+    if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic", "development"):
         if len(prior_ids) != 1 or prior_ids & set(CORE_TASK_IDS) or len(views) != len(spec.conditions) or len(starts) != len(spec.conditions) or any(
                 member.retry_allowance != 0 for member in prior.members.values()) or any(not view.workflow_success for view in views):
             raise RecordIntegrityError("public pilot requires one successful zero-retry canary per condition")
-    elif prior_ids != {"T1", "T2", "T10"} or len(views) != 3 * len(spec.conditions):
-        raise RecordIntegrityError("core study requires the separate complete public pilot")
+    elif phase == "core_study":
+        if prior_ids != {"T1", "T2", "T10"} or len(views) != 3 * len(spec.conditions):
+            raise RecordIntegrityError("core study requires the separate complete public pilot")
     if any(view.disposition.kind not in ("succeeded", "task_failed", "operational_failed") for view in views) or any(
             result.usage.estimated_usd is None for result in results) or len(results) != len(starts):
         raise RecordIntegrityError("live prerequisite completion/cost is unresolved")
@@ -1501,7 +1504,7 @@ def assert_prerequisite(spec: CampaignSpec, *, phase: str, bundle: Path | None,
             if getattr(previous, field) != getattr(current, field):
                 raise RecordIntegrityError("live prerequisite runner/model/condition content mismatch")
     prior_grant, _ = load_authorization_evidence(_root(bundle), prior)
-    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic") else "public_pilot"):
+    if prior_grant.phase != ("canary" if phase in ("public_pilot", "prompt_comparison", "interface_diagnostic", "keyword_diagnostic", "flag_guidance_diagnostic", "development") else "public_pilot"):
         raise RecordIntegrityError("live prerequisite requires its admitted phase grant")
     from bench.agg_util import can_reserve_estimated_usd, estimated_usd_total
     if len(starts) > prior_grant.max_attempts or not can_reserve_estimated_usd(float(estimated_usd_total(results)), 0, prior_grant.campaign_usd) or any(
@@ -1534,7 +1537,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                  live_grant: LiveRunGrant | None = None,
                  prerequisite_bundle: Path | None = None,
                  guidance: ToolGuidance = ToolGuidance.FULL_HELP,
-                 compact_source_commit: str | None = None,
+                 compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None,
                  _executor: Callable[[AttemptKey, Sequence[tuple[AttemptStart, AttemptResult]], Path], AttemptResult] | None = None) -> dict[str, object]:
     """Serial campaign under one whole-run filesystem lock and explicit admission.
 
@@ -1601,7 +1604,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                 raise RecordIntegrityError("campaign condition pin changed")
             prepared = prepare_agent(by_task[task_id], fixture_root=fixture_root, expected_root=expected_root,
                 command=command, results_dir=directory, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit)
+                timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
             spec.assert_member(AttemptKey(spec.identity, *entry, 0), prepared.spec)
         from bench.report import report_campaign
         launched = 0
@@ -1624,7 +1627,7 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
                     event_format=event_format, timeout_seconds=timeout_seconds,
                     retry_allowance=member.retry_allowance, attempt_key=key, prior_attempts=prior, campaign=spec,
                     _campaign_lock=lock, claude=claude, live_grant=live_grant, prerequisite_bundle=prerequisite_bundle,
-                    guidance=guidance, compact_source_commit=compact_source_commit)
+                    guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
             else:
                 _executor(key, prior, path)
             launched += 1
@@ -1656,14 +1659,15 @@ def offline_exercise(results_dir: Path) -> AttemptResult:
             command=[str(Path(sys.executable).resolve()), "-I", "-c", script], results_dir=results_dir)
 
 
-def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = None,
+def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None,
                         conditions: tuple[str, ...] = CONDITIONS) -> dict[str, ConditionPin]:
     """Load only the declared producers; never fall back to installed md."""
     pins = {}
     directories = {CliCondition.LEGACY: "legacy", CliCondition.CURRENT_COMPACT: "current",
                    CliCondition.ORIGINAL_MD: "original", CliCondition.REDESIGNED: "redesigned",
                    CliCondition.KEYWORD: "keyword", CliCondition.LONG_FLAGS: "long-flags",
-                   CliCondition.SHORT_FLAGS: "short-flags"}
+                   CliCondition.SHORT_FLAGS: "short-flags", CliCondition.BASELINE: "baseline",
+                   CliCondition.CANDIDATE: "candidate"}
     for value in selected_conditions(conditions):
         condition = CliCondition(value)
         if condition == CliCondition.NO_MD:
@@ -1674,7 +1678,7 @@ def load_condition_pins(pin_root: Path, *, compact_source_commit: str | None = N
             raise RecordIntegrityError("malformed condition pin")
         payload["condition"] = CliCondition(payload["condition"])
         pin = ConditionPin(**payload)
-        verify_condition(pin, compact_source_commit=compact_source_commit)
+        verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
         if pin.condition != condition:
             raise RecordIntegrityError("wrong explicit condition pin")
         pins[condition.value] = pin
@@ -1725,8 +1729,9 @@ def _read_core_source(source: Path, consent: CorePreparationConsent, reference: 
 
 
 def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) -> list[BenchTask]:
-    if not isinstance(consent, CorePreparationConsent):
-        raise RecordIntegrityError("core preparation requires explicit controller-read consent")
+    expected_consent = DevelopmentPreparationConsent if config.development_study else CorePreparationConsent
+    if type(consent) is not expected_consent:
+        raise RecordIntegrityError(f"{config.phase} preparation requires explicit controller-read consent")
     consent.assert_scope(config)
     source, output = _root(Path(config.source_root)), _root(Path(config.output_root))
     if output == source or output in source.parents or any(_overlaps(output, source / path) for path in CORPUS_PATHS):
@@ -1749,7 +1754,7 @@ def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) 
             context = "registry"
             if type(row) is not dict or type(row.get("id")) is not str:
                 raise ValueError("invalid task identity")
-            if row["id"] not in CORE_TASK_IDS:
+            if row["id"] not in (config.task_ids if config.development_study else CORE_TASK_IDS):
                 continue
             context = row["id"] + ": task_shape"
             if row["id"] in tasks:
@@ -1762,9 +1767,10 @@ def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) 
             validate_policy(task.scorer, artifact=task.expected_artifact)
             tasks[task.id] = task
         context = "registry: task_inventory"
-        if set(tasks) != set(CORE_TASK_IDS):
+        if set(tasks) != set(config.task_ids if config.development_study else CORE_TASK_IDS):
             raise ValueError("incomplete core corpus")
-        expected_paths = {task.expected_output for task in tasks.values()}
+        expected_paths = {row["expected_output"] for row in rows
+                          if type(row) is dict and type(row.get("expected_output")) is str}
         for task in tasks.values():
             context = task.id + ": worker_references"
             if any(reference in expected_paths and not reference == task.expected_output == task.input_files[0]
@@ -1778,9 +1784,10 @@ def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) 
 
 def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: CorePreparationConsent | None = None) -> tuple[CampaignSpec, list[BenchTask], dict[str, ConditionPin], ClaudeRunner | None]:
     """Package authorized inputs and freeze a proposal; never launch a model."""
-    core_tasks = _core_tasks(config, preparation_consent) if config.core_study else None
-    if not config.core_study and preparation_consent is not None:
-        raise RecordIntegrityError("core consent cannot change public preparation scope")
+    reads_corpus = config.core_study or (config.development_study and config.task_ids != ("cli-canary",))
+    core_tasks = _core_tasks(config, preparation_consent) if reads_corpus else None
+    if not reads_corpus and preparation_consent is not None:
+        raise RecordIntegrityError("corpus consent cannot change public preparation scope")
     root, source = _root(Path(config.output_root)), _root(Path(config.source_root))
     fixtures, expected = root / "inputs", root / "expected"
     if config.task_ids == ("cli-canary",):
@@ -1800,7 +1807,7 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
             for task in tasks for reference in [*task.input_files, *(task.support_files or [])]}
         packaged.update({expected / task.expected_output: read(task.expected_output) for task in tasks})
     if preparation_consent is not None:
-        consent_path = root / "core-preparation-consent.json"
+        consent_path = root / ("development-preparation-consent.json" if config.development_study else "core-preparation-consent.json")
         content = (canonical_json(record_dict(preparation_consent)) + "\n").encode()
         if consent_path.exists():
             if _read_source(root, consent_path.name) != content:
@@ -1813,7 +1820,7 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
                 raise RecordIntegrityError("changed packaged task bytes; new output directory required")
         else:
             _write_private(path, content)
-    conditions = load_condition_pins(Path(config.pin_root), compact_source_commit=config.compact_source_commit,
+    conditions = load_condition_pins(Path(config.pin_root), compact_source_commit=config.compact_source_commit, producer_commits=config.producer_commits,
                                      conditions=config.conditions)
     if CliCondition.NO_MD.value in config.conditions:
         stub = root / "stub"
@@ -1827,10 +1834,10 @@ def prepare_campaign_config(config: CampaignConfig, *, preparation_consent: Core
         config.endpoint, config.model, config.effort, config.thinking_policy, config.max_turns, config.attempt_usd)
     spec = freeze_campaign(tasks, fixture_root=fixtures, expected_root=expected, command=config.command,
         results_dir=root / "campaign", conditions=conditions, repetitions=config.repetitions, seed=config.seed,
-        core_study=config.core_study,
+        core_study=config.core_study, study_mode=config.study_mode,
         timeout_seconds=config.timeout_seconds, retry_allowance=config.retry_allowance,
         grant_usd=config.campaign_usd if runner else None, reservation_usd=config.attempt_usd if runner else None,
-        claude=runner, guidance=ToolGuidance(config.guidance), compact_source_commit=config.compact_source_commit)
+        claude=runner, guidance=ToolGuidance(config.guidance), compact_source_commit=config.compact_source_commit, producer_commits=config.producer_commits)
     return spec, tasks, conditions, runner
 
 
@@ -1885,7 +1892,7 @@ def configured_campaign(config: CampaignConfig, *, prepare_only: bool = False,
         command=config.command, conditions=conditions, results_dir=root / "campaign", claude=runner,
         timeout_seconds=config.timeout_seconds, guidance=ToolGuidance(config.guidance),
         live_grant=live_grant, prerequisite_bundle=prerequisite_bundle, stop_after=stop_after,
-        compact_source_commit=config.compact_source_commit)
+        compact_source_commit=config.compact_source_commit, producer_commits=config.producer_commits)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1900,7 +1907,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--run-comparison", type=Path, help="Run/resume the frozen paired comparison")
     mode.add_argument("--report-comparison", type=Path, help="Regenerate a paired report without launching")
     parser.add_argument("--grant", type=Path, help="Explicit scoped launch consent, never loaded from a result bundle")
-    parser.add_argument("--preparation-consent", type=Path, help="Explicit controller-read permission for the complete core corpus; never launch permission")
+    parser.add_argument("--preparation-consent", type=Path, help="Explicit controller-read permission for a declared core/development corpus; never launch permission")
     parser.add_argument("--prerequisite-bundle", type=Path, help="Independently checked earlier campaign")
     parser.add_argument("--pin-root", type=Path, help="Explicit legacy/current pin receipts; no installed md fallback")
     parser.add_argument("--stop-after", type=int, help="Stop synthetic campaign after this many new trials; resume with identical inputs")
@@ -1942,7 +1949,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config = CampaignConfig.from_dict(decode_record_json(_read_source(_root(path.parent), path.name)))
             grant = None if args.grant is None else LiveRunGrant.from_dict(decode_record_json(
                 _read_source(_root(args.grant.parent), args.grant.name)))
-            consent = None if args.preparation_consent is None else CorePreparationConsent.from_dict(decode_record_json(
+            consent = None if args.preparation_consent is None else preparation_consent_from_dict(decode_record_json(
                 _read_source(_root(args.preparation_consent.parent), args.preparation_consent.name)))
             summary = configured_campaign(config, prepare_only=args.prepare_config is not None,
                 live_grant=grant, prerequisite_bundle=args.prerequisite_bundle, stop_after=args.stop_after,

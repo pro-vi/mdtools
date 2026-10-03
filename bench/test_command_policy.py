@@ -93,6 +93,52 @@ def test_inspection_clears_inherited_environment(monkeypatch: pytest.MonkeyPatch
         "import os; print(os.environ.get('MDTOOLS_INSPECTION_TEST_VALUE', 'absent'))"]) == b"absent\n"
 
 
+def test_development_roles_require_source_bindings_at_every_boundary(development_pins: dict, tmp_path: Path) -> None:
+    from bench.command_policy import ToolGuidance, prepare_native_boundary
+    sources = {role: pin.source_commit for role, pin in development_pins.items()}
+    pin = development_pins["baseline"]
+    for call in (lambda: verify_condition(pin),
+                 lambda: stage_condition(pin, tmp_path / "unbound", toolkit=resolve_toolkit()),
+                 lambda: tool_reference(pin, guidance=ToolGuidance.REFERENCE)):
+        with pytest.raises(ValueError, match="development"):
+            call()
+    assert verify_condition(pin, producer_commits=sources)
+    reference = tool_reference(pin, guidance=ToolGuidance.REFERENCE, producer_commits=sources)
+    assert json.loads(Path(pin.schema_path).read_bytes())["agent_reference"] in reference
+    assert "baseline" not in reference and "candidate" not in reference
+    staged = stage_condition(pin, tmp_path / "bound", toolkit=resolve_toolkit(), producer_commits=sources)
+    assert staged.content_identity == pin.content_identity
+    assert verify_condition(staged, producer_commits=sources)
+    for changes in ({"baseline": sources["candidate"], "candidate": sources["baseline"]}, {}):
+        with pytest.raises(ValueError):
+            verify_condition(pin, producer_commits=changes)
+    with pytest.raises(ValueError, match="compact override"):
+        verify_condition(pin, producer_commits=sources, compact_source_commit=pin.source_commit)
+    if sys.platform == "darwin":
+        workspace = tmp_path / "native-development"
+        workspace.mkdir(mode=0o700)
+        for name in ("fixtures", "scratch"):
+            (workspace / name).mkdir(mode=0o700)
+        prepare_native_boundary(workspace, pin, toolkit=resolve_toolkit(), producer_commits=sources).verify()
+
+
+@pytest.mark.parametrize("field,expected", [("source_commit", "build source commit"), ("package_version", "pinned package version")])
+def test_development_build_has_no_historical_receipt_fallback(development_pins: dict, tmp_path: Path,
+                                                           field: str, expected: str) -> None:
+    from bench.manifest import canonical_json, sha256_text
+    import shutil
+    pin = development_pins["baseline"]
+    sources = {role: value.source_commit for role, value in development_pins.items()}
+    schema = Path(pin.schema_path)
+    build = json.loads(schema.with_name("build.json").read_bytes())
+    build.pop(field)
+    (tmp_path / "build.json").write_text(canonical_json(build))
+    shutil.copyfile(schema, tmp_path / "schema.json")
+    forged = replace(pin, schema_path=str(tmp_path / "schema.json"), build_sha256=sha256_text(canonical_json(build)))
+    with pytest.raises(ValueError, match=expected):
+        verify_condition(forged, producer_commits=sources)
+
+
 def test_redesigned_pin_and_producer_reference_are_explicit(redesigned_pin, original_pin, candidate_pin) -> None:
     import hashlib
     from bench.command_policy import ToolGuidance, SOURCE_PINS

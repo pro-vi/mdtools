@@ -48,6 +48,139 @@ def config(tmp_path: Path, cli_pins: dict) -> CampaignConfig:
         max_turns=12, retry_allowance=0, attempt_usd=0.25, campaign_usd=2.25)
 
 
+def test_development_config_requires_explicit_roles_and_bindings(config: CampaignConfig) -> None:
+    selected = replace(config, task_ids=("T9", "T22"), conditions=("baseline", "candidate"),
+        study_mode="development", producer_commits={"baseline": "1"*40, "candidate": "2"*40},
+        guidance="reference", repetitions=4)
+    assert selected.phase == "development" and not selected.core_study
+    assert CampaignConfig.from_dict(record_dict(selected)) == selected
+    for changes in ({"study_mode": None}, {"producer_commits": None},
+                    {"producer_commits": {"baseline": "1"*40}}, {"conditions": ("no-md", "original-md")},
+                    {"compact_source_commit": "3"*40}, {"guidance": "full_help"}, {"retry_allowance": 1}):
+        with pytest.raises(RecordIntegrityError, match="development"):
+            replace(selected, **changes)
+    with pytest.raises(TypeError):
+        selected.producer_commits["baseline"] = "3"*40
+    core_sized = replace(selected, task_ids=CORE_TASK_IDS)
+    assert not core_sized.core_study and core_sized.phase == "development"
+    assert replace(selected, task_ids=("cli-canary",), repetitions=1).phase == "canary"
+
+
+def test_development_consent_is_separate_and_exact(core_case: tuple) -> None:
+    from bench.manifest import DevelopmentPreparationConsent
+    core, original = core_case
+    selected = replace(core, task_ids=("T9", "T22"), conditions=("baseline", "candidate"),
+        study_mode="development", producer_commits={"baseline": "1"*40, "candidate": "2"*40},
+        guidance="reference", repetitions=4)
+    consent = DevelopmentPreparationConsent(original.approval_quote, original.source_root,
+        original.source_commit, original.corpus_objects, selected.task_ids,
+        original.output_roots, True)
+    assert DevelopmentPreparationConsent.from_dict(record_dict(consent)) == consent
+    consent.assert_scope(selected)
+    with pytest.raises(RecordIntegrityError, match="consent"):
+        original.assert_scope(selected)
+    with pytest.raises(RecordIntegrityError, match="consent"):
+        consent.assert_scope(core)
+    with pytest.raises(RecordIntegrityError, match="consent"):
+        consent.assert_scope(replace(selected, task_ids=("T9",)))
+    with pytest.raises(RecordIntegrityError, match="consent"):
+        consent.assert_scope(replace(selected, output_root=str(Path(selected.output_root).parent / "elsewhere")))
+
+
+@pytest.fixture
+def development_case(core_case: tuple, development_pins: dict, tmp_path: Path) -> tuple:
+    from bench.manifest import DevelopmentPreparationConsent
+    core, original = core_case
+    pins = tmp_path / "development-pins"
+    for role, pin in development_pins.items():
+        directory = pins / role
+        directory.mkdir(parents=True)
+        (directory / "pin.json").write_text(json.dumps(record_dict(pin)))
+    config = replace(core, task_ids=("T9", "T22"), conditions=("baseline", "candidate"),
+        study_mode="development", producer_commits={role: pin.source_commit for role, pin in development_pins.items()},
+        pin_root=str(pins), guidance="reference", repetitions=2,
+        command=(str(Path(sys.executable).resolve()), "-I", "-c",
+            "import hashlib,subprocess; from pathlib import Path; "
+            "print(hashlib.sha256(subprocess.check_output(['md','--json','schema'])).hexdigest()); "
+            "Path('bench/inputs/input.md').write_bytes(b'after\\n')"))
+    consent = DevelopmentPreparationConsent(original.approval_quote, original.source_root,
+        original.source_commit, original.corpus_objects, config.task_ids, original.output_roots, True)
+    return config, consent
+
+
+def test_development_preparation_refuses_before_unconsented_read(development_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _ = development_case
+    def forbidden(*args, **kwargs):
+        pytest.fail("development corpus read without consent")
+    monkeypatch.setattr(harness, "_read_source", forbidden)
+    with pytest.raises(RecordIntegrityError, match="explicit controller-read consent"):
+        harness.configured_campaign(config, prepare_only=True)
+    assert not Path(config.output_root).exists()
+
+
+def test_development_campaign_runs_exact_pair_and_replays(development_case: tuple, development_pins: dict) -> None:
+    from bench.report import report_campaign
+    config, consent = development_case
+    proposal = harness.configured_campaign(config, prepare_only=True, preparation_consent=consent)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert proposal["authorization"] == "not granted"
+    assert spec.development_study and not spec.core_study
+    assert dict(spec.producer_commits) == dict(config.producer_commits)
+    assert len(spec.schedule) == 8 and {t for t, _, _ in spec.schedule} == {"T9", "T22"}
+    assert harness.configured_campaign(config, preparation_consent=consent, stop_after=3)["admission_hold"] == "operator_stop"
+    root = Path(config.output_root) / "campaign"
+    _, starts, results, faults = harness.load_campaign_bundles((root,))
+    assert len(starts) == len(results) == 3 and not faults
+    prior = {path: path.read_bytes() for path in (root / "attempts").glob("*/started.json")}
+    assert len(prior) == 3
+    completed = harness.configured_campaign(config, preparation_consent=consent)
+    assert completed["complete"] and completed["grade_counts"] == {"pass": 8}
+    assert completed["study_mode"] == "development" and not completed["fresh_validation"]
+    assert not completed["core_study_complete"] and len(completed["comparisons"]) == 1
+    assert completed == report_campaign((root,))
+    assert completed == harness.configured_campaign(config, preparation_consent=consent)
+    assert all(path.read_bytes() == payload for path, payload in prior.items())
+    assert len(list((root / "attempts").glob("*/started.json"))) == 8
+    _, _, results, faults = harness.load_campaign_bundles((root,))
+    assert not faults
+    for result in results:
+        actual = (root / "attempts" / harness.campaign_attempt_name(result.key) / "artifacts/stdout.bin").read_text().strip()
+        assert actual == development_pins[result.key.condition].schema_sha256
+    for change in ({"study_mode": None}, {"core_study": True}):
+        with pytest.raises(RecordIntegrityError, match="development"):
+            replace(spec, **change)
+    member = spec.member_name("T9", "baseline")
+    for field, value in (("condition_source_commit", "f"*40), ("condition_binary_sha256", "f"*64),
+                         ("condition_sha256", "f"*64)):
+        with pytest.raises(RecordIntegrityError, match="one explicit producer"):
+            replace(spec, members={**spec.members, member: replace(spec.members[member], **{field: value})})
+
+
+def test_development_full_inventory_is_not_a_core_study(development_case: tuple) -> None:
+    config, consent = development_case
+    selected = replace(config, task_ids=CORE_TASK_IDS, repetitions=4)
+    consent = replace(consent, task_ids=CORE_TASK_IDS)
+    proposal = harness.configured_campaign(selected, prepare_only=True, preparation_consent=consent)
+    spec = harness.CampaignSpec.from_dict(proposal["spec"])
+    assert spec.development_study and not spec.core_study
+    assert len(spec.schedule) == 192 and spec.prefix_length == 0
+
+
+def test_development_only_validates_selected_registry_rows(development_case: tuple) -> None:
+    config, consent = development_case
+    source = Path(config.source_root)
+    registry = source / "bench/tasks/tasks.json"
+    rows = json.loads(registry.read_bytes())
+    rows = [row if row["id"] in config.task_ids else {"id": row["id"], "expected_artifact": "unselected-unknown-contract"} for row in rows]
+    registry.write_text(json.dumps(rows))
+    revision = commit_synthetic_corpus(source)
+    objects = {path: subprocess.check_output(["git", "rev-parse", f"{revision}:{path}"], cwd=source).decode().strip()
+               for path in CORPUS_PATHS}
+    consent = replace(consent, source_commit=revision, corpus_objects=objects)
+    prepared = harness.configured_campaign(config, prepare_only=True, preparation_consent=consent)
+    assert {entry[0] for entry in prepared["spec"]["schedule"]} == set(config.task_ids)
+
+
 def test_config_roundtrip_and_subprocess_prepare_run(config: CampaignConfig, tmp_path: Path) -> None:
     raw = record_dict(config)
     assert CampaignConfig.from_dict(raw) == config

@@ -26,6 +26,8 @@ class CliCondition(str, Enum):
     KEYWORD = "keyword"
     LONG_FLAGS = "long-flags"
     SHORT_FLAGS = "short-flags"
+    BASELINE = "baseline"
+    CANDIDATE = "candidate"
 
 
 # The existing comparison's default inventory is not the set of known labels.
