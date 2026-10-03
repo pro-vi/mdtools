@@ -382,6 +382,8 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         .as_str()
         .expect("producer owns its usage guidance");
     assert!(!reference.contains("--save-snapshot"));
+    assert!(reference.contains("When the task requests JSON, return only the requested JSON value"));
+    assert!(reference.contains("no introduction, explanation, or Markdown fence"));
     for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
         let example = reference
             .lines()
