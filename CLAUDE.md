@@ -1,5 +1,7 @@
 # mdtools contributor notes
 
+E2E map: `bench/E2E.md`.
+
 ## Architecture
 
 - `Document` owns immutable source, parse policy, revision, and one

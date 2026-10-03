@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 from decimal import Decimal
 import fcntl
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -450,3 +451,56 @@ def test_incomplete_initialization_and_symlinked_root_are_not_repaired(research_
 def test_research_grants_reject_unsafe_limits(research_case: dict, changes: dict) -> None:
     with pytest.raises(RecordIntegrityError):
         replace(research_case["grant"],**changes)
+
+
+def local_test_research_cli_scripted_campaign_and_retention(research_case: dict, tmp_path: Path) -> None:
+    """Real preserved CLI, local response fixture, no application-layer mocks."""
+    from bench.test_claude_containment import scripted_provider
+    executable=os.environ.get("MDTOOLS_U5_RUNNER")
+    assert executable,"explicit preserved CLI required; no PATH fallback"
+    case=research_case
+    registry=case["source"]/"bench/tasks/tasks.json"
+    rows=json.loads(registry.read_bytes())
+    for row in rows:
+        row["description"]="CASE "+row["id"]+": "+row["description"]
+    registry.write_text(json.dumps(rows))
+    baseline=case["commit"]()
+    objects={path:subprocess.check_output(["git","rev-parse",f"{baseline}:{path}"],cwd=case["source"]).decode().strip()
+             for path in CORPUS_PATHS}
+    consent=replace(case["spec"].preparation_consent,source_commit=baseline,corpus_objects=objects)
+    def command(request):
+        text=json.dumps(request.get("messages",[]))
+        failed="baseline guide" in text and any(f"CASE {task}:" in text for task in ("T9","T22"))
+        word="wrong" if failed else "after"
+        return "if test -f input.md; then printf 'ready\\n' > input.md; else printf '"+word+"\\n' > bench/inputs/input.md; fi"
+    with scripted_provider(command) as (endpoint,requests):
+        config=replace(case["spec"].config,command=(),claude_executable=executable,endpoint=endpoint,
+            model="claude-haiku-4-5-20251001",thinking_policy="disabled",timeout_seconds=30,
+            producer_commits={"baseline":baseline,"candidate":baseline})
+        spec=research.ResearchSpec.create(config,consent,case["source"],baseline,Path(case["spec"].cargo))
+        grant=research.ResearchGrant(spec.identity,"Synthetic endpoint test only; no live grant.",1,50,2)
+        spec_path,grant_path=tmp_path/"spec.json",tmp_path/"grant.json"
+        spec_path.write_text(canonical_json(record_dict(spec)))
+        grant_path.write_text(canonical_json(record_dict(grant)))
+        changed=candidate(case,"efficient guidance")
+        proposal=tmp_path/"proposal.json"
+        proposal.write_text(json.dumps({"baseline":spec.initial_baseline,"candidate":changed,
+                                       "hypothesis":"Exercise native CLI transport and retained decision."}))
+        entry=[sys.executable,"-I",research.__file__]
+        def invoke(*args):
+            result=subprocess.run([*entry,*args],stdin=subprocess.DEVNULL,capture_output=True,timeout=1800)
+            assert result.returncode==0,result.stderr.decode()+result.stdout.decode()
+            assert not result.stderr
+            return json.loads(result.stdout)
+        assert invoke("init",str(spec_path),"--grant",str(grant_path))["provider_calls"]==0
+        assert invoke("register",str(case["root"]),str(proposal),"--grant",str(grant_path))["provider_calls"]==0
+        finished=invoke("advance",str(case["root"]),"--grant",str(grant_path))
+        assert finished["state"]=="finished" and finished["started_attempts"]==50,finished
+        assert finished["decisions"][0]["verdict"]=="retained",finished
+        assert finished["decisions"][0]["reason"]=="correctness_gain"
+        assert invoke("report",str(case["root"]))==finished
+        assert requests and all(row["model"]==config.model for row in requests)
+        for name in ("canary","assessment"):
+            _,starts,results,faults=harness.load_campaign_bundles((case["root"]/f"iterations/0001/{name}/campaign",))
+            assert not faults and len(starts)==len(results)
+            assert all(result.backend=="synthetic" and not result.live_study_evidence for result in results)

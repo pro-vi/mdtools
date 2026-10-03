@@ -112,6 +112,20 @@ unfinished provider call, switches accounts, enables paid extra usage or creates
 a Goal. All launch authorization remains with the operator.
 
 
+## Offline bounded-research proof
+
+The controller's tests exercise two iterations, 100 unique synthetic starts,
+shared accounting, early rejection, interrupted publication, and independent
+decision replay. A separate native fixture drives the real research CLI through
+50 scripted attempts using preserved Claude Code 2.1.283 and an IPv4 loopback
+response server. It reaches correctness retention and replays the same report;
+every receipt remains labelled synthetic, not live study evidence.
+
+These checks do not demonstrate model quality, subscription routing, native
+manager continuation, or unattended readiness. The manager prompt remains
+unactivated pending separate launch authority and runtime continuation proof.
+See [the E2E map](E2E.md) for the fixture's scope and execution boundaries.
+
 ## Module owners and sources
 
 H is `c93352002e3855527980dbdba0941c8099143e45`; P is

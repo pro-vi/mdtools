@@ -17,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Iterator
+from typing import Callable, Iterator
 
 import pytest
 
@@ -289,7 +289,7 @@ def test_subscription_check_failure_does_not_echo_auth_payload(monkeypatch: pyte
 
 
 @contextmanager
-def scripted_provider(command: str | None) -> Iterator[tuple[str, list[dict[str, object]]]]:
+def scripted_provider(command: str | Callable[[dict[str, object]], str] | None) -> Iterator[tuple[str, list[dict[str, object]]]]:
     observations: list[dict[str, object]] = []
 
     class Provider(BaseHTTPRequestHandler):
@@ -308,10 +308,11 @@ def scripted_provider(command: str | None) -> Iterator[tuple[str, list[dict[str,
                 "tool_errors": [block.get("is_error", False) for block in results],
                 "long_status_example": "--status pending" in json.dumps(request.get("messages", [])),
                 "short_status_example": "-s pending" in json.dumps(request.get("messages", []))})
-            finished = command is None or bool(results)
+            selected_command = command(request) if callable(command) else command
+            finished = selected_command is None or bool(results)
             block = ({"type": "text", "text": "synthetic complete"} if finished else
                      {"type": "tool_use", "id": "opaque:local_probe", "name": "Bash",
-                      "input": {"command": command, "description": "Synthetic native boundary control"}})
+                      "input": {"command": selected_command, "description": "Synthetic native boundary control"}})
             model = request["model"]
             reason = "end_turn" if finished else "tool_use"
             usage = {"input_tokens": 1, "output_tokens": 1}
