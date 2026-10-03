@@ -30,7 +30,7 @@ def goal_message(research_id: str) -> dict:
     return item("message", role="user", content=[{"type": "input_text", "text":
         '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n'
         '<objective>Research '+research_id+'</objective>\n</codex_internal_context>'}],
-        internal_chat_message_metadata_passthrough={"content_item_kinds": ["goal.internal_context"]})
+        internal_chat_message_metadata_passthrough={"content_item_kinds": ["goal.internal_context"], "turn_id": "automatic-turn"})
 
 
 def registration_output(iteration_id: str, call_id: str = "register-second") -> dict:
@@ -105,7 +105,7 @@ def test_native_continuation_binds_exact_decisions_and_turns(continuation_case: 
 @pytest.mark.parametrize("defect", ["manual_message", "manual_event", "missing_metadata", "quoted_goal",
     "wrong_goal", "changed_goal", "paused_goal", "no_turn_end", "same_turn", "delayed_output",
     "missing_call", "wrong_iteration", "nonzero_exit", "unfinished_output", "malformed_tail",
-    "journal_only", "terminal_before_registration"])
+    "journal_only", "terminal_before_registration", "stale_goal_turn", "missing_goal_turn"])
 def test_native_continuation_refuses_missing_or_contradictory_evidence(continuation_case: dict, defect: str) -> None:
     case = continuation_case
     suffix = deepcopy(case["suffix"])
@@ -115,6 +115,10 @@ def test_native_continuation_refuses_missing_or_contradictory_evidence(continuat
         suffix.insert(2, event("user_message", message="continue"))
     elif defect == "missing_metadata":
         suffix[2]["payload"].pop("internal_chat_message_metadata_passthrough")
+    elif defect == "stale_goal_turn":
+        suffix[2]["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = "first-turn"
+    elif defect == "missing_goal_turn":
+        suffix[2]["payload"]["internal_chat_message_metadata_passthrough"].pop("turn_id")
     elif defect == "quoted_goal":
         suffix[2]["payload"]["content"][0]["text"] = "Quoted: "+suffix[2]["payload"]["content"][0]["text"]
     elif defect == "wrong_goal":

@@ -978,6 +978,7 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
                 if kind == "message" and payload.get("role") == "user":
                     metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
                     if (type(metadata) is not dict or metadata.get("content_item_kinds") != ["goal.internal_context"] or
+                            metadata.get("turn_id") != current_turn or
                             type(content) is not list or len(content) != 1 or type(content[0]) is not dict):
                         raise RecordIntegrityError("native continuation contains non-Goal user input")
                     text = content[0].get("text")
