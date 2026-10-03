@@ -13,6 +13,7 @@ from bench import research
 from bench.manifest import canonical_json
 from bench.test_research import candidate, research_case
 from bench.trial_records import RecordIntegrityError
+from bench.trial_records import record_dict
 
 
 THREAD = "11111111-1111-4111-8111-111111111111"
@@ -34,7 +35,7 @@ def goal_message(research_id: str) -> dict:
 
 
 def registration_output(iteration_id: str, call_id: str = "register-second") -> dict:
-    receipt = {"iteration_id": iteration_id, "number": 2, "provider_calls": 0,
+    receipt = {"iteration_id": iteration_id, "number": 2, "created": True, "provider_calls": 0,
                "next_action": "advance with the same supplied grant"}
     return execution_output(receipt, call_id)
 
@@ -76,8 +77,9 @@ def continuation_case(first_iteration_case: dict) -> dict:
     trace = case["trace"]
     checkpoint = research.capture_continuation_checkpoint(case["root"], trace)
     second = candidate(case, "second protected proposal", protected=True)
-    registered = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+    registered, created = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": second, "hypothesis": "Exercise the next manager iteration."}, grant=case["grant"])
+    assert created is True
     final = research.advance_research(case["root"], grant=case["grant"])
     assert final["state"] == "finished" and final["started_attempts"] == 0
     suffix = [event("task_complete", turn_id="first-turn"),
@@ -104,7 +106,8 @@ def test_native_continuation_binds_exact_decisions_and_turns(continuation_case: 
 
 @pytest.mark.parametrize("defect", ["manual_message", "manual_event", "missing_metadata", "quoted_goal",
     "wrong_goal", "changed_goal", "paused_goal", "no_turn_end", "same_turn", "delayed_output",
-    "missing_call", "wrong_iteration", "nonzero_exit", "unfinished_output", "malformed_tail",
+    "missing_call", "wrong_iteration", "nonzero_exit", "unfinished_output", "malformed_proof",
+    "missing_created", "false_created", "numeric_created", "completed_before_report",
     "journal_only", "terminal_before_registration", "stale_goal_turn", "missing_goal_turn"])
 def test_native_continuation_refuses_missing_or_contradictory_evidence(continuation_case: dict, defect: str) -> None:
     case = continuation_case
@@ -137,6 +140,17 @@ def test_native_continuation_refuses_missing_or_contradictory_evidence(continuat
         suffix.pop(3)
     elif defect == "wrong_iteration":
         suffix[4] = registration_output("0"*64)
+    elif defect in ("missing_created", "false_created", "numeric_created"):
+        captured = json.loads(suffix[4]["payload"]["output"][0]["text"])
+        receipt = json.loads(captured["output"])
+        if defect == "missing_created":
+            receipt.pop("created")
+        else:
+            receipt["created"] = False if defect == "false_created" else 1
+        suffix[4] = execution_output(receipt, "register-second")
+    elif defect == "completed_before_report":
+        suffix.insert(5, event("thread_goal_updated", threadId=THREAD, goal={"threadId": THREAD,
+            "createdAt": 1, "status": "complete", "objective": "Research "+case["spec"].identity}))
     elif defect == "journal_only":
         suffix[4] = item("message", role="assistant", content=[{"type": "output_text",
             "text": canonical_json({"iteration_id": case["second_iteration"], "number": 2})}])
@@ -146,10 +160,12 @@ def test_native_continuation_refuses_missing_or_contradictory_evidence(continuat
         capture = json.loads(suffix[-1]["payload"]["output"][0]["text"])
         capture["exit_code"] = 1 if defect == "nonzero_exit" else None
         suffix[-1]["payload"]["output"][0]["text"] = canonical_json(capture)
-    append_trace(case["trace"], suffix)
-    if defect == "malformed_tail":
+    if defect == "malformed_proof":
+        append_trace(case["trace"], suffix[:-1])
         with case["trace"].open("ab") as stream:
             stream.write(b'{"private_sentinel":')
+    else:
+        append_trace(case["trace"], suffix)
     with pytest.raises(RecordIntegrityError) as error:
         research.verify_continuation(case["root"], case["checkpoint"])
     assert "private_sentinel" not in str(error.value)
@@ -237,3 +253,50 @@ def test_checkpoint_metadata_must_replay_from_native_prefix(continuation_case: d
     append_trace(case["trace"], case["suffix"])
     with pytest.raises(RecordIntegrityError, match="checkpoint metadata"):
         research.verify_continuation(case["root"], dict(case["checkpoint"], **{field: value}))
+
+
+def test_idempotent_registration_cannot_prove_automatic_creation(first_iteration_case: dict, tmp_path: Path) -> None:
+    case = first_iteration_case
+    checkpoint = research.capture_continuation_checkpoint(case["root"], case["trace"])
+    second = candidate(case, "second proposal created before automatic turn", protected=True)
+    proposal = tmp_path / "proposal.json"
+    grant = tmp_path / "grant.json"
+    proposal.write_text(canonical_json({"baseline": case["spec"].initial_baseline,
+        "candidate": second, "hypothesis": "Repeat registration must not count as new work."}))
+    grant.write_text(canonical_json(record_dict(case["grant"])))
+    def register() -> dict:
+        result = subprocess.run([sys.executable, "-I", research.__file__, "register", str(case["root"]),
+            str(proposal), "--grant", str(grant)], capture_output=True, timeout=20)
+        assert result.returncode == 0 and not result.stderr
+        return json.loads(result.stdout)
+    before_goal = register()
+    after_goal = register()
+    assert before_goal["iteration_id"] == after_goal["iteration_id"]
+    assert before_goal["created"] is True and after_goal["created"] is False
+    final = research.advance_research(case["root"], grant=case["grant"])
+    append_trace(case["trace"], [item("custom_tool_call", name="exec", call_id="before-goal", input="register"),
+        execution_output(before_goal, "before-goal"), event("task_complete", turn_id="first-turn"),
+        event("task_started", turn_id="automatic-turn"), goal_message(case["spec"].identity),
+        item("custom_tool_call", name="exec", call_id="repeat", input="register"),
+        execution_output(after_goal, "repeat"),
+        item("custom_tool_call", name="exec", call_id="final", input="report"), execution_output(final, "final")])
+    with pytest.raises(RecordIntegrityError, match="missing native continuation"):
+        research.verify_continuation(case["root"], checkpoint)
+
+
+@pytest.mark.parametrize("later", ["complete", "user_message", "turn_aborted", "error", "partial_json"])
+def test_events_after_terminal_receipt_do_not_revoke_continuation(continuation_case: dict, later: str) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"])
+    boundary = case["trace"].stat().st_size
+    if later == "partial_json":
+        with case["trace"].open("ab") as stream:
+            stream.write(b'{"unfinished_later_event":')
+    elif later == "complete":
+        append_trace(case["trace"], [event("thread_goal_updated", threadId=THREAD, goal={
+            "threadId": THREAD, "createdAt": 1, "status": "complete", "objective": "Research "+case["spec"].identity})])
+    else:
+        append_trace(case["trace"], [event(later, turn_id="automatic-turn")])
+    result = research.verify_continuation(case["root"], case["checkpoint"])
+    assert result["continuation_verified"] is True
+    assert result["trace_verified_bytes"] == boundary

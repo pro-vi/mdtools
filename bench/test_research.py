@@ -218,8 +218,9 @@ def test_research_requires_explicit_grant_and_closed_proposal(research_case: dic
         research.register_proposal(case["root"],payload,grant=None)
     with pytest.raises(RecordIntegrityError,match="no authority fields"):
         research.register_proposal(case["root"],dict(payload,max_usd=999),grant=case["grant"])
-    first=research.register_proposal(case["root"],payload,grant=case["grant"])
-    assert research.register_proposal(case["root"],payload,grant=case["grant"])==first
+    first,created=research.register_proposal(case["root"],payload,grant=case["grant"])
+    repeated,recreated=research.register_proposal(case["root"],payload,grant=case["grant"])
+    assert repeated==first and created is True and recreated is False
     with pytest.raises(RecordIntegrityError,match="explicit operator"):
         research.advance_research(case["root"],grant=None)
     assert not (case["root"]/"iterations/0001/canary/campaign").exists()

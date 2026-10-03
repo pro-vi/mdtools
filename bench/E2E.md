@@ -92,12 +92,15 @@ restriction, and Bash receives the production native profile.
   checkpoint in the active native Goal turn. The Goal objective must include
   the exact research identity. End that turn without registering the second
   proposal. In a later automatic Goal turn, run `register` through a fresh
-  native execution call, finish the second iteration, and expose the terminal
+  native execution call and require `created: true`; an idempotent repeat emits
+  `created: false` and cannot establish new work. Finish the second iteration and expose the terminal
   `advance` or `report` JSON through the execution tool before verification.
 - **Observe:** unchanged trace prefix; the same Goal identity; distinct ordered
   turns; runtime-tagged Goal input; second registration and terminal replay
   receipts from execution calls begun in automatic turns; no intervening user
-  input. An assistant message or manager journal cannot satisfy the check.
+  input before the terminal receipt. The verified byte range ends at that
+  receipt; later completion, user input or errors cannot revoke the proof.
+  An assistant message or manager journal cannot satisfy the check.
 - **Writes:** neither command creates a Goal, starts a trial, grants authority,
   or saves a file. The caller saves checkpoint stdout as private evidence.
 - **Evidence:** `bench/test_research_continuation.py` uses invented Goal events

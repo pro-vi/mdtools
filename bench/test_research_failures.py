@@ -19,7 +19,7 @@ from bench.trial_records import RecordIntegrityError
 
 def register(case: dict, text: str, *, protected: bool = False) -> research.ResearchIteration:
     changed = candidate(case, text, protected=protected)
-    item = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+    item, _ = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": changed, "hypothesis": "Exercise the declared failure boundary."}, grant=case["grant"])
     return item
 

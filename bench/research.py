@@ -358,7 +358,8 @@ def _retained(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration]
     return current
 
 
-def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | None) -> ResearchIteration:
+def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | None) -> tuple[ResearchIteration, bool]:
+    """Return the immutable proposal and whether this locked call created it."""
     if type(proposal) is not dict or set(proposal) != {"baseline", "candidate", "hypothesis"}:
         raise RecordIntegrityError("proposal requires only baseline, candidate and hypothesis; no authority fields")
     with _locked(root) as root:
@@ -374,7 +375,7 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
         for item in items:
             if (item.baseline, item.candidate) == (proposal["baseline"], proposal["candidate"]):
                 if item.hypothesis == proposal["hypothesis"]:
-                    return item
+                    return item, False
                 raise RecordIntegrityError("source pair already registered; inspect its existing hypothesis")
         if items and _decision(root, items[-1]) is None:
             raise RecordIntegrityError("unfinished iteration forbids a new proposal")
@@ -387,7 +388,7 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
             if harness._core_git(Path(spec.product_root), "rev-parse", f"{revision}^{{commit}}").decode().strip() != revision:
                 raise RecordIntegrityError("proposal source must resolve to its exact commit")
         _publish(_iteration_root(root, item), "iteration.json", item)
-        return item
+        return item, True
 
 
 def _scope_fault(spec: ResearchSpec, candidate: str) -> str | None:
@@ -986,6 +987,7 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
         if any(checkpoint[name] != value for name, value in context.items()):
             raise RecordIntegrityError("checkpoint metadata does not replay from the native trace prefix")
         stop = trace.stat().st_size
+        verified_bytes = checkpoint["prefix_bytes"]
         current_turn = checkpoint["first_turn_id"]
         ended, automatic, registered, completed = False, False, False, False
         registration_turn = None
@@ -993,9 +995,10 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
         digest = hashlib.sha256()
         expected_goal = (checkpoint["thread_id"], checkpoint["goal_created_at"], checkpoint["goal_objective_sha256"])
         registration = {"iteration_id": report["decisions"][1]["iteration_id"], "number": 2,
-                        "provider_calls": 0, "next_action": "advance with the same supplied grant"}
+                        "created": True, "provider_calls": 0, "next_action": "advance with the same supplied grant"}
         for record, line in _native_records(trace, checkpoint["prefix_bytes"], stop):
             digest.update(line)
+            verified_bytes += len(line)
             payload = record["payload"]
             if record.get("type") == "event_msg":
                 kind = payload.get("type")
@@ -1041,10 +1044,13 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
                     if not automatic or ended:
                         continue
                     for receipt in _native_execution_receipts(payload):
-                        if receipt == registration:
+                        if receipt.get("created") is True and receipt == registration:
                             registered, registration_turn = True, current_turn
                         if receipt == report and registered:
                             completed = True
+                            break
+            if completed:
+                break
         if _trace_prefix_digest(trace, checkpoint["prefix_bytes"]) != checkpoint["prefix_sha256"]:
             raise RecordIntegrityError("native trace prefix changed during verification")
         if not registered or not completed:
@@ -1054,7 +1060,7 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
             "continuation_turn_id": registration_turn, "second_iteration_id": registration["iteration_id"],
             "checkpoint_sha256": sha256_text(canonical_json(checkpoint)),
             "trace_prefix_sha256": checkpoint["prefix_sha256"], "trace_suffix_sha256": digest.hexdigest(),
-            "trace_verified_bytes": stop, "provider_calls": 0}
+            "trace_verified_bytes": verified_bytes, "provider_calls": 0}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1087,8 +1093,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.action == "init":
             result = initialize_research(ResearchSpec.from_dict(_read(args.spec.parent,args.spec.name)), grant)
         elif args.action == "register":
-            item = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name), grant=grant)
-            result = {"iteration_id": item.identity, "number": item.number, "provider_calls": 0,
+            item, created = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name), grant=grant)
+            result = {"iteration_id": item.identity, "number": item.number, "created": created, "provider_calls": 0,
                       "next_action": "advance with the same supplied grant"}
         elif args.action == "advance":
             result = advance_research(args.root, grant=grant, stop_after=args.stop_after)
