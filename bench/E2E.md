@@ -89,28 +89,41 @@ restriction, and Bash receives the production native profile.
 
 ### Native manager continuation
 
-- **Reach:** `research.py checkpoint ROOT --trace NATIVE_JSONL`, then
+- **Reach:** `research.py checkpoint ROOT --trace NATIVE_JSONL --goal-reading GOAL_API_JSON`, then
   `research.py verify-continuation ROOT --checkpoint CHECKPOINT_JSON`.
 - **Drive:** after the first completed iteration, capture one immutable evidence
-  checkpoint in the active native Goal turn. The Goal objective must include
-  the exact research identity. End that turn without registering the second
+  checkpoint in the active native Goal turn. Save a fresh response from the
+  host's Goal API and supply it separately; its Goal must be active, name this
+  research identity and match the trace's thread. The checkpoint embeds that
+  reading and its digest. Codex 0.160.0 can persist turn events and runtime-tagged
+  Goal input without a current-run `thread_goal_updated` event; that event is
+  not required. Historical Goal events do not override the fresh API reading.
+  End that turn without registering the second
   proposal. In a later automatic Goal turn, run `register` through a fresh
   native execution call and require `created: true`; an idempotent repeat emits
   `created: false` and cannot establish new work. Finish the second iteration and expose the terminal
   `advance` or `report` JSON through the execution tool before verification.
-- **Observe:** unchanged trace prefix; the same Goal identity; distinct ordered
-  turns; runtime-tagged Goal input; second registration and terminal replay
+- **Observe:** unchanged trace prefix and bound API reading; the same thread
+  and exact objective in the API reading and native Goal input; distinct ordered
+  turns; runtime-tagged Goal input with matching turn metadata; second registration and terminal replay
   receipts from execution calls begun in automatic turns; no intervening user
   input before the terminal receipt. The verified byte range ends at that
   receipt; later completion, user input or errors cannot revoke the proof.
-  An assistant message or manager journal cannot satisfy the check.
+  An assistant message or manager journal cannot satisfy the check. Optional
+  Goal-update events after the checkpoint still reject a changed or inactive
+  Goal before the terminal receipt; events after that receipt are outside proof.
 - **Writes:** neither command creates a Goal, starts a trial, grants authority,
   or saves a file. The caller saves checkpoint stdout as private evidence.
-- **Evidence:** `bench/test_research_continuation.py` uses invented Goal events
-  and real research records; `bench/fixtures/native-continuation-exec.json`
+- **Evidence:** `bench/test_research_continuation.py` uses synthetic Goal API
+  responses and turn/input events modeled on Codex 0.160.0 observations, with
+  no current Goal-update event in the positive fixture, and real research records.
+  `bench/fixtures/native-continuation-exec.json`
   preserves allowlisted fields from a Codex CLI 0.160.0 execution envelope with
   synthetic stdout. This binds the decoder, not a new unattended run.
-- **Trust limit:** the native rollout and controller records are trusted host
+- **Trust limit:** the API reading, native rollout and controller records are trusted host
   evidence, not cryptographic attestations against an operator forging files
-  or execution output. Unsupported continuation/receipt shapes fail closed. Passing proves
+  or execution output. The caller owns freshness of the API reading; its digest
+  detects changes, not stale or forged observations. Without a lifecycle event,
+  a Goal replacement with the identical objective cannot be distinguished from
+  the continuation input alone. Unsupported continuation/receipt shapes fail closed. Passing proves
   continuation only; two rejected prechecks still do not prove live readiness.
