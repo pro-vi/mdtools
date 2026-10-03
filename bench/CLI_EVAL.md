@@ -60,6 +60,58 @@ was selected; they cannot silently claim the original full benchmark. Old
 configurations retain their existing inferred public/core scope.
 
 
+## Bounded research runs
+
+`bench/research.py` owns cross-iteration admission, aggregate accounting and
+retention. It calls the configured-campaign runner; it does not replace the
+grader, provider transport, attempt store or report implementation.
+
+Create the frozen definition with `ResearchSpec.create` from a checked
+development configuration, exact read consent, product repository, initial
+baseline and compiler path. Its output root is private, and `pin_root` is that
+root's `pins` directory. Both template producer bindings name the initial
+baseline; registered proposals supply each later candidate.
+
+The separately supplied `ResearchGrant` binds that definition and explicit
+iteration, attempt and API-equivalent allocations. The bounded selector accepts
+at most two hypotheses on the fixed six-task, four-repetition design. No default
+grant or saved-result fallback exists.
+
+```sh
+python -I bench/research.py init /absolute/research-spec.json --grant /absolute/operator-grant.json
+python -I bench/research.py register /absolute/run /absolute/proposal.json --grant /absolute/operator-grant.json
+python -I bench/research.py advance /absolute/run --grant /absolute/operator-grant.json --stop-after 1
+python -I bench/research.py status /absolute/run
+python -I bench/research.py report /absolute/run
+```
+
+A proposal contains only `baseline`, `candidate` and `hypothesis`. Registration
+is immutable and consumes an idea slot before build/prechecks. The source pair
+cannot be silently reinterpreted as a new hypothesis. Candidate verification
+uses its exported product tests. Unchanged executable/schema/guidance is rejected
+before trials. Compiler failures whose origin is unresolved hold the run.
+
+A run lock precedes every child campaign lock. Before each attempted launch,
+the controller reloads registered child starts/results, including canaries,
+failed candidates and unfinished work. Unknown cost retains its reservation;
+permission, identity and incomplete-evidence faults hold further admission.
+Per-attempt and aggregate USD values are receipt-based stop allocations, not
+guaranteed invoice maxima.
+
+The two-block selector gives correctness priority and independently replays
+published decisions. It preserves all per-task outcomes and failed-trial
+resources. A retained revision is a development decision, not installation,
+release, unseen-task validation or an equivalence claim. Small improvements can
+remain undetected under its fixed noise margins.
+
+`status` and `report` are read-only with respect to trials. Initialization and
+registration make no provider calls. `advance` may execute only under the supplied
+grant; a saved `authorization-evidence.json` cannot be passed as a grant. A hold
+returns exit 1; malformed inputs return exit 2. The CLI never prompts, retries an
+unfinished provider call, switches accounts, enables paid extra usage or creates
+a Goal. All launch authorization remains with the operator.
+
+
 ## Module owners and sources
 
 H is `c93352002e3855527980dbdba0941c8099143e45`; P is

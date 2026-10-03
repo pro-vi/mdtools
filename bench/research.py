@@ -1,0 +1,854 @@
+"""Bounded research admission and replay above the existing campaign runner.
+
+An operator grant is supplied on each mutation. Saved authority is audit evidence,
+never permission to launch. This module does not implement a provider or grader.
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass, fields, replace
+from decimal import Decimal
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+from typing import Iterator, Mapping, Sequence
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from bench import harness
+from bench.agg_util import estimated_usd_total
+from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
+    DYLD_PROFILE, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
+from bench.manifest import (CampaignConfig, CampaignSpec, DevelopmentPreparationConsent,
+    DEVELOPMENT_CONDITIONS, LiveRunGrant, canonical_json, require_git_revision,
+    sha256_file, sha256_text)
+from bench.report import report_campaign, trial_views
+from bench.trial_records import (SCHEMA, AttemptResult, AttemptStart, RecordIntegrityError,
+    ToolCall, admission_fault, decode_record_json, record_dict, require_digest,
+    require_index, require_quantity, require_text)
+
+
+TASKS = ("T1", "T2", "T9", "T10", "T17", "T22")
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+PRODUCT_PATHS = ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches", "tests")
+POLICY = {
+    "tasks": TASKS, "roles": DEVELOPMENT_CONDITIONS, "repetitions": 4,
+    "blocks": ((0, 1), (2, 3)), "maximum_iterations": 2,
+    "success_loss_tolerance": 4, "strict_success_gain": 2,
+    "resource_worsening": (3, 16), "strict_resource_gain": (2889, 10000),
+    "metrics": ("total_tokens", "bash_calls", "estimated_usd"),
+    "measurement_sha256": "8d3fcea3227e1c1b5cff9b5c9de046812feb4a86737aad970d8cef472f6eb4f1",
+    "qualification_sha256": "79c5c646df7c8c667c64179c107fb2bbcf2713ad4fe3093028ded2842423f8e3",
+}
+POLICY_SHA256 = sha256_text(canonical_json(POLICY))
+
+
+def runtime_identity(config: CampaignConfig) -> str:
+    source=Path(harness.__file__).parent
+    content={"files":{name:sha256_file(source/name) for name in
+        ("neutral_scorer.py","requirements.lock","claude_shell.py")},
+        "python":sys.version,"python_sha256":sha256_file(sys.executable),
+        "toolkit":{name:sha256_file(path) for name,path in resolve_toolkit().items()}}
+    if config.claude_executable is not None:
+        content.update(runner_sha256=sha256_file(config.claude_executable),
+                       native_profile_sha256=sha256_file(DYLD_PROFILE),platform=platform.platform())
+    return sha256_text(canonical_json(content))
+
+
+def _closed(raw: object, kind: type) -> dict[str, object]:
+    if type(raw) is not dict or set(raw) != {field.name for field in fields(kind)}:
+        raise RecordIntegrityError("missing or unknown " + kind.__name__ + " fields")
+    return dict(raw)
+
+
+def _envelope(schema: str, record: str, expected: str) -> None:
+    if schema != SCHEMA or record != expected:
+        raise RecordIntegrityError("unknown research record")
+
+
+@dataclass(frozen=True)
+class ResearchSpec:
+    config: CampaignConfig
+    preparation_consent: DevelopmentPreparationConsent
+    product_root: str
+    initial_baseline: str
+    cargo: str
+    harness_sha256: str
+    controller_sha256: str
+    runtime_sha256: str
+    policy_sha256: str = POLICY_SHA256
+    schema: str = SCHEMA
+    record: str = "research_spec"
+
+    def __post_init__(self) -> None:
+        _envelope(self.schema, self.record, "research_spec")
+        if not isinstance(self.config, CampaignConfig) or type(self.preparation_consent) is not DevelopmentPreparationConsent:
+            raise RecordIntegrityError("research requires checked configuration and development consent")
+        if (not self.config.development_study or self.config.task_ids != TASKS or self.config.repetitions != 4 or
+                self.config.retry_allowance != 0 or self.config.guidance != "reference"):
+            raise RecordIntegrityError("research requires the frozen six-task, four-repetition policy")
+        self.preparation_consent.assert_scope(self.config)
+        root = Path(self.config.output_root)
+        if Path(self.config.pin_root) != root / "pins":
+            raise RecordIntegrityError("research pin_root must be output_root/pins")
+        for location in (self.product_root, self.cargo, self.config.output_root):
+            require_text(location, "research location")
+            if not Path(location).is_absolute() or ".." in Path(location).parts or location == "/":
+                raise RecordIntegrityError("research requires safe absolute locations")
+        if root == Path(self.product_root) or root in Path(self.product_root).parents:
+            raise RecordIntegrityError("research output cannot contain the product repository")
+        require_git_revision(self.initial_baseline)
+        if set(self.config.producer_commits.values()) != {self.initial_baseline}:
+            raise RecordIntegrityError("research template must bind both initial roles to the baseline")
+        for digest in (self.harness_sha256, self.controller_sha256, self.runtime_sha256, self.policy_sha256):
+            require_digest(digest, "research identity")
+        if self.policy_sha256 != POLICY_SHA256:
+            raise RecordIntegrityError("research policy is not the qualified frozen policy")
+        if self.live and (self.config.model != "claude-haiku-4-5-20251001" or self.config.effort is not None or
+                          self.config.thinking_policy != "disabled"):
+            raise RecordIntegrityError("live research requires the frozen evaluation model and thinking policy")
+
+    @property
+    def live(self) -> bool:
+        return self.config.claude_executable is not None and self.config.endpoint is None
+
+    @property
+    def identity(self) -> str:
+        return sha256_text(canonical_json(record_dict(self)))
+
+    @classmethod
+    def create(cls, config: CampaignConfig, preparation_consent: DevelopmentPreparationConsent,
+               product_root: Path, initial_baseline: str, cargo: Path) -> ResearchSpec:
+        return cls(config, preparation_consent, str(product_root), initial_baseline, str(cargo),
+                   harness.harness_source_identity(), sha256_file(__file__), runtime_identity(config))
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ResearchSpec:
+        payload = _closed(raw, cls)
+        payload["config"] = CampaignConfig.from_dict(payload["config"])
+        payload["preparation_consent"] = DevelopmentPreparationConsent.from_dict(payload["preparation_consent"])
+        return cls(**payload)
+
+
+@dataclass(frozen=True)
+class ResearchGrant:
+    research_id: str
+    approval_quote: str
+    max_iterations: int
+    max_attempts: int
+    max_usd: float
+    schema: str = SCHEMA
+    record: str = "research_grant"
+
+    def __post_init__(self) -> None:
+        _envelope(self.schema, self.record, "research_grant")
+        require_digest(self.research_id, "granted research")
+        require_text(self.approval_quote, "operator approval quote")
+        for name in ("max_iterations", "max_attempts", "max_usd"):
+            require_quantity(getattr(self, name), name, integral=name != "max_usd")
+            if getattr(self, name) is None or getattr(self, name) <= 0:
+                raise RecordIntegrityError("positive explicit research limits required")
+        per_iteration = len(DEVELOPMENT_CONDITIONS) * (1 + len(TASKS) * POLICY["repetitions"])
+        if self.max_iterations > POLICY["maximum_iterations"] or self.max_attempts > self.max_iterations * per_iteration:
+            raise RecordIntegrityError("research grant exceeds the qualified iteration/trial scope")
+
+    @property
+    def identity(self) -> str:
+        return sha256_text(canonical_json(record_dict(self)))
+
+    def assert_scope(self, spec: ResearchSpec) -> None:
+        if self.research_id != spec.identity or self.max_usd != spec.config.campaign_usd:
+            raise RecordIntegrityError("research grant identity or allocation mismatch")
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ResearchGrant:
+        return cls(**_closed(raw, cls))
+
+
+@dataclass(frozen=True)
+class ResearchIteration:
+    research_id: str
+    number: int
+    baseline: str
+    candidate: str
+    hypothesis: str
+    schema: str = SCHEMA
+    record: str = "research_iteration"
+
+    def __post_init__(self) -> None:
+        _envelope(self.schema, self.record, "research_iteration")
+        require_digest(self.research_id, "iteration research")
+        require_index(self.number, "iteration number")
+        if self.number < 1:
+            raise RecordIntegrityError("iteration numbers start at one")
+        require_git_revision(self.baseline)
+        require_git_revision(self.candidate)
+        require_text(self.hypothesis, "hypothesis")
+
+    @property
+    def identity(self) -> str:
+        return sha256_text(canonical_json(record_dict(self)))
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ResearchIteration:
+        return cls(**_closed(raw, cls))
+
+
+@dataclass(frozen=True)
+class ResearchDecision:
+    iteration_id: str
+    baseline: str
+    candidate: str
+    verdict: str
+    reason: str
+    evidence_sha256: str
+    schema: str = SCHEMA
+    record: str = "research_decision"
+
+    def __post_init__(self) -> None:
+        _envelope(self.schema, self.record, "research_decision")
+        for value in (self.iteration_id, self.evidence_sha256):
+            require_digest(value, "decision identity")
+        for value in (self.baseline, self.candidate):
+            require_git_revision(value)
+        if self.verdict not in ("retained", "rejected", "inconclusive"):
+            raise RecordIntegrityError("unknown research decision")
+        require_text(self.reason, "decision reason")
+
+    @property
+    def retained_source(self) -> str:
+        return self.candidate if self.verdict == "retained" else self.baseline
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ResearchDecision:
+        return cls(**_closed(raw, cls))
+
+
+def _read(root: Path, name: str) -> object:
+    return decode_record_json(harness._read_source(root, name))
+
+
+def _publish(root: Path, name: str, payload: object) -> None:
+    data = (canonical_json(record_dict(payload)) + "\n").encode()
+    if (root / name).exists():
+        if harness._read_source(root, name) != data:
+            raise RecordIntegrityError("conflicting immutable research publication: " + name)
+        return
+    harness._write_private(root / name, data)
+
+
+@contextmanager
+def _locked(root: Path, *, create: bool = False) -> Iterator[Path]:
+    root = harness._root(root)
+    if create:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not root.is_dir() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
+        raise RecordIntegrityError("research root must be private and controller-owned")
+    lock = root / ".research.lock"
+    harness._assert_no_symlinks(lock)
+    with os.fdopen(os.open(lock, os.O_RDWR | os.O_CREAT, 0o600), "r+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield root
+
+
+def _current(spec: ResearchSpec) -> None:
+    if (spec.harness_sha256 != harness.harness_source_identity() or
+            spec.controller_sha256 != sha256_file(__file__) or spec.policy_sha256 != POLICY_SHA256 or
+            spec.runtime_sha256 != runtime_identity(spec.config)):
+        raise RecordIntegrityError("frozen evaluator or research policy changed")
+    harness._core_tasks(spec.config, spec.preparation_consent)
+
+
+def _authority(root: Path, spec: ResearchSpec, grant: ResearchGrant | None) -> ResearchGrant:
+    if not isinstance(grant, ResearchGrant):
+        raise RecordIntegrityError("explicit operator-supplied research grant required")
+    grant.assert_scope(spec)
+    saved = _audit_grant(root)
+    if saved.identity != grant.identity:
+        raise RecordIntegrityError("changed research authority requires a new explicitly scoped run")
+    return grant
+
+
+def _audit_grant(root: Path) -> ResearchGrant:
+    raw = _read(root,"authorization-evidence.json")
+    if type(raw) is not dict or set(raw) != {"grant","grant_id","launch_authority"} or raw["launch_authority"] is not False:
+        raise RecordIntegrityError("invalid research authorization evidence")
+    grant = ResearchGrant.from_dict(raw["grant"])
+    if grant.identity != raw["grant_id"]:
+        raise RecordIntegrityError("research authorization digest mismatch")
+    return grant
+
+
+def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict[str, object]:
+    if not isinstance(grant, ResearchGrant):
+        raise RecordIntegrityError("explicit operator-supplied research grant required")
+    grant.assert_scope(spec)
+    _current(spec)
+    with _locked(Path(spec.config.output_root), create=True) as root:
+        allowed = {".research.lock", "research.json", "authorization-evidence.json", "iterations", "pins"}
+        if any(path.name not in allowed for path in root.iterdir()):
+            raise RecordIntegrityError("research destination contains unrelated state")
+        if (root/"research.json").exists() or (root/"authorization-evidence.json").exists():
+            if not ((root/"research.json").is_file() and (root/"authorization-evidence.json").is_file() and (root/"iterations").is_dir()):
+                raise RecordIntegrityError("incomplete research initialization requires inspection")
+            if load_research(root).identity != spec.identity:
+                raise RecordIntegrityError("changed immutable research definition")
+            _authority(root,spec,grant)
+        _publish(root, "research.json", spec)
+        _publish(root, "authorization-evidence.json", {"grant":record_dict(grant),
+                  "grant_id":grant.identity,"launch_authority":False})
+        (root / "iterations").mkdir(mode=0o700, exist_ok=True)
+        return {"research_id": spec.identity, "provider_calls": 0, "launch_authority_from_saved_state": False,
+                "next_action": "register an in-scope proposal with the supplied grant"}
+
+
+def load_research(root: Path) -> ResearchSpec:
+    spec = ResearchSpec.from_dict(_read(root, "research.json"))
+    if harness._root(Path(spec.config.output_root)) != harness._root(root):
+        raise RecordIntegrityError("research root contradicts frozen definition")
+    return spec
+
+
+def _iterations(root: Path, spec: ResearchSpec) -> list[ResearchIteration]:
+    directory = root / "iterations"
+    harness._assert_no_symlinks(directory)
+    result = []
+    for path in sorted(directory.iterdir()):
+        harness._assert_no_symlinks(path)
+        if not path.is_dir():
+            raise RecordIntegrityError("unexpected iteration entry")
+        item = ResearchIteration.from_dict(_read(path, "iteration.json"))
+        if item.research_id != spec.identity or item.number != len(result)+1 or path.name != f"{item.number:04d}":
+            raise RecordIntegrityError("iteration registry is not a canonical sequence")
+        result.append(item)
+    return result
+
+
+def _iteration_root(root: Path, item: ResearchIteration) -> Path:
+    return root / "iterations" / f"{item.number:04d}"
+
+
+def _decision(root: Path, item: ResearchIteration) -> ResearchDecision | None:
+    directory = _iteration_root(root, item)
+    if not (directory / "decision.json").exists():
+        return None
+    decision = ResearchDecision.from_dict(_read(directory, "decision.json"))
+    if (decision.iteration_id, decision.baseline, decision.candidate) != (item.identity, item.baseline, item.candidate):
+        raise RecordIntegrityError("decision contradicts its immutable proposal")
+    return decision
+
+
+def _retained(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration]) -> str:
+    current = spec.initial_baseline
+    unfinished = False
+    for item in items:
+        if unfinished or item.baseline != current:
+            raise RecordIntegrityError("iteration baseline contradicts decision history")
+        decision = _decision(root, item)
+        if decision is None:
+            unfinished = True
+        else:
+            current = decision.retained_source
+    return current
+
+
+def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | None) -> ResearchIteration:
+    if type(proposal) is not dict or set(proposal) != {"baseline", "candidate", "hypothesis"}:
+        raise RecordIntegrityError("proposal requires only baseline, candidate and hypothesis; no authority fields")
+    with _locked(root) as root:
+        spec = load_research(root)
+        grant = _authority(root, spec, grant)
+        _current(spec)
+        items = _iterations(root, spec)
+        _check_decisions(root, spec, items)
+        account = _account(root, spec, items)
+        if account["faults"]:
+            raise RecordIntegrityError("unresolved research evidence forbids a new proposal")
+        current = _retained(root, spec, items)
+        for item in items:
+            if (item.baseline, item.candidate) == (proposal["baseline"], proposal["candidate"]):
+                if item.hypothesis == proposal["hypothesis"]:
+                    return item
+                raise RecordIntegrityError("source pair already registered; inspect its existing hypothesis")
+        if items and _decision(root, items[-1]) is None:
+            raise RecordIntegrityError("unfinished iteration forbids a new proposal")
+        if len(items) >= grant.max_iterations:
+            raise RecordIntegrityError("research iteration allowance exhausted")
+        item = ResearchIteration(spec.identity, len(items)+1, **proposal)
+        if item.baseline != current:
+            raise RecordIntegrityError("proposal has a stale baseline")
+        for revision in (item.baseline, item.candidate):
+            if harness._core_git(Path(spec.product_root), "rev-parse", f"{revision}^{{commit}}").decode().strip() != revision:
+                raise RecordIntegrityError("proposal source must resolve to its exact commit")
+        _publish(_iteration_root(root, item), "iteration.json", item)
+        return item
+
+
+def _scope_fault(spec: ResearchSpec, candidate: str) -> str | None:
+    changed = harness._core_git(Path(spec.product_root), "diff", "--name-only", "-z", spec.initial_baseline,
+                               candidate, "--", *PRODUCT_PATHS).decode().split("\0")
+    for path in filter(None, changed):
+        if not (path.startswith("src/cli/") or path in ("src/data.rs", "src/protocol.rs") or
+                (path.startswith("tests/cli") and path.endswith(".rs"))):
+            return "protected_product_path_changed"
+    return None
+
+
+def _pin(raw: object) -> ConditionPin:
+    if type(raw) is not dict:
+        raise RecordIntegrityError("invalid research producer pin")
+    payload = dict(raw)
+    payload["condition"] = CliCondition(payload["condition"])
+    return ConditionPin(**payload)
+
+
+def _configs(spec: ResearchSpec, item: ResearchIteration) -> dict[str, CampaignConfig]:
+    directory = _iteration_root(Path(spec.config.output_root), item)
+    common = replace(spec.config, pin_root=str(Path(spec.config.pin_root) / f"{item.number:04d}"),
+                     producer_commits={"baseline": item.baseline, "candidate": item.candidate})
+    return {"canary": replace(common, task_ids=("cli-canary",), repetitions=1, output_root=str(directory / "canary")),
+            "assessment": replace(common, output_root=str(directory / "assessment"))}
+
+
+def _consent(spec: ResearchSpec, config: CampaignConfig) -> DevelopmentPreparationConsent | None:
+    return None if config.phase == "canary" else replace(spec.preparation_consent, output_roots=(config.output_root,))
+
+
+def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[str, object] | None:
+    directory = _iteration_root(root, item)
+    if not (directory / "prepared.json").exists():
+        return None
+    raw = _read(directory, "prepared.json")
+    if type(raw) is not dict or set(raw) != {"iteration_id", "pins", "campaigns", "verification"} or raw["iteration_id"] != item.identity:
+        raise RecordIntegrityError("invalid prepared iteration")
+    bindings = {"baseline": item.baseline, "candidate": item.candidate}
+    if type(raw["pins"]) is not dict or set(raw["pins"]) != set(DEVELOPMENT_CONDITIONS):
+        raise RecordIntegrityError("prepared producer inventory changed")
+    for role, value in raw["pins"].items():
+        pin = _pin(value)
+        if pin.condition.value != role:
+            raise RecordIntegrityError("prepared producer role changed")
+        for locator in (pin.executable, pin.schema_path):
+            if type(locator) is not str or root not in harness._root(Path(locator)).parents:
+                raise RecordIntegrityError("research producer locator escapes its run")
+        verify_condition(pin, producer_commits=bindings)
+    if type(raw["campaigns"]) is not dict or set(raw["campaigns"]) != {"canary", "assessment"}:
+        raise RecordIntegrityError("prepared child inventory changed")
+    for name, config in _configs(spec, item).items():
+        child = CampaignSpec.from_dict(raw["campaigns"][name])
+        saved = _read(Path(config.output_root), "proposal.json")
+        if saved != {"authorization": "not granted", "identity": child.identity, "spec": record_dict(child)}:
+            raise RecordIntegrityError("prepared child proposal changed")
+        if dict(child.producer_commits) != bindings:
+            raise RecordIntegrityError("prepared child source selection changed")
+    verification = raw["verification"]
+    if type(verification) is not dict or set(verification) != {"argv", "exit_code", "artifacts"} or verification["exit_code"] != 0:
+        raise RecordIntegrityError("required product verification unavailable")
+    if verification["argv"] != [spec.cargo, "test", "--locked", "--all-targets"]:
+        raise RecordIntegrityError("product verification command changed")
+    if type(verification["artifacts"]) is not dict or set(verification["artifacts"]) != {"product-check.stdout", "product-check.stderr"}:
+        raise RecordIntegrityError("product verification artifacts missing")
+    for name, digest in verification["artifacts"].items():
+        if hashlib.sha256(harness._read_source(directory, name)).hexdigest() != digest:
+            raise RecordIntegrityError("product verification artifact changed")
+    return raw
+
+
+def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
+    directory = _iteration_root(root, item)
+    if _prepared(root, spec, item) is not None or _decision(root, item) is not None:
+        return
+    if (directory / "preparing.json").exists():
+        raise RecordIntegrityError("interrupted iteration preparation requires inspection")
+    fault = _scope_fault(spec, item.candidate)
+    if fault is not None:
+        evidence = {"iteration_id": item.identity, "reason": fault}
+        _publish(directory, "precheck.json", evidence)
+        _publish(directory, "decision.json", ResearchDecision(item.identity, item.baseline, item.candidate,
+            "rejected", fault, sha256_text(canonical_json(evidence))))
+        return
+    _publish(directory, "preparing.json", {"iteration_id": item.identity})
+    configs = _configs(spec, item)
+    bindings = configs["assessment"].producer_commits
+    pins = {}
+    retained_pin = None
+    for previous in _iterations(root, spec):
+        if previous.number >= item.number:
+            break
+        decision = _decision(root, previous)
+        prepared = _prepared(root, spec, previous)
+        if decision is not None and prepared is not None:
+            selected = "candidate" if decision.verdict == "retained" else "baseline"
+            prior_pin = _pin(prepared["pins"][selected])
+            if prior_pin.source_commit == item.baseline:
+                retained_pin = replace(prior_pin, condition=CliCondition.BASELINE)
+    for role, revision in bindings.items():
+        target = Path(configs["assessment"].pin_root) / role
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if role == "baseline" and retained_pin is not None:
+            pin = retained_pin
+            verify_condition(pin, producer_commits=bindings)
+            _publish(target, "pin.json", pin)
+        else:
+            pin = build_pinned_condition(Path(spec.product_root), CliCondition(role), target,
+                                         cargo=Path(spec.cargo), producer_commits=bindings)
+        pins[role] = pin
+    builds = [decode_record_json(Path(pin.schema_path).with_name("build.json").read_bytes()) for pin in pins.values()]
+    for name in ("argv", "environment", "cargo", "rustc", "lock_sha256", "package_version"):
+        if builds[0].get(name) != builds[1].get(name):
+            raise RecordIntegrityError("producer build inputs changed between baseline and candidate")
+    signatures = [(pin.binary_sha256, pin.schema_sha256,
+                   sha256_text(tool_reference(pin, guidance=ToolGuidance.REFERENCE, producer_commits=bindings)))
+                  for pin in pins.values()]
+    if signatures[0] == signatures[1]:
+        evidence = {"iteration_id": item.identity, "reason": "unchanged_producer", "signatures": signatures}
+        _publish(directory, "precheck.json", evidence)
+        _publish(directory, "decision.json", ResearchDecision(item.identity, item.baseline, item.candidate,
+            "rejected", "unchanged_producer", sha256_text(canonical_json(evidence))))
+        return
+    command = [spec.cargo, "test", "--locked", "--all-targets"]
+    source = Path(configs["assessment"].pin_root) / "candidate/source"
+    checked = subprocess.run(command, cwd=source, capture_output=True, timeout=600,
+        env={"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
+    artifacts = {}
+    for name, payload in (("product-check.stdout", checked.stdout), ("product-check.stderr", checked.stderr)):
+        _publish_bytes = directory / name
+        harness._write_private(_publish_bytes, payload)
+        artifacts[name] = sha256_file(_publish_bytes)
+    if checked.returncode:
+        raise RecordIntegrityError("product verification did not complete successfully; inspect its evidence")
+    campaigns = {name: harness.configured_campaign(config, prepare_only=True,
+                    preparation_consent=_consent(spec, config))["spec"] for name, config in configs.items()}
+    _publish(directory, "prepared.json", {"iteration_id": item.identity,
+        "pins": {name: record_dict(pin) for name, pin in pins.items()}, "campaigns": campaigns,
+        "verification": {"argv": command, "exit_code": 0, "artifacts": artifacts}})
+
+
+def _child(root: Path, spec: ResearchSpec, item: ResearchIteration, name: str) -> tuple[CampaignSpec, list[AttemptStart], list[AttemptResult], list[str]]:
+    prepared = _prepared(root, spec, item)
+    if prepared is None:
+        raise RecordIntegrityError("iteration has no checked preparation")
+    child = CampaignSpec.from_dict(prepared["campaigns"][name])
+    directory = Path(_configs(spec, item)[name].output_root) / "campaign"
+    if not directory.exists():
+        return child, [], [], []
+    loaded, starts, results, faults = harness.load_campaign_bundles((directory,))
+    if loaded.identity != child.identity:
+        raise RecordIntegrityError("foreign research child campaign")
+    return loaded, starts, results, faults
+
+
+def _account(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration]) -> dict[str, object]:
+    starts, results, faults, identities = [], [], [], set()
+    for item in items:
+        prepared = _prepared(root, spec, item)
+        if prepared is None:
+            if any((Path(config.output_root) / "campaign").exists() for config in _configs(spec, item).values()):
+                raise RecordIntegrityError("child activity lacks registered preparation")
+            continue
+        for name in ("canary", "assessment"):
+            child, child_starts, child_results, child_faults = _child(root, spec, item, name)
+            if child.identity in identities:
+                raise RecordIntegrityError("research child identity reused across iterations")
+            identities.add(child.identity)
+            starts.extend(child_starts)
+            results.extend(child_results)
+            faults.extend(child_faults)
+    keys = [start.key for start in starts]
+    if len(set(keys)) != len(keys):
+        raise RecordIntegrityError("duplicate research attempt")
+    by_key = {result.key: result for result in results}
+    if len(by_key) != len(results) or not set(by_key) <= set(keys):
+        raise RecordIntegrityError("research result/start mismatch")
+    reserved = Decimal(0)
+    for start in starts:
+        result = by_key.get(start.key)
+        if result is None or result.usage.estimated_usd is None:
+            reserved += Decimal(str(start.reservation_usd if start.reservation_usd is not None else spec.config.attempt_usd))
+            faults.append("unfinished_attempt" if result is None else "unknown_estimated_cost")
+        if result is not None and admission_fault(result):
+            faults.append(admission_fault(result))
+        if result is not None and any(getattr(result.usage, name) is None for name in TOKEN_FIELDS):
+            faults.append("unknown_resource_measurement")
+    return {"started": len(starts), "completed": len(results), "spent": estimated_usd_total(results),
+            "reserved": reserved, "faults": sorted(set(faults))}
+
+
+def _measure(result: AttemptResult, directory: Path) -> tuple[int, int, Decimal]:
+    if result.usage.estimated_usd is None or any(getattr(result.usage, name) is None for name in TOKEN_FIELDS):
+        raise RecordIntegrityError("unknown research resource measurement")
+    decoder = harness.ClaudeStreamDecoder(backend=result.backend, requested_model=result.requested_model)
+    decoder.feed(harness._read_source(directory, "events.jsonl"))
+    parsed = decoder.finish(require_receipt=False)
+    if parsed.integrity_fault or parsed.permission_fault:
+        raise RecordIntegrityError("invalid research tool evidence")
+    return (sum(getattr(result.usage, name) for name in TOKEN_FIELDS),
+            sum(isinstance(event, ToolCall) and event.tool_name == "Bash" for event in parsed.events),
+            Decimal(str(result.usage.estimated_usd)))
+
+
+def assess_blocks(rows: Sequence[dict[str, object]]) -> tuple[str | None, str]:
+    """Apply the frozen rule to checked observations; missing is never failure."""
+    gains = set(range(3))
+    correctness = True
+    defined = True
+    for repetitions in POLICY["blocks"]:
+        block = [row for row in rows if row["repetition"] in repetitions]
+        expected = {(task, role, rep) for task in TASKS for role in DEVELOPMENT_CONDITIONS for rep in repetitions}
+        keys = [(row["task"], row["role"], row["repetition"]) for row in block]
+        if len(set(keys)) != len(keys) or not set(keys) <= expected:
+            raise RecordIntegrityError("invalid assessment keys")
+        if set(keys) != expected:
+            return None, "awaiting_assessment_block"
+        successes = {role: sum(row["success"] for row in block if row["role"] == role) for role in DEVELOPMENT_CONDITIONS}
+        baseline, candidate = successes["baseline"], successes["candidate"]
+        if candidate - baseline < -4:
+            return "rejected", "observed_success_loss"
+        correctness &= candidate - baseline > 2
+        if baseline == 0 or candidate == 0:
+            defined = False
+            continue
+        totals = {role: tuple(sum((row["resources"][metric] for row in block if row["role"] == role), 0 if metric < 2 else Decimal(0))
+                             for metric in range(3)) for role in DEVELOPMENT_CONDITIONS}
+        pairs = [(totals["candidate"][m]*baseline, totals["baseline"][m]*candidate) for m in range(3)]
+        if any((c-b)*16 > b*3 for c,b in pairs):
+            return "rejected", "observed_resource_loss"
+        gains.intersection_update(m for m,(c,b) in enumerate(pairs) if (b-c)*10000 > b*2889)
+    if defined and correctness:
+        return "retained", "correctness_gain"
+    if defined and gains:
+        return "retained", "resource_gain"
+    return "inconclusive", "within_selection_bands"
+
+
+def _assessment(root: Path, spec: ResearchSpec, item: ResearchIteration) -> tuple[str | None, str, str]:
+    canary, canary_starts, canary_results, canary_faults = _child(root, spec, item, "canary")
+    canary_views = trial_views(tuple((canary.identity, *entry) for entry in canary.schedule),
+                              canary_starts, canary_results, campaign=canary)
+    if canary_faults or len(canary_starts) != len(canary.schedule) or any(not view.workflow_success for view in canary_views):
+        raise RecordIntegrityError("assessment requires complete successful canaries")
+    child, starts, results, faults = _child(root, spec, item, "assessment")
+    if faults:
+        raise RecordIntegrityError("assessment evidence fault: " + faults[0])
+    views = trial_views(tuple((child.identity, *entry) for entry in child.schedule), starts, results, campaign=child)
+    by_key = {result.key: result for result in results}
+    rows = []
+    directory = Path(_configs(spec, item)["assessment"].output_root) / "campaign/attempts"
+    for view in views:
+        if view.disposition.kind == "pending":
+            continue
+        if view.disposition.kind not in ("succeeded", "task_failed", "operational_failed"):
+            raise RecordIntegrityError("unresolved assessment outcome")
+        result = by_key[view.disposition.selected]
+        if admission_fault(result):
+            raise RecordIntegrityError("assessment admission fault")
+        rows.append({"task": result.key.task_id, "role": result.key.condition, "repetition": result.key.repetition,
+                     "success": view.workflow_success, "resources": _measure(result, directory / harness.campaign_attempt_name(result.key))})
+    verdict, reason = assess_blocks(rows)
+    evidence = {"prepared_sha256": sha256_file(_iteration_root(root, item) / "prepared.json"),
+                "canary_id": canary.identity, "canary_starts": [record_dict(start) for start in canary_starts],
+                "canary_results": [record_dict(result) for result in canary_results],
+                "campaign_id": child.identity,
+                "starts": [record_dict(start) for start in starts],
+                "results": [record_dict(result) for result in results]}
+    return verdict, reason, sha256_text(canonical_json(evidence))
+
+
+def _check_decisions(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration]) -> None:
+    for item in items:
+        decision = _decision(root, item)
+        if decision is None:
+            continue
+        directory = _iteration_root(root, item)
+        if (directory / "precheck.json").exists():
+            evidence = _read(directory, "precheck.json")
+            if decision.reason == "protected_product_path_changed":
+                expected = {"iteration_id":item.identity,"reason":_scope_fault(spec,item.candidate)}
+            elif decision.reason == "unchanged_producer":
+                config = _configs(spec,item)["assessment"]
+                pins = harness.load_condition_pins(Path(config.pin_root),conditions=DEVELOPMENT_CONDITIONS,
+                                                  producer_commits=config.producer_commits)
+                signatures = [(pin.binary_sha256,pin.schema_sha256,
+                    sha256_text(tool_reference(pin,guidance=ToolGuidance.REFERENCE,producer_commits=config.producer_commits)))
+                    for pin in pins.values()]
+                if signatures[0] != signatures[1]:
+                    raise RecordIntegrityError("unchanged-producer decision does not replay")
+                expected = {"iteration_id":item.identity,"reason":decision.reason,"signatures":signatures}
+            else:
+                raise RecordIntegrityError("unknown demonstrated precheck rejection")
+            if (type(evidence) is not dict or evidence.get("iteration_id") != item.identity or
+                    evidence.get("reason") != decision.reason or decision.verdict != "rejected" or
+                    canonical_json(evidence) != canonical_json(expected) or
+                    decision.evidence_sha256 != sha256_text(canonical_json(evidence))):
+                raise RecordIntegrityError("precheck decision evidence mismatch")
+        else:
+            verdict, reason, digest = _assessment(root, spec, item)
+            if (decision.verdict, decision.reason, decision.evidence_sha256) != (verdict, reason, digest):
+                raise RecordIntegrityError("research decision does not independently replay")
+
+
+def _child_grant(spec: CampaignSpec, config: CampaignConfig, parent: ResearchGrant,
+                 prerequisite: CampaignSpec | None) -> LiveRunGrant:
+    if len(spec.schedule)>parent.max_attempts or config.campaign_usd>parent.max_usd:
+        raise RecordIntegrityError("child grant exceeds supplied research authority")
+    return LiveRunGrant(spec.identity, config.model, config.effort, config.thinking_policy, config.phase,
+        config.task_ids, DEVELOPMENT_CONDITIONS, tuple(range(config.repetitions)), config.timeout_seconds,
+        config.max_turns, config.attempt_usd, config.campaign_usd, len(spec.schedule), False,
+        prerequisite.identity if prerequisite else None)
+
+
+def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None) -> dict[str, object]:
+    if stop_after is not None:
+        require_index(stop_after, "stop_after")
+    with _locked(root) as root:
+        spec = load_research(root)
+        grant = _authority(root, spec, grant)
+        _current(spec)
+        items = _iterations(root, spec)
+        _check_decisions(root, spec, items)
+        _retained(root, spec, items)
+        if not items:
+            return _status(root, spec, grant, items, "proposal_required")
+        item = items[-1]
+        if _decision(root, item) is not None:
+            return _status(root, spec, grant, items)
+        launched = 0
+        try:
+            _prepare(root, spec, item)
+            if _decision(root, item) is not None:
+                return _status(root, spec, grant, items)
+            while True:
+                _current(spec)
+                account = _account(root, spec, items)
+                if account["faults"]:
+                    return _status(root, spec, grant, items, account["faults"][0])
+                if account["spent"] > Decimal(str(grant.max_usd)) or account["started"] > grant.max_attempts:
+                    return _status(root, spec, grant, items, "research_allocation_exceeded")
+                canary, starts, results, faults = _child(root, spec, item, "canary")
+                if faults:
+                    return _status(root, spec, grant, items, faults[0])
+                canary_done = len(results) == len(canary.schedule)
+                if canary_done:
+                    views = trial_views(tuple((canary.identity, *entry) for entry in canary.schedule), starts, results, campaign=canary)
+                    if any(not view.workflow_success for view in views):
+                        return _status(root, spec, grant, items, "canary_failed")
+                    verdict, reason, digest = _assessment(root, spec, item)
+                    if verdict is not None:
+                        if verdict == "retained" and not report_campaign((Path(_configs(spec,item)["assessment"].output_root)/"campaign",))["complete"]:
+                            raise RecordIntegrityError("retention requires complete independent campaign replay")
+                        _publish(_iteration_root(root,item), "decision.json", ResearchDecision(item.identity,
+                            item.baseline, item.candidate, verdict, reason, digest))
+                        return _status(root, spec, grant, items)
+                if stop_after is not None and launched >= stop_after:
+                    return _status(root, spec, grant, items, "operator_stop")
+                if account["started"] >= grant.max_attempts:
+                    return _status(root, spec, grant, items, "attempt_allowance_exhausted")
+                if account["spent"] + account["reserved"] + Decimal(str(spec.config.attempt_usd)) > Decimal(str(grant.max_usd)):
+                    return _status(root, spec, grant, items, "usage_allowance_exhausted")
+                name = "assessment" if canary_done else "canary"
+                config = _configs(spec, item)[name]
+                child, _, _, _ = _child(root, spec, item, name)
+                child_grant = _child_grant(child, config, grant, canary if canary_done else None) if spec.live else None
+                summary = harness.configured_campaign(config, stop_after=1, preparation_consent=_consent(spec,config),
+                    live_grant=child_grant,
+                    prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
+                after = _account(root, spec, items)
+                if after["started"] != account["started"] + 1:
+                    return _status(root, spec, grant, items, "child_did_not_start_exactly_one_attempt")
+                launched += 1
+                if summary.get("admission_hold") not in (None, "operator_stop"):
+                    return _status(root, spec, grant, items, summary["admission_hold"])
+        except (RecordIntegrityError, OSError, ValueError, subprocess.SubprocessError) as error:
+            # An unresolved build/inspection fault is not evidence against an idea.
+            try:
+                held = _status(root, spec, grant, items, "preparation_or_evidence_fault")
+            except (RecordIntegrityError, OSError, ValueError):
+                held = {"research_id": spec.identity, "state": "held", "exit_code": 1,
+                        "hold": "preparation_or_evidence_fault", "usage_known": False,
+                        "next_action": "inspect evidence; no new attempts are authorized"}
+            held["error"] = str(error)
+            return held
+
+
+def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequence[ResearchIteration],
+            hold: str | None = None) -> dict[str, object]:
+    account = _account(root, spec, items)
+    decisions = [_decision(root, item) for item in items]
+    finished = len(items) == grant.max_iterations and all(decisions)
+    hold = hold or (account["faults"][0] if account["faults"] else None)
+    if account["spent"] > Decimal(str(grant.max_usd)):
+        hold = "usage_allocation_exceeded"
+    current = _retained(root, spec, items)
+    return {"research_id": spec.identity, "state": "held" if hold else "finished" if finished else "ready",
+        "exit_code": 1 if hold else 0, "hold": hold, "baseline": current,
+        "candidate": items[-1].candidate if items and decisions[-1] is None else None,
+        "task_ids": list(TASKS), "iterations": len(items), "max_iterations": grant.max_iterations,
+        "started_attempts": account["started"], "completed_attempts": account["completed"], "max_attempts": grant.max_attempts,
+        "spent_api_equivalent_usd": str(account["spent"]), "reserved_api_equivalent_usd": str(account["reserved"]),
+        "allocation_api_equivalent_usd": str(grant.max_usd),
+        "decisions": [record_dict(decision) for decision in decisions if decision is not None],
+        "next_action": "inspect the hold; do not retry unfinished attempts" if hold else "write readiness report" if finished else
+                       "advance the registered proposal with the supplied grant" if items and decisions[-1] is None else
+                       "register the next scoped hypothesis with the supplied grant",
+        "saved_authorization_is_launch_authority": False, "fresh_validation": False}
+
+
+def report_research(root: Path) -> dict[str, object]:
+    with _locked(root) as root:
+        spec = load_research(root)
+        _current(spec)
+        grant = _audit_grant(root)
+        grant.assert_scope(spec)
+        items = _iterations(root, spec)
+        _check_decisions(root, spec, items)
+        return _status(root, spec, grant, items)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Bounded research over frozen development campaigns; no saved grant authorizes launch.",
+        epilog="Examples: research.py status ROOT; research.py register ROOT PROPOSAL --grant GRANT; research.py advance ROOT --grant GRANT --stop-after 1")
+    commands = parser.add_subparsers(dest="action", required=True)
+    initialize = commands.add_parser("init", help="Freeze research definition and audit supplied authority; no provider call")
+    initialize.add_argument("spec", type=Path)
+    initialize.add_argument("--grant", type=Path, required=True)
+    register = commands.add_parser("register", help="Admit one immutable source hypothesis; no provider call")
+    register.add_argument("root", type=Path)
+    register.add_argument("proposal", type=Path)
+    register.add_argument("--grant", type=Path, required=True)
+    advance = commands.add_parser("advance", help="Prepare and advance one registered iteration under a fresh supplied grant")
+    advance.add_argument("root", type=Path)
+    advance.add_argument("--grant", type=Path, required=True)
+    advance.add_argument("--stop-after", type=int)
+    for name in ("status", "report"):
+        command = commands.add_parser(name, help="Replay records without provider calls or launch authority")
+        command.add_argument("root", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        grant = ResearchGrant.from_dict(_read(args.grant.parent,args.grant.name)) if hasattr(args,"grant") else None
+        if args.action == "init":
+            result = initialize_research(ResearchSpec.from_dict(_read(args.spec.parent,args.spec.name)), grant)
+        elif args.action == "register":
+            item = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name), grant=grant)
+            result = {"iteration_id": item.identity, "number": item.number, "provider_calls": 0,
+                      "next_action": "advance with the same supplied grant"}
+        elif args.action == "advance":
+            result = advance_research(args.root, grant=grant, stop_after=args.stop_after)
+        else:
+            result = report_research(args.root)
+    except BlockingIOError:
+        result = {"state": "held", "exit_code": 1, "hold": "research_busy", "next_action": "wait for the active controller"}
+    except (RecordIntegrityError, OSError, ValueError, TypeError, KeyError) as error:
+        result = {"state": "invalid", "exit_code": 2, "error": str(error),
+                  "help": "Check the explicit root, frozen definition and operator grant; do not edit saved evidence."}
+    print(canonical_json(result))
+    return result.get("exit_code", 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
