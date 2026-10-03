@@ -74,3 +74,28 @@ restriction, and Bash receives the production native profile.
   fault, and missing confirmation trials stay missing.
 - **Cleanup:** stop only test-owned processes. Never use process-pattern kills
   or remove a shared workspace to recover a test.
+
+### Native manager continuation
+
+- **Reach:** `research.py checkpoint ROOT --trace NATIVE_JSONL`, then
+  `research.py verify-continuation ROOT --checkpoint CHECKPOINT_JSON`.
+- **Drive:** after the first completed iteration, capture one immutable evidence
+  checkpoint in the active native Goal turn. The Goal objective must include
+  the exact research identity. End that turn without registering the second
+  proposal. In a later automatic Goal turn, run `register` through a fresh
+  native execution call, finish the second iteration, and expose the terminal
+  `advance` or `report` JSON through the execution tool before verification.
+- **Observe:** unchanged trace prefix; the same Goal identity; distinct ordered
+  turns; runtime-tagged Goal input; second registration and terminal replay
+  receipts from execution calls begun in automatic turns; no intervening user
+  input. An assistant message or manager journal cannot satisfy the check.
+- **Writes:** neither command creates a Goal, starts a trial, grants authority,
+  or saves a file. The caller saves checkpoint stdout as private evidence.
+- **Evidence:** `bench/test_research_continuation.py` uses invented Goal events
+  and real research records; `bench/fixtures/native-continuation-exec.json`
+  preserves allowlisted fields from a Codex CLI 0.160.0 execution envelope with
+  synthetic stdout. This binds the decoder, not a new unattended run.
+- **Trust limit:** the native rollout and controller records are trusted host
+  evidence, not cryptographic attestations against an operator forging files
+  or execution output. Unsupported continuation/receipt shapes fail closed. Passing proves
+  continuation only; two rejected prechecks still do not prove live readiness.

@@ -1,0 +1,235 @@
+"""Offline native-turn evidence; invented Goal events never launch a Goal."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from bench import research
+from bench.manifest import canonical_json
+from bench.test_research import candidate, research_case
+from bench.trial_records import RecordIntegrityError
+
+
+THREAD = "11111111-1111-4111-8111-111111111111"
+
+
+def event(kind: str, **payload: object) -> dict:
+    return {"type": "event_msg", "payload": {"type": kind, **payload}}
+
+
+def item(kind: str, **payload: object) -> dict:
+    return {"type": "response_item", "payload": {"type": kind, **payload}}
+
+
+def goal_message(research_id: str) -> dict:
+    return item("message", role="user", content=[{"type": "input_text", "text":
+        '<codex_internal_context source="goal">\nContinue working toward the active thread goal.\n'
+        '<objective>Research '+research_id+'</objective>\n</codex_internal_context>'}],
+        internal_chat_message_metadata_passthrough={"content_item_kinds": ["goal.internal_context"]})
+
+
+def registration_output(iteration_id: str, call_id: str = "register-second") -> dict:
+    receipt = {"iteration_id": iteration_id, "number": 2, "provider_calls": 0,
+               "next_action": "advance with the same supplied grant"}
+    return execution_output(receipt, call_id)
+
+
+def execution_output(receipt: dict, call_id: str) -> dict:
+    captured = {"chunk_id": "fixture", "exit_code": 0, "output": canonical_json(receipt)+"\n",
+                "wall_time_seconds": 0.1, "original_token_count": 30}
+    return item("custom_tool_call_output", call_id=call_id,
+                output=[{"type": "input_text", "text": canonical_json(captured)}])
+
+
+def append_trace(path: Path, rows: list[dict]) -> None:
+    with path.open("ab") as stream:
+        for row in rows:
+            stream.write((canonical_json(row)+"\n").encode())
+
+
+@pytest.fixture
+def first_iteration_case(research_case: dict, tmp_path: Path) -> dict:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    first = candidate(case, "first protected proposal", protected=True)
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": first, "hypothesis": "Exercise a safe precheck checkpoint."}, grant=case["grant"])
+    report = research.advance_research(case["root"], grant=case["grant"])
+    assert len(report["decisions"]) == 1 and report["started_attempts"] == 0
+    trace = tmp_path / "native.jsonl"
+    rows = [{"type": "session_meta", "payload": {"id": THREAD}},
+        event("task_started", turn_id="first-turn"),
+        event("thread_goal_updated", threadId=THREAD, goal={"threadId": THREAD,
+              "createdAt": 1, "status": "active", "objective": "Research "+case["spec"].identity})]
+    append_trace(trace, rows)
+    return {**case, "trace": trace}
+
+
+@pytest.fixture
+def continuation_case(first_iteration_case: dict) -> dict:
+    case = first_iteration_case
+    trace = case["trace"]
+    checkpoint = research.capture_continuation_checkpoint(case["root"], trace)
+    second = candidate(case, "second protected proposal", protected=True)
+    registered = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": second, "hypothesis": "Exercise the next manager iteration."}, grant=case["grant"])
+    final = research.advance_research(case["root"], grant=case["grant"])
+    assert final["state"] == "finished" and final["started_attempts"] == 0
+    suffix = [event("task_complete", turn_id="first-turn"),
+        event("task_started", turn_id="automatic-turn"), goal_message(case["spec"].identity),
+        item("custom_tool_call", name="exec", call_id="register-second", input="fixture command"),
+        registration_output(registered.identity),
+        item("custom_tool_call", name="exec", call_id="replay-second", input="fixture replay"),
+        execution_output(final, "replay-second")]
+    return {**case, "trace": trace, "checkpoint": checkpoint, "suffix": suffix,
+            "second_iteration": registered.identity}
+
+
+def test_native_continuation_binds_exact_decisions_and_turns(continuation_case: dict) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"])
+    verified = research.verify_continuation(case["root"], case["checkpoint"])
+    assert verified["continuation_verified"] is True
+    assert verified["first_turn_id"] == "first-turn"
+    assert verified["continuation_turn_id"] == "automatic-turn"
+    assert verified["second_iteration_id"] == case["second_iteration"]
+    assert verified["scope"] == "native continuation only; not live readiness"
+    assert research.report_research(case["root"])["started_attempts"] == 0
+
+
+@pytest.mark.parametrize("defect", ["manual_message", "manual_event", "missing_metadata", "quoted_goal",
+    "wrong_goal", "changed_goal", "paused_goal", "no_turn_end", "same_turn", "delayed_output",
+    "missing_call", "wrong_iteration", "nonzero_exit", "unfinished_output", "malformed_tail",
+    "journal_only", "terminal_before_registration"])
+def test_native_continuation_refuses_missing_or_contradictory_evidence(continuation_case: dict, defect: str) -> None:
+    case = continuation_case
+    suffix = deepcopy(case["suffix"])
+    if defect == "manual_message":
+        suffix.insert(2, item("message", role="user", content=[{"type": "input_text", "text": "continue"}]))
+    elif defect == "manual_event":
+        suffix.insert(2, event("user_message", message="continue"))
+    elif defect == "missing_metadata":
+        suffix[2]["payload"].pop("internal_chat_message_metadata_passthrough")
+    elif defect == "quoted_goal":
+        suffix[2]["payload"]["content"][0]["text"] = "Quoted: "+suffix[2]["payload"]["content"][0]["text"]
+    elif defect == "wrong_goal":
+        suffix[2] = goal_message("0"*64)
+    elif defect in ("changed_goal", "paused_goal"):
+        suffix.insert(2, event("thread_goal_updated", threadId=THREAD, goal={"threadId": THREAD,
+            "createdAt": 2 if defect == "changed_goal" else 1, "status": "paused" if defect == "paused_goal" else "active",
+            "objective": "Research "+case["spec"].identity}))
+    elif defect == "no_turn_end":
+        suffix.pop(0)
+    elif defect == "same_turn":
+        suffix[1]["payload"]["turn_id"] = "first-turn"
+    elif defect == "delayed_output":
+        suffix.insert(0, suffix.pop(3))
+    elif defect == "missing_call":
+        suffix.pop(3)
+    elif defect == "wrong_iteration":
+        suffix[4] = registration_output("0"*64)
+    elif defect == "journal_only":
+        suffix[4] = item("message", role="assistant", content=[{"type": "output_text",
+            "text": canonical_json({"iteration_id": case["second_iteration"], "number": 2})}])
+    elif defect == "terminal_before_registration":
+        suffix[3:] = [*suffix[5:], *suffix[3:5]]
+    elif defect in ("nonzero_exit", "unfinished_output"):
+        capture = json.loads(suffix[-1]["payload"]["output"][0]["text"])
+        capture["exit_code"] = 1 if defect == "nonzero_exit" else None
+        suffix[-1]["payload"]["output"][0]["text"] = canonical_json(capture)
+    append_trace(case["trace"], suffix)
+    if defect == "malformed_tail":
+        with case["trace"].open("ab") as stream:
+            stream.write(b'{"private_sentinel":')
+    with pytest.raises(RecordIntegrityError) as error:
+        research.verify_continuation(case["root"], case["checkpoint"])
+    assert "private_sentinel" not in str(error.value)
+
+
+def test_checkpoint_refuses_changed_prefix_foreign_run_and_finished_run(continuation_case: dict) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"])
+    wrong = dict(case["checkpoint"], research_id="0"*64)
+    with pytest.raises(RecordIntegrityError, match="checkpoint"):
+        research.verify_continuation(case["root"], wrong)
+    with pytest.raises(RecordIntegrityError, match="first completed iteration"):
+        research.capture_continuation_checkpoint(case["root"], case["trace"])
+    original = case["trace"].read_bytes()
+    case["trace"].write_bytes(original.replace(b"first-turn", b"other-turn", 1))
+    with pytest.raises(RecordIntegrityError, match="prefix"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+
+
+def test_continuation_cli_is_read_only_and_returns_json(continuation_case: dict, tmp_path: Path) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"])
+    checkpoint = tmp_path / "checkpoint.json"
+    checkpoint.write_text(canonical_json(case["checkpoint"]))
+    process = subprocess.run([sys.executable, "-I", research.__file__, "verify-continuation",
+        str(case["root"]), "--checkpoint", str(checkpoint)], capture_output=True, timeout=20)
+    assert process.returncode == 0 and not process.stderr
+    assert json.loads(process.stdout)["continuation_verified"] is True
+    assert not list(case["root"].glob("iterations/*/canary"))
+
+
+@pytest.mark.parametrize("defect,reason", [
+    ("no_goal", "not active"), ("paused_goal", "not active"),
+    ("foreign_objective", "not active"), ("foreign_thread", "this thread"),
+    ("closed_turn", "active native turn"), ("duplicate_key", "invalid native trace JSON")])
+def test_checkpoint_requires_observed_active_goal(first_iteration_case: dict, defect: str, reason: str) -> None:
+    case = first_iteration_case
+    rows = [json.loads(line) for line in case["trace"].read_text().splitlines()]
+    if defect == "no_goal":
+        rows.pop()
+    elif defect == "paused_goal":
+        rows[-1]["payload"]["goal"]["status"] = "paused"
+    elif defect == "foreign_objective":
+        rows[-1]["payload"]["goal"]["objective"] = "An unrelated goal"
+    elif defect == "foreign_thread":
+        rows[0]["payload"]["id"] = "unrelated-thread"
+    elif defect == "closed_turn":
+        rows.append(event("task_complete", turn_id="first-turn"))
+    case["trace"].write_text("".join(canonical_json(row)+"\n" for row in rows))
+    if defect == "duplicate_key":
+        with case["trace"].open("ab") as stream:
+            stream.write(b'{"type":"event_msg","payload":{},"payload":{}}\n')
+    with pytest.raises(RecordIntegrityError, match=reason):
+        research.capture_continuation_checkpoint(case["root"], case["trace"])
+
+
+def test_checkpoint_cli_emits_evidence_without_launching(first_iteration_case: dict) -> None:
+    case = first_iteration_case
+    process = subprocess.run([sys.executable, "-I", research.__file__, "checkpoint",
+        str(case["root"]), "--trace", str(case["trace"])], capture_output=True, timeout=20)
+    assert process.returncode == 0 and not process.stderr
+    checkpoint = json.loads(process.stdout)
+    assert checkpoint["research_id"] == case["spec"].identity
+    assert checkpoint["first_turn_id"] == "first-turn"
+    assert not list(case["root"].glob("iterations/*/canary"))
+
+
+def test_decoder_consumes_captured_native_execution_envelope() -> None:
+    fixture = Path(__file__).parent / "fixtures/native-continuation-exec.json"
+    record = json.loads(fixture.read_bytes())
+    receipts = list(research._native_execution_receipts(record["payload"]))
+    assert receipts == [{"iteration_id": "a1"*32, "number": 2, "provider_calls": 0,
+                         "next_action": "advance with the same supplied grant"}]
+    changed = deepcopy(record["payload"])
+    captured = json.loads(changed["output"][0]["text"])
+    captured["exit_code"] = 1
+    changed["output"][0]["text"] = canonical_json(captured)
+    assert not list(research._native_execution_receipts(changed))
+
+
+@pytest.mark.parametrize("field,value", [("thread_id", "different-thread"),
+    ("goal_created_at", 2), ("goal_objective_sha256", "0"*64)])
+def test_checkpoint_metadata_must_replay_from_native_prefix(continuation_case: dict, field: str, value: object) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"])
+    with pytest.raises(RecordIntegrityError, match="checkpoint metadata"):
+        research.verify_continuation(case["root"], dict(case["checkpoint"], **{field: value}))

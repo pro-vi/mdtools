@@ -801,13 +801,216 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
 
 def report_research(root: Path) -> dict[str, object]:
     with _locked(root) as root:
-        spec = load_research(root)
-        _current(spec)
-        grant = _audit_grant(root)
-        grant.assert_scope(spec)
-        items = _iterations(root, spec)
-        _check_decisions(root, spec, items)
-        return _status(root, spec, grant, items)
+        return _report_locked(root)
+
+
+def _report_locked(root: Path) -> dict[str, object]:
+    spec = load_research(root)
+    _current(spec)
+    grant = _audit_grant(root)
+    grant.assert_scope(spec)
+    items = _iterations(root, spec)
+    _check_decisions(root, spec, items)
+    return _status(root, spec, grant, items)
+
+
+def _native_records(path: Path, start: int, stop: int) -> Iterator[tuple[dict[str, object], bytes]]:
+    """Read a fixed byte window without copying private transcript text to errors."""
+    with path.open("rb") as stream:
+        stream.seek(start)
+        while stream.tell() < stop:
+            line = stream.readline(stop - stream.tell())
+            if not line.endswith(b"\n"):
+                raise RecordIntegrityError("incomplete native trace record")
+            try:
+                record = decode_record_json(line)
+            except (ValueError, UnicodeError):
+                raise RecordIntegrityError("invalid native trace JSON") from None
+            if type(record) is not dict or type(record.get("payload")) is not dict:
+                raise RecordIntegrityError("invalid native trace envelope")
+            yield record, line
+
+
+def _trace_prefix_digest(path: Path, size: int) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        remaining = size
+        while remaining:
+            block = stream.read(min(1024 * 1024, remaining))
+            if not block:
+                raise RecordIntegrityError("native trace prefix was truncated")
+            digest.update(block)
+            remaining -= len(block)
+    return digest.hexdigest()
+
+
+def _native_goal(goal: object, research_id: str) -> tuple[str, int, str]:
+    if (type(goal) is not dict or goal.get("status") != "active" or
+            type(goal.get("objective")) is not str or research_id not in goal["objective"]):
+        raise RecordIntegrityError("native Goal is not active for this research identity")
+    require_text(goal.get("threadId"), "native Goal thread")
+    require_index(goal.get("createdAt"), "native Goal creation")
+    return goal["threadId"], goal["createdAt"], sha256_text(goal["objective"])
+
+
+def _native_checkpoint_context(trace: Path, size: int, research_id: str) -> dict[str, object]:
+    thread, turn, goal = None, None, None
+    active_turn = False
+    digest = hashlib.sha256()
+    for record, line in _native_records(trace, 0, size):
+        digest.update(line)
+        payload = record["payload"]
+        if record.get("type") == "session_meta":
+            thread = payload.get("id")
+        elif record.get("type") == "event_msg":
+            if payload.get("type") == "task_started":
+                turn, active_turn = payload.get("turn_id"), True
+            elif payload.get("type") in ("task_complete", "turn_aborted"):
+                active_turn = False
+            elif payload.get("type") == "thread_goal_updated":
+                goal = payload.get("goal")
+            elif str(payload.get("type", "")).startswith("thread_goal"):
+                goal = None
+    goal_thread, created, objective_digest = _native_goal(goal, research_id)
+    if thread != goal_thread or not active_turn:
+        raise RecordIntegrityError("checkpoint requires this thread's active native turn")
+    require_text(turn, "checkpoint turn")
+    if _trace_prefix_digest(trace, size) != digest.hexdigest():
+        raise RecordIntegrityError("native trace prefix changed during capture")
+    return {"trace_path": str(trace), "prefix_bytes": size, "prefix_sha256": digest.hexdigest(),
+            "thread_id": thread, "first_turn_id": turn, "goal_created_at": created,
+            "goal_objective_sha256": objective_digest}
+
+
+def capture_continuation_checkpoint(root: Path, trace: Path) -> dict[str, object]:
+    """Observe one completed iteration; create no Goal, trial, grant or saved file."""
+    trace = harness._root(trace)
+    with _locked(root) as root:
+        report = _report_locked(root)
+        if report["state"] != "ready" or report["iterations"] != 1 or len(report["decisions"]) != 1:
+            raise RecordIntegrityError("continuation checkpoint requires only the first completed iteration")
+        return {"schema": SCHEMA, "record": "research_continuation_checkpoint",
+            "research_id": report["research_id"], "first_iteration_id": report["decisions"][0]["iteration_id"],
+            "first_decision_sha256": sha256_text(canonical_json(report["decisions"][0])),
+            **_native_checkpoint_context(trace, trace.stat().st_size, report["research_id"])}
+
+
+def _native_execution_receipts(payload: dict[str, object]) -> Iterator[dict[str, object]]:
+    # Codex CLI 0.160.0 code-mode output: text blocks containing execution JSON.
+    blocks = payload.get("output")
+    if type(blocks) is not list:
+        return
+    for block in blocks:
+        if type(block) is not dict or block.get("type") != "input_text" or type(block.get("text")) is not str:
+            continue
+        try:
+            captured = decode_record_json(block["text"])
+            if (type(captured) is not dict or type(captured.get("exit_code")) is not int or
+                    captured["exit_code"] != 0 or type(captured.get("output")) is not str):
+                continue
+            receipt = decode_record_json(captured["output"])
+        except (ValueError, UnicodeError):
+            continue
+        if type(receipt) is dict:
+            yield receipt
+
+
+def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
+    """Replay native turn evidence against decisions, never against manager prose."""
+    fields = {"schema", "record", "research_id", "first_iteration_id", "first_decision_sha256",
+        "trace_path", "prefix_bytes", "prefix_sha256", "thread_id", "first_turn_id",
+        "goal_created_at", "goal_objective_sha256"}
+    if type(checkpoint) is not dict or set(checkpoint) != fields:
+        raise RecordIntegrityError("invalid continuation checkpoint fields")
+    _envelope(checkpoint["schema"], checkpoint["record"], "research_continuation_checkpoint")
+    for name in ("research_id", "first_iteration_id", "first_decision_sha256", "prefix_sha256", "goal_objective_sha256"):
+        require_digest(checkpoint[name], "checkpoint " + name)
+    for name in ("prefix_bytes", "goal_created_at"):
+        require_index(checkpoint[name], "checkpoint " + name)
+    for name in ("trace_path", "thread_id", "first_turn_id"):
+        require_text(checkpoint[name], "checkpoint " + name)
+    trace = harness._root(Path(checkpoint["trace_path"]))
+    with _locked(root) as root:
+        report = _report_locked(root)
+        if (report["research_id"] != checkpoint["research_id"] or report["state"] != "finished" or
+                report["iterations"] != 2 or len(report["decisions"]) != 2 or
+                report["decisions"][0]["iteration_id"] != checkpoint["first_iteration_id"] or
+                sha256_text(canonical_json(report["decisions"][0])) != checkpoint["first_decision_sha256"]):
+            raise RecordIntegrityError("checkpoint does not match two completed research decisions")
+        if _trace_prefix_digest(trace, checkpoint["prefix_bytes"]) != checkpoint["prefix_sha256"]:
+            raise RecordIntegrityError("native trace prefix differs from checkpoint")
+        context = _native_checkpoint_context(trace, checkpoint["prefix_bytes"], report["research_id"])
+        if any(checkpoint[name] != value for name, value in context.items()):
+            raise RecordIntegrityError("checkpoint metadata does not replay from the native trace prefix")
+        stop = trace.stat().st_size
+        current_turn = checkpoint["first_turn_id"]
+        ended, automatic, registered, completed = False, False, False, False
+        registration_turn = None
+        calls: dict[str, str] = {}
+        digest = hashlib.sha256()
+        expected_goal = (checkpoint["thread_id"], checkpoint["goal_created_at"], checkpoint["goal_objective_sha256"])
+        registration = {"iteration_id": report["decisions"][1]["iteration_id"], "number": 2,
+                        "provider_calls": 0, "next_action": "advance with the same supplied grant"}
+        for record, line in _native_records(trace, checkpoint["prefix_bytes"], stop):
+            digest.update(line)
+            payload = record["payload"]
+            if record.get("type") == "event_msg":
+                kind = payload.get("type")
+                if kind in ("user_message", "turn_aborted", "error"):
+                    raise RecordIntegrityError("native continuation interrupted by user input or runtime fault")
+                if kind == "task_complete":
+                    if payload.get("turn_id") != current_turn:
+                        raise RecordIntegrityError("native turn completion is out of order")
+                    ended = True
+                elif kind == "task_started":
+                    new_turn = payload.get("turn_id")
+                    require_text(new_turn, "native continuation turn")
+                    if not ended or new_turn == current_turn or new_turn == checkpoint["first_turn_id"]:
+                        raise RecordIntegrityError("native continuation requires a distinct turn after completion")
+                    current_turn, ended, automatic = new_turn, False, False
+                elif kind == "thread_goal_updated":
+                    if _native_goal(payload.get("goal"), report["research_id"]) != expected_goal:
+                        raise RecordIntegrityError("native Goal changed after checkpoint")
+                elif str(kind).startswith("thread_goal"):
+                    raise RecordIntegrityError("native Goal lifecycle changed after checkpoint")
+            elif record.get("type") == "response_item":
+                kind = payload.get("type")
+                if kind == "message" and payload.get("role") == "user":
+                    metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
+                    if (type(metadata) is not dict or metadata.get("content_item_kinds") != ["goal.internal_context"] or
+                            type(content) is not list or len(content) != 1 or type(content[0]) is not dict):
+                        raise RecordIntegrityError("native continuation contains non-Goal user input")
+                    text = content[0].get("text")
+                    if (content[0].get("type") != "input_text" or type(text) is not str or
+                            not text.startswith('<codex_internal_context source="goal">\nContinue working toward the active thread goal.') or
+                            not text.rstrip().endswith("</codex_internal_context>") or report["research_id"] not in text or
+                            current_turn == checkpoint["first_turn_id"] or ended):
+                        raise RecordIntegrityError("native Goal continuation context does not match this run")
+                    automatic = True
+                elif kind == "custom_tool_call" and payload.get("name") == "exec":
+                    call_id = payload.get("call_id")
+                    require_text(call_id, "native execution call")
+                    if call_id in calls:
+                        raise RecordIntegrityError("duplicate native execution call")
+                    calls[call_id] = current_turn if automatic and not ended else ""
+                elif kind == "custom_tool_call_output" and calls.get(payload.get("call_id")) == current_turn:
+                    if not automatic or ended:
+                        continue
+                    for receipt in _native_execution_receipts(payload):
+                        if receipt == registration:
+                            registered, registration_turn = True, current_turn
+                        if receipt == report and registered:
+                            completed = True
+        if _trace_prefix_digest(trace, checkpoint["prefix_bytes"]) != checkpoint["prefix_sha256"]:
+            raise RecordIntegrityError("native trace prefix changed during verification")
+        if not registered or not completed:
+            raise RecordIntegrityError("missing native continuation registration or terminal replay receipt")
+        return {"continuation_verified": True, "scope": "native continuation only; not live readiness",
+            "research_id": report["research_id"], "first_turn_id": checkpoint["first_turn_id"],
+            "continuation_turn_id": registration_turn, "second_iteration_id": registration["iteration_id"],
+            "checkpoint_sha256": sha256_text(canonical_json(checkpoint)),
+            "trace_prefix_sha256": checkpoint["prefix_sha256"], "trace_suffix_sha256": digest.hexdigest(),
+            "trace_verified_bytes": stop, "provider_calls": 0}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -828,6 +1031,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in ("status", "report"):
         command = commands.add_parser(name, help="Replay records without provider calls or launch authority")
         command.add_argument("root", type=Path)
+    checkpoint = commands.add_parser("checkpoint", help="Observe the first completed iteration and native Goal turn; no launch")
+    checkpoint.add_argument("root", type=Path)
+    checkpoint.add_argument("--trace", type=Path, required=True)
+    continuation = commands.add_parser("verify-continuation", help="Check native automatic turns against replayed decisions; no launch")
+    continuation.add_argument("root", type=Path)
+    continuation.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         grant = ResearchGrant.from_dict(_read(args.grant.parent,args.grant.name)) if hasattr(args,"grant") else None
@@ -839,6 +1048,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                       "next_action": "advance with the same supplied grant"}
         elif args.action == "advance":
             result = advance_research(args.root, grant=grant, stop_after=args.stop_after)
+        elif args.action == "checkpoint":
+            result = capture_continuation_checkpoint(args.root, args.trace)
+        elif args.action == "verify-continuation":
+            result = verify_continuation(args.root, _read(args.checkpoint.parent, args.checkpoint.name))
         else:
             result = report_research(args.root)
     except BlockingIOError:
