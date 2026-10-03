@@ -32,7 +32,7 @@ if __package__ in (None, ""):
 
 from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAUDE_SHA256,
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
-    resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance)
+    resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json, sha256_file, sha256_text, serial_schedule, selected_conditions)
@@ -858,22 +858,6 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
             candidate.unlink()  # Only this finalizer's own candidate is removed.
             _fsync_directory(self.directory)
             return result
-
-
-def _stop_owned_group(process: subprocess.Popen[bytes]) -> None:
-    """Stop only the session/group created for this synthetic subprocess."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    except PermissionError:
-        # macOS can return EPERM for a group whose last process just exited.
-        # Do not suppress a real permission failure while any member remains.
-        process.poll()  # Reap only this Popen's exited child before inspection.
-        observed = subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,stat="], capture_output=True, check=True)
-        members = [line.split() for line in observed.stdout.splitlines()]
-        if any(len(columns) == 3 and columns[1] == str(process.pid).encode() and not columns[2].startswith(b"Z") for columns in members):
-            raise
 
 
 @dataclass(frozen=True)

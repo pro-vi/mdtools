@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -13,6 +15,82 @@ from bench.command_policy import (CliCondition, ORDINARY_TOOLS,
     UNAVAILABLE_MD, classify_md_argv, decode_schema,
     resolve_toolkit, stage_condition, tool_reference, verify_condition)
 from bench.harness import ReadRequest, exercise_cli_examples, replay_read_pair
+
+
+def test_inspection_accepts_exact_bound_on_both_streams() -> None:
+    from bench import command_policy
+    limit = 1024 * 1024
+    source = "import os\nfor _ in range(16):\n os.write(1,b'a'*65536); os.write(2,b'b'*65536)"
+    captured = command_policy.inspect_producer([sys.executable, "-c", source])
+    assert captured == b"a" * limit
+
+
+@pytest.mark.parametrize("stream", [1, 2])
+def test_inspection_rejects_either_overflow(stream: int) -> None:
+    from bench import command_policy
+    with pytest.raises(ValueError, match="inspection .* exceeds"):
+        command_policy.inspect_producer([sys.executable, "-c", f"import os,time; os.write({stream}, b'x'*258); time.sleep(30)"],
+                                        output_limit=257, timeout_seconds=0.25)
+
+
+@pytest.mark.parametrize("close_pipes", [False, True])
+def test_inspection_deadline_stops_and_reaps_process(close_pipes: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    observed = []
+    spawn = subprocess.Popen
+    def capture(*args, **kwargs):
+        process = spawn(*args, **kwargs)
+        observed.append(process)
+        return process
+    monkeypatch.setattr(command_policy.subprocess, "Popen", capture)
+    source = "import os,time; " + ("os.close(1); os.close(2); " if close_pipes else "") + "time.sleep(30)"
+    with pytest.raises(ValueError, match="inspection deadline"):
+        command_policy.inspect_producer([sys.executable, "-c", source], timeout_seconds=0.1)
+    assert len(observed) >= 1 and observed[0].poll() is not None
+    with pytest.raises(ChildProcessError):
+        os.waitpid(observed[0].pid, os.WNOHANG)
+
+
+def test_inspection_nonzero_exit_does_not_echo_output() -> None:
+    from bench import command_policy
+    with pytest.raises(ValueError, match="inspection exited 7") as caught:
+        command_policy.inspect_producer([sys.executable, "-c", "import sys; print('private-output'); sys.exit(7)"])
+    assert "private-output" not in str(caught.value)
+
+
+@pytest.mark.parametrize("deadline", [0, -1, True, float("inf"), float("nan")])
+def test_inspection_invalid_deadline_refuses_before_spawn(deadline: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid inspection attempted to spawn")
+    monkeypatch.setattr(command_policy.subprocess, "Popen", forbidden)
+    with pytest.raises(ValueError, match="inspection deadline"):
+        command_policy.inspect_producer([sys.executable, "-c", "pass"], timeout_seconds=deadline)
+
+
+def test_inspection_interrupt_stops_owned_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    import selectors
+    observed = []
+    spawn = subprocess.Popen
+    def capture(*args, **kwargs):
+        process = spawn(*args, **kwargs)
+        observed.append(process)
+        return process
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(command_policy.subprocess, "Popen", capture)
+    monkeypatch.setattr(selectors.DefaultSelector, "select", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        command_policy.inspect_producer([sys.executable, "-c", "import time; time.sleep(30)"])
+    assert observed and observed[0].poll() is not None
+
+
+def test_inspection_clears_inherited_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bench import command_policy
+    monkeypatch.setenv("MDTOOLS_INSPECTION_TEST_VALUE", "not-for-the-child")
+    assert command_policy.inspect_producer([sys.executable, "-c",
+        "import os; print(os.environ.get('MDTOOLS_INSPECTION_TEST_VALUE', 'absent'))"]) == b"absent\n"
 
 
 def test_redesigned_pin_and_producer_reference_are_explicit(redesigned_pin, original_pin, candidate_pin) -> None:
@@ -119,11 +197,11 @@ def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
 def test_original_inspection_does_not_call_schema_or_version(original_pin, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench import command_policy
     calls = []
-    run = command_policy.subprocess.run
+    run = command_policy.inspect_producer
     def observe(argv, *args, **kwargs):
         calls.append(argv)
         return run(argv, *args, **kwargs)
-    monkeypatch.setattr(command_policy.subprocess, "run", observe)
+    monkeypatch.setattr(command_policy, "inspect_producer", observe)
     assert verify_condition(original_pin)
     assert calls and all(argv[-1] == "--help" for argv in calls)
     assert not any("schema" in argv or "--version" in argv for argv in calls)

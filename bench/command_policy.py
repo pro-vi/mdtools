@@ -10,10 +10,14 @@ from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
+import selectors
 import shutil
+import signal
 import subprocess
 import tarfile
+import time
 from typing import Sequence
 from typing import Mapping
 from types import MappingProxyType
@@ -48,6 +52,67 @@ SOURCE_PINS = {
     CliCondition.SHORT_FLAGS: "649c0131765be00a08e9bd630dfb114785321285",
 }
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
+
+
+def _stop_owned_group(process: subprocess.Popen[bytes]) -> None:
+    """Stop only the session/group created for this subprocess."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        # Ignore a permission failure only after confirming no live group member.
+        process.poll()
+        observed = subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,stat="], capture_output=True, check=True)
+        members = [line.split() for line in observed.stdout.splitlines()]
+        if any(len(columns) == 3 and columns[1] == str(process.pid).encode()
+               and not columns[2].startswith(b"Z") for columns in members):
+            raise
+
+
+def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = 30,
+                     output_limit: int = 1024 * 1024) -> bytes:
+    """Read bounded metadata on the trusted host, without changing its bytes."""
+    if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("invalid producer inspection deadline")
+    if type(output_limit) is not int or output_limit < 0:
+        raise ValueError("invalid producer inspection output limit")
+    output: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
+    deadline = time.monotonic() + timeout_seconds
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={"PATH": "/usr/bin:/bin"}, start_new_session=True) as process:
+        try:
+            if process.stdout is None or process.stderr is None:
+                raise ValueError("producer inspection requires output pipes")
+            with selectors.DefaultSelector() as selector:
+                for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
+                    os.set_blocking(pipe.fileno(), False)
+                    selector.register(pipe, selectors.EVENT_READ, name)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError("producer inspection deadline exceeded")
+                    for selected, _ in selector.select(remaining):
+                        captured = output[selected.data]
+                        chunk = os.read(selected.fd, min(65536, output_limit + 1 - len(captured)))
+                        if not chunk:
+                            selector.unregister(selected.fileobj)
+                            continue
+                        captured.extend(chunk)
+                        if len(captured) > output_limit:
+                            raise ValueError(f"producer inspection {selected.data} exceeds {output_limit} bytes")
+            try:
+                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise ValueError("producer inspection deadline exceeded") from None
+            if code:
+                raise ValueError(f"producer inspection exited {code}")
+            return bytes(output["stdout"])
+        finally:
+            try:
+                _stop_owned_group(process)
+            finally:
+                process.wait()
 
 
 @dataclass(frozen=True)
@@ -95,8 +160,7 @@ def _original_command_names(top_level: str) -> tuple[str, ...]:
 
 def _capture_original_help(executable: str) -> bytes:
     def read(*arguments: str) -> str:
-        return subprocess.run([executable, *arguments, "--help"], capture_output=True,
-            env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode("utf-8")
+        return inspect_producer([executable, *arguments, "--help"]).decode("utf-8")
     top_level = read()
     return canonical_json({"top_level": top_level,
         "commands": {name: read(name) for name in _original_command_names(top_level)}}).encode()
@@ -210,12 +274,10 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
         if _capture_original_help(str(executable)) != payload:
             raise ValueError("runtime original help mismatch")
         return commands
-    actual = subprocess.run([str(executable), *(["schema"] if pin.condition == CliCondition.KEYWORD else ["--json", "schema"])], capture_output=True,
-        env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout
+    actual = inspect_producer([str(executable), *(["schema"] if pin.condition == CliCondition.KEYWORD else ["--json", "schema"])])
     if actual != payload:
         raise ValueError("runtime schema mismatch")
-    version = subprocess.run([str(executable), "version" if pin.condition == CliCondition.KEYWORD else "--version"], capture_output=True,
-        env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode().strip()
+    version = inspect_producer([str(executable), "version" if pin.condition == CliCondition.KEYWORD else "--version"]).decode().strip()
     expected_version = "md 0.2.0" if pin.condition == CliCondition.LEGACY else "md 0.4.1"
     if version != expected_version:
         raise ValueError("runtime binary version mismatch")
@@ -272,7 +334,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
             sha256_text(canonical_json(build)), sha256_file(executable), None, None,
             hashlib.sha256(help_payload).hexdigest(), str(output / "help.json"))
     else:
-        schema = subprocess.run([str(executable), *(["schema"] if condition == CliCondition.KEYWORD else ["--json", "schema"])], capture_output=True, check=True, timeout=30).stdout
+        schema = inspect_producer([str(executable), *(["schema"] if condition == CliCondition.KEYWORD else ["--json", "schema"])])
         decode_schema(schema, condition)
         _write_pin_file(output / "schema.json", schema)
         pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
@@ -392,13 +454,11 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
             path = entry.get("path") if type(entry) is dict else None
             if type(path) is not list or not path or any(type(word) is not str or not word for word in path):
                 raise ValueError("invalid keyword help path")
-            help_output = subprocess.run([pin.executable, "help", *path], capture_output=True,
-                env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
+            help_output = inspect_producer([pin.executable, "help", *path]).decode()
             lines.append(help_output.rstrip())
         return "\n".join([*lines, *context])
     for command in commands:
-        help_output = subprocess.run([pin.executable, command.name, "--help"], capture_output=True,
-            env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
+        help_output = inspect_producer([pin.executable, command.name, "--help"]).decode()
         if not concise:
             lines.extend([f"md {command.name} ({command.kind}): {command.summary}", help_output.rstrip()])
             continue
@@ -422,8 +482,7 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
                 lines.append("Patch action syntax:")
                 for row in actions.splitlines():
                     action = row.split()[0]
-                    action_help = subprocess.run([pin.executable, "patch", "REFERENCE.md", action, "--help"],
-                        capture_output=True, env={"PATH": "/usr/bin:/bin"}, timeout=30, check=True).stdout.decode()
+                    action_help = inspect_producer([pin.executable, "patch", "REFERENCE.md", action, "--help"]).decode()
                     action_usage = next((line.removeprefix("Usage: ") for line in action_help.splitlines()
                         if line.startswith("Usage: ")), None)
                     if action_usage is None:
