@@ -79,11 +79,11 @@ def test_all_conditions_receive_same_answer_contract(cli_pins: dict, tmp_path: P
 def test_discovery_guidance_preserves_contract_and_avoids_eager_help(cli_pins: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench import command_policy
     calls = []
-    original = command_policy.subprocess.run
+    original = command_policy.inspect_producer
     def observe(argv, *args, **kwargs):
         calls.append(argv)
         return original(argv, *args, **kwargs)
-    monkeypatch.setattr(command_policy.subprocess, "run", observe)
+    monkeypatch.setattr(command_policy, "inspect_producer", observe)
     task = public_task("T1")
     for pin in cli_pins.values():
         calls.clear()
@@ -91,8 +91,9 @@ def test_discovery_guidance_preserves_contract_and_avoids_eager_help(cli_pins: d
         assert prompt.split("\nTOOLS:\n")[0] == harness.build_prompt(task)
         assert "md --help" in prompt and "md <command> --help" in prompt
         assert "Use raw JSON or one complete ```json fence; no prose." in prompt and "$TMPDIR" in prompt
-        assert all("--help" not in argv for argv in calls)
+        assert calls and all("--help" not in argv for argv in calls)
         assert len(prompt) < len(harness.build_prompt(task, condition=pin))
+        assert any("--help" in argv for argv in calls)
     stub = stage_condition(None, tmp_path / "stub", toolkit=resolve_toolkit())
     assert harness.build_prompt(task, condition=stub, guidance=command_policy.ToolGuidance.DISCOVERY) == harness.build_prompt(task, condition=stub)
 
@@ -170,26 +171,24 @@ def test_new_profiles_share_workspace_and_answer_reminders_across_conditions(cli
 
 def test_concise_reference_refuses_missing_command_synopsis(cli_pins: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench import command_policy
-    import subprocess
-    original = command_policy.subprocess.run
+    original = command_policy.inspect_producer
     def missing_usage(argv, *args, **kwargs):
         if argv[-1] == "--help":
-            return subprocess.CompletedProcess(argv, 0, b"Unexpected help format\n", b"")
+            return b"Unexpected help format\n"
         return original(argv, *args, **kwargs)
-    monkeypatch.setattr(command_policy.subprocess, "run", missing_usage)
+    monkeypatch.setattr(command_policy, "inspect_producer", missing_usage)
     with pytest.raises(ValueError, match="command synopsis"):
         command_policy.tool_reference(next(iter(cli_pins.values())), guidance=command_policy.ToolGuidance.REFERENCE)
 
 
 def test_concise_reference_refuses_missing_action_synopsis(candidate_pin, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench import command_policy
-    import subprocess
-    original = command_policy.subprocess.run
+    original = command_policy.inspect_producer
     def missing_usage(argv, *args, **kwargs):
         if argv[1:3] == ["patch", "REFERENCE.md"]:
-            return subprocess.CompletedProcess(argv, 0, b"Unexpected action help\n", b"")
+            return b"Unexpected action help\n"
         return original(argv, *args, **kwargs)
-    monkeypatch.setattr(command_policy.subprocess, "run", missing_usage)
+    monkeypatch.setattr(command_policy, "inspect_producer", missing_usage)
     with pytest.raises(ValueError, match="patch-action synopsis"):
         command_policy.tool_reference(candidate_pin, guidance=command_policy.ToolGuidance.REFERENCE,
             compact_source_commit=candidate_pin.source_commit)
