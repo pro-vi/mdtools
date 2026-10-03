@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 from bench import harness
 from bench.agg_util import estimated_usd_total
 from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
-    DYLD_PROFILE, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
+    DYLD_PROFILE, _stop_owned_group, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
 from bench.manifest import (CampaignConfig, CampaignSpec, DevelopmentPreparationConsent,
     DEVELOPMENT_CONDITIONS, LiveRunGrant, canonical_json, require_git_revision,
     sha256_file, sha256_text)
@@ -391,7 +391,7 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
 
 
 def _scope_fault(spec: ResearchSpec, candidate: str) -> str | None:
-    changed = harness._core_git(Path(spec.product_root), "diff", "--name-only", "-z", spec.initial_baseline,
+    changed = harness._core_git(Path(spec.product_root), "diff", "--no-renames", "--name-only", "-z", spec.initial_baseline,
                                candidate, "--", *PRODUCT_PATHS).decode().split("\0")
     for path in filter(None, changed):
         if not (path.startswith("src/cli/") or path in ("src/data.rs", "src/protocol.rs") or
@@ -447,8 +447,15 @@ def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[s
             raise RecordIntegrityError("prepared child proposal changed")
         if dict(child.producer_commits) != bindings:
             raise RecordIntegrityError("prepared child source selection changed")
-    verification = raw["verification"]
-    if type(verification) is not dict or set(verification) != {"argv", "exit_code", "artifacts"} or verification["exit_code"] != 0:
+    if raw["verification"] != _product_verification(directory, spec, exit_code=0):
+        raise RecordIntegrityError("prepared product verification changed")
+    return raw
+
+
+def _product_verification(directory: Path, spec: ResearchSpec, *, exit_code: int) -> dict[str, object]:
+    verification = _read(directory, "product-check.json")
+    if (type(verification) is not dict or set(verification) != {"argv", "exit_code", "artifacts"} or
+            type(verification["exit_code"]) is not int or verification["exit_code"] != exit_code):
         raise RecordIntegrityError("required product verification unavailable")
     if verification["argv"] != [spec.cargo, "test", "--locked", "--all-targets"]:
         raise RecordIntegrityError("product verification command changed")
@@ -457,7 +464,21 @@ def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[s
     for name, digest in verification["artifacts"].items():
         if hashlib.sha256(harness._read_source(directory, name)).hexdigest() != digest:
             raise RecordIntegrityError("product verification artifact changed")
-    return raw
+    return verification
+
+
+def _run_product_tests(command: list[str], source: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Own test descendants as well as Cargo, including on timeout or interruption."""
+    with subprocess.Popen(command, cwd=source, env=environment, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=600)
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        finally:
+            try:
+                _stop_owned_group(process)
+            finally:
+                process.wait()
 
 
 def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
@@ -514,20 +535,29 @@ def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
         return
     command = [spec.cargo, "test", "--locked", "--all-targets"]
     source = Path(configs["assessment"].pin_root) / "candidate/source"
-    checked = subprocess.run(command, cwd=source, capture_output=True, timeout=600,
-        env={"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
+    checked = _run_product_tests(command, source,
+        {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
     artifacts = {}
     for name, payload in (("product-check.stdout", checked.stdout), ("product-check.stderr", checked.stderr)):
         _publish_bytes = directory / name
         harness._write_private(_publish_bytes, payload)
         artifacts[name] = sha256_file(_publish_bytes)
+    verification = {"argv": command, "exit_code": checked.returncode, "artifacts": artifacts}
+    _publish(directory, "product-check.json", verification)
+    if checked.returncode == 101:
+        evidence = {"iteration_id": item.identity, "reason": "product_tests_failed",
+                    "pins": {name: record_dict(pin) for name, pin in pins.items()}, "verification": verification}
+        _publish(directory, "precheck.json", evidence)
+        _publish(directory, "decision.json", ResearchDecision(item.identity, item.baseline, item.candidate,
+            "rejected", "product_tests_failed", sha256_text(canonical_json(evidence))))
+        return
     if checked.returncode:
         raise RecordIntegrityError("product verification did not complete successfully; inspect its evidence")
     campaigns = {name: harness.configured_campaign(config, prepare_only=True,
                     preparation_consent=_consent(spec, config))["spec"] for name, config in configs.items()}
     _publish(directory, "prepared.json", {"iteration_id": item.identity,
         "pins": {name: record_dict(pin) for name, pin in pins.items()}, "campaigns": campaigns,
-        "verification": {"argv": command, "exit_code": 0, "artifacts": artifacts}})
+        "verification": verification})
 
 
 def _child(root: Path, spec: ResearchSpec, item: ResearchIteration, name: str) -> tuple[CampaignSpec, list[AttemptStart], list[AttemptResult], list[str]]:
@@ -574,6 +604,8 @@ def _account(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration])
             faults.append("unfinished_attempt" if result is None else "unknown_estimated_cost")
         if result is not None and admission_fault(result):
             faults.append(admission_fault(result))
+        if result is not None and result.execution.kind == "infrastructure_error":
+            faults.append(result.execution.reason)
         if result is not None and any(getattr(result.usage, name) is None for name in TOKEN_FIELDS):
             faults.append("unknown_resource_measurement")
     return {"started": len(starts), "completed": len(results), "spent": estimated_usd_total(results),
@@ -598,6 +630,8 @@ def assess_blocks(rows: Sequence[dict[str, object]]) -> tuple[str | None, str]:
     gains = set(range(3))
     correctness = True
     defined = True
+    worsening_numerator, worsening_denominator = POLICY["resource_worsening"]
+    gain_numerator, gain_denominator = POLICY["strict_resource_gain"]
     for repetitions in POLICY["blocks"]:
         block = [row for row in rows if row["repetition"] in repetitions]
         expected = {(task, role, rep) for task in TASKS for role in DEVELOPMENT_CONDITIONS for rep in repetitions}
@@ -608,18 +642,18 @@ def assess_blocks(rows: Sequence[dict[str, object]]) -> tuple[str | None, str]:
             return None, "awaiting_assessment_block"
         successes = {role: sum(row["success"] for row in block if row["role"] == role) for role in DEVELOPMENT_CONDITIONS}
         baseline, candidate = successes["baseline"], successes["candidate"]
-        if candidate - baseline < -4:
+        if candidate - baseline < -POLICY["success_loss_tolerance"]:
             return "rejected", "observed_success_loss"
-        correctness &= candidate - baseline > 2
+        correctness &= candidate - baseline > POLICY["strict_success_gain"]
         if baseline == 0 or candidate == 0:
             defined = False
             continue
         totals = {role: tuple(sum((row["resources"][metric] for row in block if row["role"] == role), 0 if metric < 2 else Decimal(0))
                              for metric in range(3)) for role in DEVELOPMENT_CONDITIONS}
         pairs = [(totals["candidate"][m]*baseline, totals["baseline"][m]*candidate) for m in range(3)]
-        if any((c-b)*16 > b*3 for c,b in pairs):
+        if any((c-b)*worsening_denominator > b*worsening_numerator for c,b in pairs):
             return "rejected", "observed_resource_loss"
-        gains.intersection_update(m for m,(c,b) in enumerate(pairs) if (b-c)*10000 > b*2889)
+        gains.intersection_update(m for m,(c,b) in enumerate(pairs) if (b-c)*gain_denominator > b*gain_numerator)
     if defined and correctness:
         return "retained", "correctness_gain"
     if defined and gains:
@@ -646,6 +680,8 @@ def _assessment(root: Path, spec: ResearchSpec, item: ResearchIteration) -> tupl
         if view.disposition.kind not in ("succeeded", "task_failed", "operational_failed"):
             raise RecordIntegrityError("unresolved assessment outcome")
         result = by_key[view.disposition.selected]
+        if view.disposition.kind == "operational_failed" and result.execution.kind != "budget_exhausted":
+            raise RecordIntegrityError("unresolved operational failure cannot be scored as a task failure")
         if admission_fault(result):
             raise RecordIntegrityError("assessment admission fault")
         rows.append({"task": result.key.task_id, "role": result.key.condition, "repetition": result.key.repetition,
@@ -680,6 +716,13 @@ def _check_decisions(root: Path, spec: ResearchSpec, items: Sequence[ResearchIte
                 if signatures[0] != signatures[1]:
                     raise RecordIntegrityError("unchanged-producer decision does not replay")
                 expected = {"iteration_id":item.identity,"reason":decision.reason,"signatures":signatures}
+            elif decision.reason == "product_tests_failed":
+                config = _configs(spec, item)["assessment"]
+                pins = harness.load_condition_pins(Path(config.pin_root), conditions=DEVELOPMENT_CONDITIONS,
+                                                  producer_commits=config.producer_commits)
+                expected = {"iteration_id": item.identity, "reason": decision.reason,
+                    "pins": {name: record_dict(pin) for name, pin in pins.items()},
+                    "verification": _product_verification(directory, spec, exit_code=101)}
             else:
                 raise RecordIntegrityError("unknown demonstrated precheck rejection")
             if (type(evidence) is not dict or evidence.get("iteration_id") != item.identity or
@@ -759,11 +802,11 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
                     live_grant=child_grant,
                     prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
                 after = _account(root, spec, items)
+                if summary.get("admission_hold") not in (None, "operator_stop"):
+                    return _status(root, spec, grant, items, summary["admission_hold"])
                 if after["started"] != account["started"] + 1:
                     return _status(root, spec, grant, items, "child_did_not_start_exactly_one_attempt")
                 launched += 1
-                if summary.get("admission_hold") not in (None, "operator_stop"):
-                    return _status(root, spec, grant, items, summary["admission_hold"])
         except (RecordIntegrityError, OSError, ValueError, subprocess.SubprocessError) as error:
             # An unresolved build/inspection fault is not evidence against an idea.
             try:

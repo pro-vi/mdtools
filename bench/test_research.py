@@ -20,7 +20,7 @@ from bench.neutral_scorer import StructuralDiffPolicy, SubmissionFormat, grade_s
 from bench.report import report_campaign
 from bench.test_campaign_config import commit_synthetic_corpus
 from bench.test_trial_records import synthetic_cli_events
-from bench.trial_records import (AttemptStart, ExecutionOutcome, RecordIntegrityError, record_dict)
+from bench.trial_records import (AttemptStart, Grade, RecordIntegrityError, record_dict)
 
 
 def observations(*, baseline_success: int = 12, candidate_success: int = 12,
@@ -107,6 +107,13 @@ from pathlib import Path
 if '--version' in sys.argv or '-vV' in sys.argv:
  print('synthetic toolchain'); raise SystemExit(0)
 if sys.argv[1]=='test':
+ guide=Path('src/protocol.rs').read_text()
+ if guide.startswith('test exit '): raise SystemExit(int(guide.split()[-1]))
+ if guide=='test hang':
+  import subprocess,time
+  child=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  Path('product-child.json').write_text(json.dumps({'pid':child.pid,'observed_alive':child.poll() is None}))
+  time.sleep(60)
  raise SystemExit(0 if Path('tests/cli.rs').is_file() else 9)
 if sys.argv[1]!='build': raise SystemExit(2)
 guide=Path('src/protocol.rs').read_text()
@@ -155,6 +162,9 @@ def synthetic_execution(research_case: dict, monkeypatch: pytest.MonkeyPatch) ->
             harness._write_private(directory/"experiment.json",(canonical_json(record_dict(member))+"\n").encode())
             denied=case.get("deny",False)
             events = synthetic_cli_events(final_text="synthetic",denied=denied)
+            if key.task_id != "cli-canary" and case.get("receipt_terminal"):
+                subtype,terminal_reason=case["receipt_terminal"]
+                events[-1].update(subtype=subtype,terminal_reason=terminal_reason,is_error=True)
             tokens = 100 if cost is None else max(1,round(cost*10000))
             events[-1]["total_cost_usd"] = cost
             events[-1]["usage"].update(input_tokens=tokens,output_tokens=0)
@@ -169,17 +179,21 @@ def synthetic_execution(research_case: dict, monkeypatch: pytest.MonkeyPatch) ->
             artifacts = {}
             task = by_task[key.task_id]
             expected = harness._read_source(kwargs["expected_root"],task.expected_output)
+            actual = b"wrong canary\n" if case.get("fail_canary") and key.task_id == "cli-canary" else expected
             contents = {"artifacts/stdout.bin":b"synthetic", "artifacts/stderr.bin":b"",
-                "artifacts/final_submission.bin":b"synthetic", "artifacts/final/"+task.input_files[0]:expected}
-            if not denied:
+                "artifacts/final_submission.bin":b"synthetic", "artifacts/final/"+task.input_files[0]:actual}
+            if parsed.receipt.execution.kind == "completed":
                 contents["artifacts/submission_format.json"]=(canonical_json(record_dict(
                     SubmissionFormat.observe(task.scorer,task.expected_artifact,b"synthetic")))+"\n").encode()
             for name,payload in contents.items():
                 harness._write_private(directory/name,payload)
                 artifacts[name]=sha256_file(directory/name)
             grade=grade_submission(task.scorer,artifact=task.expected_artifact,final_text=b"synthetic",
-                                  actual_file=expected,expected=expected,expected_stdout=None)
-            return store.finalize(execution=ExecutionOutcome("completed"),grade=grade,usage=usage,
+                                  actual_file=actual,expected=expected,expected_stdout=None)
+            execution=parsed.receipt.execution
+            if execution.kind != "completed":
+                grade=Grade("not_run",execution.reason)
+            return store.finalize(execution=execution,grade=grade,usage=usage,
                 artifacts=artifacts,evidence_complete=True,observed_model=parsed.receipt.observed_model,exit_code=0)
         return original(spec,tasks,_executor=execute,**kwargs)
     monkeypatch.setattr(harness,"run_campaign",run)

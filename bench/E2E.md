@@ -68,10 +68,19 @@ restriction, and Bash receives the production native profile.
 ### Faults and interruption
 
 - **Drive:** inject unknown usage, denied permission, an unfinished start, a
-  stale baseline, a competing lock and incomplete decision publication.
+  stale baseline, a competing lock, transport failure, failed product tests
+  and incomplete decision publication.
 - **Observe:** admission holds before another launch; records and unresolved
   reservations remain visible. Rejection never substitutes for an infrastructure
   fault, and missing confirmation trials stay missing.
+- **Product checks:** after a successful build, completed test exit 101 is a
+  rejected precheck with replayable output evidence and a consumed idea slot.
+  Other nonzero exits and timeouts hold. Test processes have an owned session;
+  cleanup stops their descendants as well as the parent.
+- **Admission:** attempt and iteration exhaustion, failed canaries and named
+  child holds refuse further work. Protected rename sources remain in scope
+  checks. Accounted turn/cost stops remain unsuccessful workflows, distinct
+  from infrastructure errors.
 - **Cleanup:** stop only test-owned processes. Never use process-pattern kills
   or remove a shared workspace to recover a test.
 
