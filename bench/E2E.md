@@ -71,7 +71,10 @@ restriction, and Bash receives the production native profile.
   --trace NATIVE_JSONL --goal-reading FIRST_API_JSON`. End that native Goal turn.
   In the automatic turn, save a fresh Goal API response and run
   `research.py preflight-finish ROOT --grant GRANT --goal-reading SECOND_API_JSON`.
-  Neither command creates a Goal or starts a trial.
+  Neither command creates a Goal or starts a trial. The objective must contain
+  none of `&`, `<` or `>`: Codex 0.160.0 escapes these in its continuation input.
+  This controller first receives the objective in the API reading and refuses
+  it at `preflight-start`; it does not create Goals or unescape objectives.
 - **Admission:** live `register` and `advance` require a passing preflight and
   `--goal-reading CURRENT_API_JSON`. The Goal must still be active and match
   the proved thread, creation identity and objective. `advance` checks before
@@ -87,7 +90,9 @@ restriction, and Bash receives the production native profile.
 - **Shared checks:** preflight uses `_native_checkpoint_context` and the same
   `_native_continuation_records` iterator as final continuation verification.
   Manual input, wrong turn ordering or mismatched automatic-input metadata
-  cannot produce a passing receipt. The later iteration checkpoint and
+  cannot produce a passing receipt. Between turn completion and the next Goal
+  input, Goal-update and settings-applied events are refused as manual-resume
+  evidence. A new turn without its Goal input cannot pass. The later iteration checkpoint and
   created-only second-registration proof are still required.
 - **Failure:** preflight records are immutable. A failed live preflight stops
   before trials; it does not authorize repairing the run in place. Synthetic
@@ -142,9 +147,14 @@ restriction, and Bash receives the production native profile.
   receipts from execution calls begun in automatic turns; no intervening user
   input before the terminal receipt. The verified byte range ends at that
   receipt; later completion, user input or errors cannot revoke the proof.
+  New captures stop at the last complete newline in the growing rollout;
+  an unfinished final record is excluded, not accepted as evidence. Frozen
+  byte windows remain strict and complete malformed records are still refused.
   An assistant message or manager journal cannot satisfy the check. Optional
-  Goal-update events after the checkpoint still reject a changed or inactive
-  Goal before the terminal receipt; events after that receipt are outside proof.
+  Goal-update events inside active turns still reject a changed or inactive
+  Goal. Between turn completion and the next Goal input, even a matching update
+  or a settings-applied event invalidates automatic continuation. Events after
+  the terminal receipt are outside proof.
 - **Writes:** neither command creates a Goal, starts a trial, grants authority,
   or saves a file. The caller saves checkpoint stdout as private evidence.
 - **Evidence:** `bench/test_research_continuation.py` uses synthetic Goal API

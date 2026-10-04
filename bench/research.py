@@ -900,6 +900,23 @@ def _report_locked(root: Path) -> dict[str, object]:
     return _status(root, spec, grant, items)
 
 
+def _complete_trace_size(path: Path) -> int:
+    """Bound a growing rollout at its last complete record; keep frozen reads strict."""
+    with path.open("rb") as stream:
+        stop = os.fstat(stream.fileno()).st_size
+        while stop:
+            start = max(0, stop - 1024 * 1024)
+            stream.seek(start)
+            block = stream.read(stop - start)
+            if len(block) != stop - start:
+                raise RecordIntegrityError("native trace was truncated during capture")
+            newline = block.rfind(b"\n")
+            if newline >= 0:
+                return start + newline + 1
+            stop = start
+    return 0
+
+
 def _native_records(path: Path, start: int, stop: int) -> Iterator[tuple[dict[str, object], bytes]]:
     """Read a fixed byte window without copying private transcript text to errors."""
     with path.open("rb") as stream:
@@ -934,6 +951,8 @@ def _native_goal(goal: object, research_id: str) -> tuple[str, int, str]:
     if (type(goal) is not dict or goal.get("status") != "active" or
             type(goal.get("objective")) is not str or research_id not in goal["objective"]):
         raise RecordIntegrityError("native Goal is not active for this research identity")
+    if any(character in goal["objective"] for character in "&<>"):
+        raise RecordIntegrityError("native Goal objective must not contain &, < or >")
     require_text(goal.get("threadId"), "native Goal thread")
     require_index(goal.get("createdAt"), "native Goal creation")
     return goal["threadId"], goal["createdAt"], sha256_text(goal["objective"])
@@ -982,7 +1001,7 @@ def capture_continuation_checkpoint(root: Path, trace: Path, *, goal_reading: ob
         return {"schema": SCHEMA, "record": "research_continuation_checkpoint",
             "research_id": report["research_id"], "first_iteration_id": report["decisions"][0]["iteration_id"],
             "first_decision_sha256": sha256_text(canonical_json(report["decisions"][0])),
-            **_native_checkpoint_context(trace, trace.stat().st_size, report["research_id"], goal_reading)}
+            **_native_checkpoint_context(trace, _complete_trace_size(trace), report["research_id"], goal_reading)}
 
 
 def _native_execution_receipts(payload: dict[str, object]) -> Iterator[dict[str, object]]:
@@ -1010,17 +1029,21 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
     """One turn/input observer for preflight and completed-iteration proof."""
     current_turn = context["first_turn_id"]
     ended, automatic = False, False
+    awaiting_goal_input = False
     expected_goal = (context["thread_id"], context["goal_created_at"], context["goal_objective_sha256"])
     for record, line in _native_records(Path(context["trace_path"]), context["prefix_bytes"], stop):
         payload = record["payload"]
         if record.get("type") == "event_msg":
             kind = payload.get("type")
+            if awaiting_goal_input and kind in ("thread_goal_updated", "thread_settings_applied"):
+                raise RecordIntegrityError("native continuation contains manual resume evidence")
             if kind in ("user_message", "turn_aborted", "error"):
                 raise RecordIntegrityError("native continuation interrupted by user input or runtime fault")
             if kind == "task_complete":
                 if payload.get("turn_id") != current_turn:
                     raise RecordIntegrityError("native turn completion is out of order")
                 ended = True
+                awaiting_goal_input = True
             elif kind == "task_started":
                 new_turn = payload.get("turn_id")
                 require_text(new_turn, "native continuation turn")
@@ -1049,6 +1072,7 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
             if not separator or not closing or sha256_text(objective.strip()) != context["goal_objective_sha256"]:
                 raise RecordIntegrityError("native continuation objective differs from the Goal API reading")
             automatic = True
+            awaiting_goal_input = False
         yield record, line, current_turn, automatic and not ended
 
 
@@ -1074,7 +1098,7 @@ def begin_preflight(root: Path, *, trace: Path, goal_reading: object,
         grant = _authority(root, spec, grant)
         _current(spec)
         _unused_preflight(root, spec)
-        context = _native_checkpoint_context(trace, trace.stat().st_size, spec.identity, goal_reading)
+        context = _native_checkpoint_context(trace, _complete_trace_size(trace), spec.identity, goal_reading)
         start = {"schema": SCHEMA, "record": "research_preflight_start",
                  "bindings": _preflight_bindings(spec, grant), "context": context, "provider_calls": 0}
         _publish(root, "preflight-start.json", start)
@@ -1136,7 +1160,7 @@ def complete_preflight(root: Path, *, goal_reading: object,
             raise RecordIntegrityError("invalid preflight start")
         require_text(start["context"].get("trace_path"), "preflight trace")
         trace = harness._root(Path(start["context"]["trace_path"]))
-        finish = _native_checkpoint_context(trace, trace.stat().st_size, spec.identity, goal_reading)
+        finish = _native_checkpoint_context(trace, _complete_trace_size(trace), spec.identity, goal_reading)
         receipt = _preflight_receipt(spec, grant, start, finish)
         _publish(root, "preflight.json", receipt)
         return receipt
@@ -1195,7 +1219,7 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
                                              checkpoint["goal_reading"])
         if any(checkpoint[name] != value for name, value in context.items()):
             raise RecordIntegrityError("checkpoint metadata does not replay from the native trace prefix")
-        stop = trace.stat().st_size
+        stop = _complete_trace_size(trace)
         verified_bytes = checkpoint["prefix_bytes"]
         registered, completed = False, False
         registration_turn = None

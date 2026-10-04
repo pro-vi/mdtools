@@ -277,3 +277,79 @@ def test_preflight_cli_freezes_receipt_without_any_trials(research_case: dict, t
     assert json.loads((case["root"] / "preflight.json").read_bytes()) == receipt
     assert not list((case["root"] / "iterations").iterdir())
     assert research.report_research(case["root"])["started_attempts"] == 0
+
+
+@pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
+@pytest.mark.parametrize("position", [1, 2])
+def test_resume_events_prevent_preflight(live_case: dict, monkeypatch: pytest.MonkeyPatch,
+                                       kind: str, position: int) -> None:
+    case = live_case
+    start_preflight(case)
+    rows = automatic_turn(case)
+    rows.insert(position, event(kind, goal=case["goal_reading"]["goal"]))
+    append_trace(case["trace"], rows)
+    with pytest.raises(RecordIntegrityError, match="manual resume"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
+    calls = dispatch_probe(case, monkeypatch)
+    result = research.advance_research(case["root"], grant=case["grant"],
+        goal_reading=case["goal_reading"], stop_after=1)
+    assert result["state"] == "held" and not calls
+
+
+def test_matching_settings_and_goal_events_inside_active_turns_allow_preflight(live_case: dict) -> None:
+    case = live_case
+    start_preflight(case)
+    updates = [event("thread_settings_applied"),
+               event("thread_goal_updated", goal=case["goal_reading"]["goal"])]
+    append_trace(case["trace"], [*updates, *automatic_turn(case), *updates])
+    assert finish_preflight(case)["preflight_passed"] is True
+
+
+@pytest.mark.parametrize("character", ["&", "<", ">"])
+def test_xml_sensitive_objective_refused_before_preflight_publication(live_case: dict, character: str) -> None:
+    case = live_case
+    case["goal_reading"]["goal"]["objective"] += " " + character
+    with pytest.raises(RecordIntegrityError, match="objective must not contain"):
+        start_preflight(case)
+    assert not (case["root"] / "preflight-start.json").exists()
+    assert not (case["root"] / "preflight.json").exists()
+
+
+@pytest.mark.parametrize("new_turn", [False, True])
+def test_receipt_requires_goal_input_before_first_dispatch(live_case: dict, monkeypatch: pytest.MonkeyPatch,
+                                                         new_turn: bool) -> None:
+    case = live_case
+    start_preflight(case)
+    rows = automatic_turn(case)[:2] if new_turn else [event("token_count", count=1)]
+    append_trace(case["trace"], rows)
+    with pytest.raises(RecordIntegrityError, match="active automatic Goal turn"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
+    calls = dispatch_probe(case, monkeypatch)
+    result = research.advance_research(case["root"], grant=case["grant"],
+        goal_reading=case["goal_reading"], stop_after=1)
+    assert result["state"] == "held" and not calls
+
+
+@pytest.mark.parametrize("tail_size", [1, 1024 * 1024 + 1])
+def test_preflight_partial_tail_freezes_only_complete_records(live_case: dict, tail_size: int) -> None:
+    case = live_case
+    prefix = case["trace"].read_bytes()
+    partial = b'{"type":"event_msg","payload":{"type":"token_count","text":"' + b"x" * tail_size
+    with case["trace"].open("ab") as stream:
+        stream.write(partial)
+    start = start_preflight(case)
+    assert start["context"]["prefix_bytes"] == len(prefix)
+    assert start["context"]["prefix_sha256"] == research.hashlib.sha256(prefix).hexdigest()
+    with case["trace"].open("ab") as stream:
+        stream.write(b'"}}\n')
+    append_trace(case["trace"], automatic_turn(case))
+    complete = case["trace"].read_bytes()
+    with case["trace"].open("ab") as stream:
+        stream.write(partial + b"\xf0")
+    receipt = finish_preflight(case)
+    assert receipt["finish"]["prefix_bytes"] == len(complete)
+    assert receipt["finish"]["prefix_sha256"] == research.hashlib.sha256(complete).hexdigest()
+    assert receipt["trace_suffix_sha256"] == research.hashlib.sha256(complete[len(prefix):]).hexdigest()
+    assert research.report_research(case["root"])["started_attempts"] == 0

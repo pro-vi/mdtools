@@ -110,6 +110,63 @@ def test_native_continuation_binds_exact_decisions_and_turns(continuation_case: 
     assert research.report_research(case["root"])["started_attempts"] == 0
 
 
+@pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
+@pytest.mark.parametrize("position", [1, 2])
+def test_resume_events_prevent_continuation(continuation_case: dict, kind: str, position: int) -> None:
+    case = continuation_case
+    suffix = deepcopy(case["suffix"])
+    suffix.insert(position, event(kind, goal=case["goal_reading"]["goal"]))
+    append_trace(case["trace"], suffix)
+    with pytest.raises(RecordIntegrityError, match="manual resume"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+
+
+@pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
+def test_resume_events_in_later_gap_prevent_continuation(continuation_case: dict, kind: str) -> None:
+    case = continuation_case
+    first_goal = goal_message(case["spec"].identity)
+    first_goal["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = "intermediate-turn"
+    suffix = [event("task_complete", turn_id="first-turn"),
+        event("task_started", turn_id="intermediate-turn"), first_goal,
+        event("task_complete", turn_id="intermediate-turn"),
+        event(kind, goal=case["goal_reading"]["goal"]), *case["suffix"][1:]]
+    append_trace(case["trace"], suffix)
+    with pytest.raises(RecordIntegrityError, match="manual resume"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+
+
+def test_matching_settings_and_goal_events_inside_active_turns_allow_continuation(continuation_case: dict) -> None:
+    case = continuation_case
+    updates = [event("thread_settings_applied"),
+               event("thread_goal_updated", goal=case["goal_reading"]["goal"])]
+    append_trace(case["trace"], [*updates, *case["suffix"][:3], *updates, *case["suffix"][3:]])
+    assert research.verify_continuation(case["root"], case["checkpoint"])["continuation_verified"]
+
+
+def test_checkpoint_partial_tail_freezes_only_complete_records(first_iteration_case: dict) -> None:
+    case = first_iteration_case
+    prefix = case["trace"].read_bytes()
+    with case["trace"].open("ab") as stream:
+        stream.write(b'{"type":"event_msg","payload":')
+    checkpoint = research.capture_continuation_checkpoint(case["root"], case["trace"],
+        goal_reading=case["goal_reading"])
+    assert checkpoint["prefix_bytes"] == len(prefix)
+    assert checkpoint["prefix_sha256"] == research.hashlib.sha256(prefix).hexdigest()
+
+
+def test_continuation_partial_tail_is_not_a_terminal_receipt(continuation_case: dict) -> None:
+    case = continuation_case
+    append_trace(case["trace"], case["suffix"][:-1])
+    terminal = (canonical_json(case["suffix"][-1])+"\n").encode()
+    with case["trace"].open("ab") as stream:
+        stream.write(terminal[:-1])
+    with pytest.raises(RecordIntegrityError, match="missing native continuation"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+    with case["trace"].open("ab") as stream:
+        stream.write(b"\n")
+    assert research.verify_continuation(case["root"], case["checkpoint"])["continuation_verified"]
+
+
 def test_checkpoint_uses_goal_api_reading_despite_unrelated_historical_goal(first_iteration_case: dict) -> None:
     case = first_iteration_case
     append_trace(case["trace"], [event("thread_goal_updated", threadId=THREAD,
