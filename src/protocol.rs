@@ -27,14 +27,14 @@ md links doc.md
 md frontmatter doc.md
 md outline doc.md
 md tables doc.md
-Project only the caller's requested fields and shape with jq; for example:
-md tasks doc.md --status pending | jq -c 'map({text, status})'
-When a caller requires JSON-only output, submit the projected JSON itself: no introduction, explanation, or Markdown fence.
 Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
+For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
+md patch doc.md insert-section --before REF --from new-section.md --literal -i
+For insert-section, --before/--after add a sibling; --into appends a child. The ref selects an existing section, not the new heading.
 md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
 For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
 --literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.

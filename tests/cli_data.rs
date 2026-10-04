@@ -382,8 +382,8 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         .as_str()
         .expect("producer owns its usage guidance");
     assert!(!reference.contains("--save-snapshot"));
-    assert!(reference.contains("md tasks doc.md --status pending | jq -c 'map({text, status})'"));
-    assert!(reference.contains("submit the projected JSON itself"));
+    assert!(reference.contains("md read doc.md --section HEADING --refs"));
+    assert!(reference.contains("whole-document ref is not a section ref"));
     for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
         let example = reference
             .lines()
@@ -403,13 +403,19 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
             .unwrap();
         value(output);
     }
-    for action in ["set-task-status", "replace-section", "set-frontmatter"] {
+    for action in [
+        "set-task-status",
+        "replace-section",
+        "insert-section",
+        "set-frontmatter",
+    ] {
         let root =
             fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n# Last\n\nkeep\n");
         std::fs::write(root.join("replacement.md"), "# Config\n\nreplacement\n").unwrap();
+        std::fs::write(root.join("new-section.md"), "# Added\n\nnew content\n\n").unwrap();
         let observation = match action {
             "set-task-status" => value(md(&root, &["tasks", "doc.md", "--refs"]))[0].clone(),
-            "replace-section" => value(md(
+            "replace-section" | "insert-section" => value(md(
                 &root,
                 &["read", "doc.md", "--section", "Config", "--refs"],
             )),
@@ -432,7 +438,19 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
             .unwrap();
         let receipts = value(output);
         assert_eq!(receipts.as_array().unwrap().len(), 1);
-        assert_eq!(receipts[0]["outcome"]["disposition"], "replaced");
+        assert_eq!(
+            receipts[0]["outcome"]["disposition"],
+            if action == "insert-section" {
+                "inserted"
+            } else {
+                "replaced"
+            }
+        );
+        if action == "insert-section" {
+            let source = std::fs::read_to_string(root.join("doc.md")).unwrap();
+            assert!(source.contains("# Added\n\nnew content\n\n# Config"));
+            assert!(source.ends_with("# Last\n\nkeep\n"));
+        }
     }
     for example in reference
         .lines()
