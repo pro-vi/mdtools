@@ -382,6 +382,8 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         .as_str()
         .expect("producer owns its usage guidance");
     assert!(!reference.contains("--save-snapshot"));
+    assert!(reference.contains("md tasks doc.md --status pending | jq -c 'map({text, status})'"));
+    assert!(reference.contains("submit the projected JSON itself"));
     for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
         let example = reference
             .lines()

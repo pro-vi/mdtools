@@ -27,6 +27,9 @@ md links doc.md
 md frontmatter doc.md
 md outline doc.md
 md tables doc.md
+Project only the caller's requested fields and shape with jq; for example:
+md tasks doc.md --status pending | jq -c 'map({text, status})'
+When a caller requires JSON-only output, submit the projected JSON itself: no introduction, explanation, or Markdown fence.
 Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
