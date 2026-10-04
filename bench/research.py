@@ -1058,7 +1058,7 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
         elif record.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
             metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
             kinds = metadata.get("content_item_kinds") if type(metadata) is dict else None
-            if (type(kinds) is list and kinds and all(kind in
+            if (type(content) is list and type(kinds) is list and len(content) == len(kinds) and kinds and all(kind in
                     ("environments.environment_context", "agents_md.instructions") for kind in kinds)):
                 yield record, line, current_turn, automatic and not ended
                 continue

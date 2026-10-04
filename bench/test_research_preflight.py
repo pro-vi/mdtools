@@ -135,6 +135,29 @@ def test_disallowed_user_kinds_prevent_preflight(live_case: dict, kinds: list[st
     assert not (case["root"] / "preflight.json").exists()
 
 
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+@pytest.mark.parametrize("defect", ["extra_item", "missing_item", "not_list"])
+def test_host_context_requires_kind_for_each_item_before_dispatch(live_case: dict,
+        monkeypatch: pytest.MonkeyPatch, kinds: list[str], defect: str) -> None:
+    case = live_case
+    start_preflight(case)
+    message = host_context_message(kinds)
+    if defect == "extra_item":
+        message["payload"]["content"].append({"type": "input_text", "text": "Synthetic unlabelled input."})
+    elif defect == "missing_item":
+        message["payload"]["content"].pop()
+    else:
+        message["payload"]["content"] = None
+    append_trace(case["trace"], [*automatic_turn(case), message])
+    with pytest.raises(RecordIntegrityError, match="non-Goal user input"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
+    calls = dispatch_probe(case, monkeypatch)
+    result = research.advance_research(case["root"], grant=case["grant"],
+        goal_reading=case["goal_reading"], stop_after=1)
+    assert result["state"] == "held" and not calls
+
+
 @pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
 def test_host_context_does_not_hide_manual_resume(live_case: dict, kind: str) -> None:
     case = live_case

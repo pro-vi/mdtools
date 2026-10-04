@@ -174,6 +174,23 @@ def test_disallowed_user_kinds_prevent_continuation(continuation_case: dict, kin
         research.verify_continuation(case["root"], case["checkpoint"])
 
 
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+@pytest.mark.parametrize("defect", ["extra_item", "missing_item", "not_list"])
+def test_host_context_requires_kind_for_each_item_in_continuation(continuation_case: dict,
+                                                               kinds: list[str], defect: str) -> None:
+    case = continuation_case
+    message = host_context_message(kinds)
+    if defect == "extra_item":
+        message["payload"]["content"].append({"type": "input_text", "text": "Synthetic unlabelled input."})
+    elif defect == "missing_item":
+        message["payload"]["content"].pop()
+    else:
+        message["payload"]["content"] = None
+    append_trace(case["trace"], [*case["suffix"][:3], message, *case["suffix"][3:]])
+    with pytest.raises(RecordIntegrityError, match="non-Goal user input"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+
+
 @pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
 @pytest.mark.parametrize("position", [1, 2])
 def test_resume_events_prevent_continuation(continuation_case: dict, kind: str, position: int) -> None:
