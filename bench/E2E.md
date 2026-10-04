@@ -94,6 +94,12 @@ restriction, and Bash receives the production native profile.
   input, Goal-update and settings-applied events are refused as manual-resume
   evidence. A new turn without its Goal input cannot pass. The later iteration checkpoint and
   created-only second-registration proof are still required.
+- **Host context:** user-role messages whose nonempty kind list contains only
+  `environments.environment_context` or `agents_md.instructions` are accepted
+  throughout the observed window. They remain in the evidence digest but change
+  no turn state. Every automatic turn still needs its own `goal.internal_context`
+  input with matching turn metadata and objective. `user.text`, `unknown`
+  (including hook prompts), other kinds and mixtures with other kinds are refused.
 - **Failure:** preflight records are immutable. A failed live preflight stops
   before trials; it does not authorize repairing the run in place. Synthetic
   campaigns need no live-launch gate, but the native local fixture exercises
@@ -144,8 +150,9 @@ restriction, and Bash receives the production native profile.
 - **Observe:** unchanged trace prefix and bound API reading; the same thread
   and exact objective in the API reading and native Goal input; distinct ordered
   turns; runtime-tagged Goal input with matching turn metadata; second registration and terminal replay
-  receipts from execution calls begun in automatic turns; no intervening user
-  input before the terminal receipt. The verified byte range ends at that
+  receipts from execution calls begun in automatic turns; no intervening typed
+  or hook-sent input before the terminal receipt. The two host-context kinds
+  described above do not qualify a turn as automatic. The verified byte range ends at that
   receipt; later completion, user input or errors cannot revoke the proof.
   New captures stop at the last complete newline in the growing rollout;
   an unfinished final record is excluded, not accepted as evidence. Frozen
@@ -170,3 +177,7 @@ restriction, and Bash receives the production native profile.
   a Goal replacement with the identical objective cannot be distinguished from
   the continuation input alone. Unsupported continuation/receipt shapes fail closed. Passing proves
   continuation only; two rejected prechecks still do not prove live readiness.
+  AGENTS.md text is written by a person and is accepted when the host inserts it
+  mid-turn. An edit during a run can therefore change the agent's instructions
+  without failing the proof, although that message cannot start a turn. Passing
+  does not prove that the instructions stayed unchanged during execution.

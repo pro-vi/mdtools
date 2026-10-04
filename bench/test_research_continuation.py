@@ -17,6 +17,17 @@ from bench.trial_records import record_dict
 
 
 THREAD = "11111111-1111-4111-8111-111111111111"
+HOST_CONTEXT_KINDS = [
+    ["environments.environment_context"], ["agents_md.instructions"],
+    ["environments.environment_context", "agents_md.instructions"],
+]
+REJECTED_USER_KINDS = [
+    ["user.text"], ["unknown"], ["other"], [],
+    ["environments.environment_context", "user.text"],
+    ["agents_md.instructions", "unknown"],
+    ["environments.environment_context", "goal.internal_context"],
+    ["unknown", "agents_md.instructions"],
+]
 
 
 def event(kind: str, **payload: object) -> dict:
@@ -25,6 +36,20 @@ def event(kind: str, **payload: object) -> dict:
 
 def item(kind: str, **payload: object) -> dict:
     return {"type": "response_item", "payload": {"type": kind, **payload}}
+
+
+def host_context_message(kinds: list[str], turn_id: str = "automatic-turn") -> dict:
+    """Codex 0.160.0 host-message shapes, with invented IDs and text."""
+    texts = {
+        "environments.environment_context": "<environment_context>\n<current_date>2000-01-02</current_date>\n</environment_context>",
+        "agents_md.instructions": "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse synthetic fixture instructions.\n</INSTRUCTIONS>",
+        "user.text": "continue",
+        "unknown": "<hook_prompt>Continue this synthetic task.</hook_prompt>",
+    }
+    return item("message", role="user",
+        content=[{"type": "input_text", "text": texts.get(kind, "Synthetic unrecognized input.")} for kind in kinds],
+        internal_chat_message_metadata_passthrough={"content_item_kinds": kinds,
+            "turn_id": turn_id, "create_time": 3.5})
 
 
 def goal_message(research_id: str) -> dict:
@@ -108,6 +133,45 @@ def test_native_continuation_binds_exact_decisions_and_turns(continuation_case: 
     assert verified["second_iteration_id"] == case["second_iteration"]
     assert verified["scope"] == "native continuation only; not live readiness"
     assert research.report_research(case["root"])["started_attempts"] == 0
+
+
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+def test_host_context_preserves_continuation(continuation_case: dict, kinds: list[str]) -> None:
+    case = continuation_case
+    suffix = case["suffix"]
+    rows = [host_context_message(kinds, "first-turn"), suffix[0],
+        host_context_message(kinds, "first-turn"), suffix[1], host_context_message(kinds), suffix[2],
+        host_context_message(kinds), *suffix[3:5], host_context_message(kinds), *suffix[5:]]
+    append_trace(case["trace"], rows)
+    verified = research.verify_continuation(case["root"], case["checkpoint"])
+    payload = case["trace"].read_bytes()
+    assert verified["continuation_verified"] is True
+    assert verified["trace_verified_bytes"] == len(payload)
+    assert verified["trace_suffix_sha256"] == research.hashlib.sha256(payload[case["checkpoint"]["prefix_bytes"]:]).hexdigest()
+
+
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+@pytest.mark.parametrize("earlier_goal_turn", [False, True])
+def test_host_context_cannot_qualify_continuation_turn(continuation_case: dict, kinds: list[str],
+                                                    earlier_goal_turn: bool) -> None:
+    case = continuation_case
+    rows = list(case["suffix"][:2])
+    if earlier_goal_turn:
+        first_goal = goal_message(case["spec"].identity)
+        first_goal["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = "intermediate-turn"
+        rows = [rows[0], event("task_started", turn_id="intermediate-turn"), first_goal,
+            event("task_complete", turn_id="intermediate-turn"), rows[1]]
+    append_trace(case["trace"], [*rows, host_context_message(kinds), *case["suffix"][3:]])
+    with pytest.raises(RecordIntegrityError, match="missing native continuation"):
+        research.verify_continuation(case["root"], case["checkpoint"])
+
+
+@pytest.mark.parametrize("kinds", REJECTED_USER_KINDS)
+def test_disallowed_user_kinds_prevent_continuation(continuation_case: dict, kinds: list[str]) -> None:
+    case = continuation_case
+    append_trace(case["trace"], [*case["suffix"][:3], host_context_message(kinds), *case["suffix"][3:]])
+    with pytest.raises(RecordIntegrityError, match="non-Goal user input"):
+        research.verify_continuation(case["root"], case["checkpoint"])
 
 
 @pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])

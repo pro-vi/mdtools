@@ -14,7 +14,8 @@ import pytest
 
 from bench import harness, research
 from bench.test_research import candidate, research_case
-from bench.test_research_continuation import THREAD, append_trace, event, goal_message, goal_reading
+from bench.test_research_continuation import (HOST_CONTEXT_KINDS, REJECTED_USER_KINDS, THREAD,
+    append_trace, event, goal_message, goal_reading, host_context_message)
 from bench.trial_records import RecordIntegrityError
 
 
@@ -92,6 +93,58 @@ def test_passing_preflight_allows_first_dispatch_and_owns_no_attempts(live_case:
         goal_reading=case["goal_reading"], stop_after=1)
     assert len(calls) == 1 and calls[0]["live_grant"] is not None
     assert result["started_attempts"] == 1 and result["hold"] == "operator_stop"
+
+
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+def test_host_context_preserves_preflight(live_case: dict, monkeypatch: pytest.MonkeyPatch, kinds: list[str]) -> None:
+    case = live_case
+    start = start_preflight(case)
+    rows = automatic_turn(case)
+    append_trace(case["trace"], [host_context_message(kinds, "first-turn"), rows[0],
+        host_context_message(kinds, "first-turn"), rows[1], host_context_message(kinds), rows[2],
+        host_context_message(kinds)])
+    receipt = finish_preflight(case)
+    suffix = case["trace"].read_bytes()[start["context"]["prefix_bytes"]:]
+    assert receipt["preflight_passed"] is True
+    assert receipt["trace_suffix_sha256"] == research.hashlib.sha256(suffix).hexdigest()
+    calls = dispatch_probe(case, monkeypatch)
+    result = research.advance_research(case["root"], grant=case["grant"],
+        goal_reading=case["goal_reading"], stop_after=1)
+    assert len(calls) == 1 and result["hold"] == "operator_stop"
+
+
+@pytest.mark.parametrize("kinds", HOST_CONTEXT_KINDS)
+@pytest.mark.parametrize("new_turn", [False, True])
+def test_host_context_cannot_qualify_preflight_turn(live_case: dict, kinds: list[str], new_turn: bool) -> None:
+    case = live_case
+    start_preflight(case)
+    rows = automatic_turn(case)[:2] if new_turn else []
+    append_trace(case["trace"], [*rows, host_context_message(kinds, "automatic-turn" if new_turn else "first-turn")])
+    with pytest.raises(RecordIntegrityError, match="active automatic Goal turn"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
+
+
+@pytest.mark.parametrize("kinds", REJECTED_USER_KINDS)
+def test_disallowed_user_kinds_prevent_preflight(live_case: dict, kinds: list[str]) -> None:
+    case = live_case
+    start_preflight(case)
+    append_trace(case["trace"], [*automatic_turn(case), host_context_message(kinds)])
+    with pytest.raises(RecordIntegrityError, match="non-Goal user input"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["thread_goal_updated", "thread_settings_applied"])
+def test_host_context_does_not_hide_manual_resume(live_case: dict, kind: str) -> None:
+    case = live_case
+    start_preflight(case)
+    rows = automatic_turn(case)
+    append_trace(case["trace"], [rows[0], host_context_message(["agents_md.instructions"], "first-turn"),
+        event(kind, goal=case["goal_reading"]["goal"]), *rows[1:]])
+    with pytest.raises(RecordIntegrityError, match="manual resume"):
+        finish_preflight(case)
+    assert not (case["root"] / "preflight.json").exists()
 
 
 @pytest.mark.parametrize("defect,reason", [

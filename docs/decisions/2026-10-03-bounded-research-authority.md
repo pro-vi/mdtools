@@ -33,6 +33,12 @@ context, and reuse the final continuation observer rather than introducing a
 second observer. A passing preflight is necessary evidence, not spend authority
 or proof that the complete research run will finish.
 
+Accept native user-role context messages containing only
+`environments.environment_context` or `agents_md.instructions`, without letting
+them establish automatic turn entry. Each automatic turn still requires its
+own matching Goal input. Typed input, hook prompts, unsupported kinds and
+mixtures containing an unsupported kind invalidate the continuation proof.
+
 ## Consequences
 
 Development comparisons are not fresh validation, including when they cover the
@@ -47,6 +53,10 @@ task set, evaluator, or authority requires a new frozen research definition.
 Goal API readings and local traces remain trusted operator inputs. Their hashes
 detect changes; they do not authenticate their origin. Revisit this boundary
 before claiming protection from a writer of those files.
+
+AGENTS.md is human-authored. A host-inserted update can change instructions
+mid-turn without failing the proof, but cannot start or qualify an automatic
+turn. Revisit this allowance before claiming instruction immutability.
 
 ## Enforcement
 

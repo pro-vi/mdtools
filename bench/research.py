@@ -1057,6 +1057,11 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
                 raise RecordIntegrityError("native Goal lifecycle changed after checkpoint")
         elif record.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
             metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
+            kinds = metadata.get("content_item_kinds") if type(metadata) is dict else None
+            if (type(kinds) is list and kinds and all(kind in
+                    ("environments.environment_context", "agents_md.instructions") for kind in kinds)):
+                yield record, line, current_turn, automatic and not ended
+                continue
             if (type(metadata) is not dict or metadata.get("content_item_kinds") != ["goal.internal_context"] or
                     metadata.get("turn_id") != current_turn or
                     type(content) is not list or len(content) != 1 or type(content[0]) is not dict):
