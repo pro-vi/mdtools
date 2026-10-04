@@ -525,6 +525,18 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
             assert not result.stderr
             return json.loads(result.stdout)
         assert invoke("init",str(spec_path),"--grant",str(grant_path))["provider_calls"]==0
+        from bench.test_research_continuation import THREAD, append_trace, event, goal_message, goal_reading
+        trace, reading = tmp_path/"native.jsonl", tmp_path/"goal-api.json"
+        append_trace(trace,[{"type":"session_meta","payload":{"id":THREAD}},
+                            event("task_started",turn_id="first-turn")])
+        reading.write_text(canonical_json(goal_reading(spec.identity)))
+        assert invoke("preflight-start",str(case["root"]),"--grant",str(grant_path),
+                      "--goal-reading",str(reading),"--trace",str(trace))["provider_calls"]==0
+        append_trace(trace,[event("task_complete",turn_id="first-turn"),
+            event("task_started",turn_id="automatic-turn"),goal_message(spec.identity)])
+        assert invoke("preflight-finish",str(case["root"]),"--grant",str(grant_path),
+                      "--goal-reading",str(reading))["preflight_passed"] is True
+        assert invoke("report",str(case["root"]))["started_attempts"]==0
         assert invoke("register",str(case["root"]),str(proposal),"--grant",str(grant_path))["provider_calls"]==0
         finished=invoke("advance",str(case["root"]),"--grant",str(grant_path))
         assert finished["state"]=="finished" and finished["started_attempts"]==50,finished

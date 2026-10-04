@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 import subprocess
 import sys
 from typing import Iterator, Mapping, Sequence
@@ -292,7 +293,8 @@ def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict
     grant.assert_scope(spec)
     _current(spec)
     with _locked(Path(spec.config.output_root), create=True) as root:
-        allowed = {".research.lock", "research.json", "authorization-evidence.json", "iterations", "pins"}
+        allowed = {".research.lock", "research.json", "authorization-evidence.json", "iterations", "pins",
+                   "preflight-start.json", "preflight.json"}
         if any(path.name not in allowed for path in root.iterdir()):
             raise RecordIntegrityError("research destination contains unrelated state")
         if (root/"research.json").exists() or (root/"authorization-evidence.json").exists():
@@ -308,7 +310,8 @@ def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict
                   "grant_id":grant.identity,"launch_authority":False})
         (root / "iterations").mkdir(mode=0o700, exist_ok=True)
         return {"research_id": spec.identity, "provider_calls": 0, "launch_authority_from_saved_state": False,
-                "next_action": "register an in-scope proposal with the supplied grant"}
+                "next_action": "capture zero-trial preflight with the supplied grant" if spec.live else
+                               "register an in-scope proposal with the supplied grant"}
 
 
 def load_research(root: Path) -> ResearchSpec:
@@ -361,7 +364,8 @@ def _retained(root: Path, spec: ResearchSpec, items: Sequence[ResearchIteration]
     return current
 
 
-def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | None) -> tuple[ResearchIteration, bool]:
+def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | None,
+                      goal_reading: object = None) -> tuple[ResearchIteration, bool]:
     """Return the immutable proposal and whether this locked call created it."""
     if type(proposal) is not dict or set(proposal) != {"baseline", "candidate", "hypothesis"}:
         raise RecordIntegrityError("proposal requires only baseline, candidate and hypothesis; no authority fields")
@@ -369,6 +373,7 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
         spec = load_research(root)
         grant = _authority(root, spec, grant)
         _current(spec)
+        _require_preflight(root, spec, grant, goal_reading)
         items = _iterations(root, spec)
         _check_decisions(root, spec, items)
         account = _account(root, spec, items)
@@ -776,7 +781,8 @@ def _child_grant(spec: CampaignSpec, config: CampaignConfig, parent: ResearchGra
         prerequisite.identity if prerequisite else None)
 
 
-def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None) -> dict[str, object]:
+def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None,
+                     goal_reading: object = None) -> dict[str, object]:
     if stop_after is not None:
         require_index(stop_after, "stop_after")
     with _locked(root) as root:
@@ -793,6 +799,7 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
             return _status(root, spec, grant, items)
         launched = 0
         try:
+            _require_preflight(root, spec, grant, goal_reading)
             _prepare(root, spec, item)
             if _decision(root, item) is not None:
                 return _status(root, spec, grant, items)
@@ -828,6 +835,7 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
                 config = _configs(spec, item)[name]
                 child, _, _, _ = _child(root, spec, item, name)
                 child_grant = _child_grant(child, config, grant, canary if canary_done else None) if spec.live else None
+                _require_preflight(root, spec, grant, goal_reading)
                 summary = harness.configured_campaign(config, stop_after=1, preparation_consent=_consent(spec,config),
                     live_grant=child_grant,
                     prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
@@ -857,6 +865,8 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
     hold = hold or (account["faults"][0] if account["faults"] else None)
     if account["spent"] > Decimal(str(grant.max_usd)):
         hold = "usage_allocation_exceeded"
+    if spec.live and not (root / "preflight.json").is_file():
+        hold = hold or "preflight_required"
     current = _retained(root, spec, items)
     return {"research_id": spec.identity, "state": "held" if hold else "finished" if finished else "ready",
         "exit_code": 1 if hold else 0, "hold": hold, "baseline": current,
@@ -866,7 +876,8 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
         "spent_api_equivalent_usd": str(account["spent"]), "reserved_api_equivalent_usd": str(account["reserved"]),
         "allocation_api_equivalent_usd": str(grant.max_usd),
         "decisions": [record_dict(decision) for decision in decisions if decision is not None],
-        "next_action": "inspect the hold; do not retry unfinished attempts" if hold else "write readiness report" if finished else
+        "next_action": "complete zero-trial native preflight with the supplied grant" if hold == "preflight_required" else
+                       "inspect the hold; do not retry unfinished attempts" if hold else "write readiness report" if finished else
                        "advance the registered proposal with the supplied grant" if items and decisions[-1] is None else
                        "register the next scoped hypothesis with the supplied grant",
         "saved_authorization_is_launch_authority": False, "fresh_validation": False}
@@ -882,6 +893,8 @@ def _report_locked(root: Path) -> dict[str, object]:
     _current(spec)
     grant = _audit_grant(root)
     grant.assert_scope(spec)
+    if (root / "preflight.json").exists():
+        _replay_preflight(root, spec, grant)
     items = _iterations(root, spec)
     _check_decisions(root, spec, items)
     return _status(root, spec, grant, items)
@@ -992,6 +1005,167 @@ def _native_execution_receipts(payload: dict[str, object]) -> Iterator[dict[str,
             yield receipt
 
 
+def _native_continuation_records(context: Mapping[str, object], research_id: str,
+                                 stop: int) -> Iterator[tuple[dict, bytes, str, bool]]:
+    """One turn/input observer for preflight and completed-iteration proof."""
+    current_turn = context["first_turn_id"]
+    ended, automatic = False, False
+    expected_goal = (context["thread_id"], context["goal_created_at"], context["goal_objective_sha256"])
+    for record, line in _native_records(Path(context["trace_path"]), context["prefix_bytes"], stop):
+        payload = record["payload"]
+        if record.get("type") == "event_msg":
+            kind = payload.get("type")
+            if kind in ("user_message", "turn_aborted", "error"):
+                raise RecordIntegrityError("native continuation interrupted by user input or runtime fault")
+            if kind == "task_complete":
+                if payload.get("turn_id") != current_turn:
+                    raise RecordIntegrityError("native turn completion is out of order")
+                ended = True
+            elif kind == "task_started":
+                new_turn = payload.get("turn_id")
+                require_text(new_turn, "native continuation turn")
+                if not ended or new_turn == current_turn or new_turn == context["first_turn_id"]:
+                    raise RecordIntegrityError("native continuation requires a distinct turn after completion")
+                current_turn, ended, automatic = new_turn, False, False
+            elif kind == "thread_goal_updated":
+                if _native_goal(payload.get("goal"), research_id) != expected_goal:
+                    raise RecordIntegrityError("native Goal changed after checkpoint")
+            elif str(kind).startswith("thread_goal"):
+                raise RecordIntegrityError("native Goal lifecycle changed after checkpoint")
+        elif record.get("type") == "response_item" and payload.get("type") == "message" and payload.get("role") == "user":
+            metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
+            if (type(metadata) is not dict or metadata.get("content_item_kinds") != ["goal.internal_context"] or
+                    metadata.get("turn_id") != current_turn or
+                    type(content) is not list or len(content) != 1 or type(content[0]) is not dict):
+                raise RecordIntegrityError("native continuation contains non-Goal user input")
+            text = content[0].get("text")
+            if (content[0].get("type") != "input_text" or type(text) is not str or
+                    not text.startswith('<codex_internal_context source="goal">\nContinue working toward the active thread goal.') or
+                    not text.rstrip().endswith("</codex_internal_context>") or research_id not in text or
+                    current_turn == context["first_turn_id"] or ended):
+                raise RecordIntegrityError("native Goal continuation context does not match this run")
+            _, separator, rest = text.partition("<objective>")
+            objective, closing, _ = rest.partition("</objective>")
+            if not separator or not closing or sha256_text(objective.strip()) != context["goal_objective_sha256"]:
+                raise RecordIntegrityError("native continuation objective differs from the Goal API reading")
+            automatic = True
+        yield record, line, current_turn, automatic and not ended
+
+
+def _preflight_bindings(spec: ResearchSpec, grant: ResearchGrant) -> dict[str, str]:
+    return {"research_id": spec.identity, "grant_id": grant.identity,
+        "controller_sha256": spec.controller_sha256, "runtime_sha256": spec.runtime_sha256,
+        "host_sha256": sha256_text(canonical_json({"node": socket.gethostname(), "platform": platform.platform()}))}
+
+
+def _unused_preflight(root: Path, spec: ResearchSpec) -> None:
+    items = _iterations(root, spec)
+    account = _account(root, spec, items)
+    if items or any(account[name] for name in ("started", "completed", "spent", "reserved", "faults")):
+        raise RecordIntegrityError("preflight requires unused research with zero attempts and usage")
+
+
+def begin_preflight(root: Path, *, trace: Path, goal_reading: object,
+                    grant: ResearchGrant | None) -> dict[str, object]:
+    """Freeze a native observation before any candidate admission or trial."""
+    trace = harness._root(trace)
+    with _locked(root) as root:
+        spec = load_research(root)
+        grant = _authority(root, spec, grant)
+        _current(spec)
+        _unused_preflight(root, spec)
+        context = _native_checkpoint_context(trace, trace.stat().st_size, spec.identity, goal_reading)
+        start = {"schema": SCHEMA, "record": "research_preflight_start",
+                 "bindings": _preflight_bindings(spec, grant), "context": context, "provider_calls": 0}
+        _publish(root, "preflight-start.json", start)
+        return start
+
+
+def _checked_preflight_context(raw: object, research_id: str) -> dict[str, object]:
+    if type(raw) is not dict:
+        raise RecordIntegrityError("invalid preflight native context")
+    require_text(raw.get("trace_path"), "preflight trace")
+    require_index(raw.get("prefix_bytes"), "preflight trace size")
+    trace = harness._root(Path(raw["trace_path"]))
+    context = _native_checkpoint_context(trace, raw["prefix_bytes"], research_id, raw.get("goal_reading"))
+    if canonical_json(raw) != canonical_json(context):
+        raise RecordIntegrityError("preflight native context does not replay")
+    return context
+
+
+def _preflight_receipt(spec: ResearchSpec, grant: ResearchGrant, start: object,
+                       finish: object) -> dict[str, object]:
+    if type(start) is not dict or set(start) != {"schema", "record", "bindings", "context", "provider_calls"}:
+        raise RecordIntegrityError("invalid preflight start")
+    _envelope(start["schema"], start["record"], "research_preflight_start")
+    if (start["bindings"] != _preflight_bindings(spec, grant) or
+            type(start["provider_calls"]) is not int or start["provider_calls"] != 0):
+        raise RecordIntegrityError("preflight run, grant, controller, runtime or host changed")
+    before = _checked_preflight_context(start["context"], spec.identity)
+    after = _checked_preflight_context(finish, spec.identity)
+    if any(before[name] != after[name] for name in
+           ("trace_path", "thread_id", "goal_created_at", "goal_objective_sha256")):
+        raise RecordIntegrityError("preflight Goal or trace identity changed")
+    if after["prefix_bytes"] <= before["prefix_bytes"]:
+        raise RecordIntegrityError("preflight requires a later automatic Goal turn")
+    digest = hashlib.sha256()
+    current_turn, automatic = None, False
+    for _, line, current_turn, automatic in _native_continuation_records(before, spec.identity, after["prefix_bytes"]):
+        digest.update(line)
+    if not automatic or current_turn != after["first_turn_id"]:
+        raise RecordIntegrityError("preflight requires an active automatic Goal turn")
+    if _trace_prefix_digest(Path(after["trace_path"]), after["prefix_bytes"]) != after["prefix_sha256"]:
+        raise RecordIntegrityError("preflight trace changed during verification")
+    return {"schema": SCHEMA, "record": "research_preflight", "bindings": start["bindings"],
+        "start_sha256": sha256_text(canonical_json(start)), "finish": after,
+        "continuation_turn_id": current_turn, "trace_suffix_sha256": digest.hexdigest(),
+        "preflight_passed": True, "started_attempts": 0, "spent_api_equivalent_usd": "0",
+        "reserved_api_equivalent_usd": "0", "provider_calls": 0}
+
+
+def complete_preflight(root: Path, *, goal_reading: object,
+                       grant: ResearchGrant | None) -> dict[str, object]:
+    """Publish a zero-trial receipt only after checked automatic re-entry."""
+    with _locked(root) as root:
+        spec = load_research(root)
+        grant = _authority(root, spec, grant)
+        _current(spec)
+        _unused_preflight(root, spec)
+        start = _read(root, "preflight-start.json")
+        if type(start) is not dict or type(start.get("context")) is not dict:
+            raise RecordIntegrityError("invalid preflight start")
+        require_text(start["context"].get("trace_path"), "preflight trace")
+        trace = harness._root(Path(start["context"]["trace_path"]))
+        finish = _native_checkpoint_context(trace, trace.stat().st_size, spec.identity, goal_reading)
+        receipt = _preflight_receipt(spec, grant, start, finish)
+        _publish(root, "preflight.json", receipt)
+        return receipt
+
+
+def _replay_preflight(root: Path, spec: ResearchSpec, grant: ResearchGrant) -> dict[str, object]:
+    receipt = _read(root, "preflight.json")
+    if type(receipt) is not dict:
+        raise RecordIntegrityError("invalid preflight receipt")
+    expected = _preflight_receipt(spec, grant, _read(root, "preflight-start.json"), receipt.get("finish"))
+    if canonical_json(receipt) != canonical_json(expected):
+        raise RecordIntegrityError("preflight receipt does not replay")
+    return expected
+
+
+def _require_preflight(root: Path, spec: ResearchSpec, grant: ResearchGrant, goal_reading: object) -> None:
+    if not spec.live:
+        return
+    if not (root / "preflight.json").is_file():
+        raise RecordIntegrityError("passing preflight receipt required before live admission")
+    receipt = _replay_preflight(root, spec, grant)
+    if type(goal_reading) is not dict:
+        raise RecordIntegrityError("live admission requires a current Goal API reading")
+    context = receipt["finish"]
+    if _native_goal(goal_reading.get("goal"), spec.identity) != (
+            context["thread_id"], context["goal_created_at"], context["goal_objective_sha256"]):
+        raise RecordIntegrityError("live admission Goal differs from passing preflight")
+
+
 def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
     """Replay native turn evidence against decisions, never against manager prose."""
     fields = {"schema", "record", "research_id", "first_iteration_id", "first_decision_sha256",
@@ -1023,65 +1197,26 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
             raise RecordIntegrityError("checkpoint metadata does not replay from the native trace prefix")
         stop = trace.stat().st_size
         verified_bytes = checkpoint["prefix_bytes"]
-        current_turn = checkpoint["first_turn_id"]
-        ended, automatic, registered, completed = False, False, False, False
+        registered, completed = False, False
         registration_turn = None
         calls: dict[str, str] = {}
         digest = hashlib.sha256()
-        expected_goal = (checkpoint["thread_id"], checkpoint["goal_created_at"], checkpoint["goal_objective_sha256"])
         registration = {"iteration_id": report["decisions"][1]["iteration_id"], "number": 2,
                         "created": True, "provider_calls": 0, "next_action": "advance with the same supplied grant"}
-        for record, line in _native_records(trace, checkpoint["prefix_bytes"], stop):
+        for record, line, current_turn, automatic in _native_continuation_records(checkpoint, report["research_id"], stop):
             digest.update(line)
             verified_bytes += len(line)
             payload = record["payload"]
-            if record.get("type") == "event_msg":
+            if record.get("type") == "response_item":
                 kind = payload.get("type")
-                if kind in ("user_message", "turn_aborted", "error"):
-                    raise RecordIntegrityError("native continuation interrupted by user input or runtime fault")
-                if kind == "task_complete":
-                    if payload.get("turn_id") != current_turn:
-                        raise RecordIntegrityError("native turn completion is out of order")
-                    ended = True
-                elif kind == "task_started":
-                    new_turn = payload.get("turn_id")
-                    require_text(new_turn, "native continuation turn")
-                    if not ended or new_turn == current_turn or new_turn == checkpoint["first_turn_id"]:
-                        raise RecordIntegrityError("native continuation requires a distinct turn after completion")
-                    current_turn, ended, automatic = new_turn, False, False
-                elif kind == "thread_goal_updated":
-                    if _native_goal(payload.get("goal"), report["research_id"]) != expected_goal:
-                        raise RecordIntegrityError("native Goal changed after checkpoint")
-                elif str(kind).startswith("thread_goal"):
-                    raise RecordIntegrityError("native Goal lifecycle changed after checkpoint")
-            elif record.get("type") == "response_item":
-                kind = payload.get("type")
-                if kind == "message" and payload.get("role") == "user":
-                    metadata, content = payload.get("internal_chat_message_metadata_passthrough"), payload.get("content")
-                    if (type(metadata) is not dict or metadata.get("content_item_kinds") != ["goal.internal_context"] or
-                            metadata.get("turn_id") != current_turn or
-                            type(content) is not list or len(content) != 1 or type(content[0]) is not dict):
-                        raise RecordIntegrityError("native continuation contains non-Goal user input")
-                    text = content[0].get("text")
-                    if (content[0].get("type") != "input_text" or type(text) is not str or
-                            not text.startswith('<codex_internal_context source="goal">\nContinue working toward the active thread goal.') or
-                            not text.rstrip().endswith("</codex_internal_context>") or report["research_id"] not in text or
-                            current_turn == checkpoint["first_turn_id"] or ended):
-                        raise RecordIntegrityError("native Goal continuation context does not match this run")
-                    _, separator, rest = text.partition("<objective>")
-                    objective, closing, _ = rest.partition("</objective>")
-                    if (not separator or not closing or
-                            sha256_text(objective.strip()) != checkpoint["goal_objective_sha256"]):
-                        raise RecordIntegrityError("native continuation objective differs from the Goal API reading")
-                    automatic = True
-                elif kind == "custom_tool_call" and payload.get("name") == "exec":
+                if kind == "custom_tool_call" and payload.get("name") == "exec":
                     call_id = payload.get("call_id")
                     require_text(call_id, "native execution call")
                     if call_id in calls:
                         raise RecordIntegrityError("duplicate native execution call")
-                    calls[call_id] = current_turn if automatic and not ended else ""
+                    calls[call_id] = current_turn if automatic else ""
                 elif kind == "custom_tool_call_output" and calls.get(payload.get("call_id")) == current_turn:
-                    if not automatic or ended:
+                    if not automatic:
                         continue
                     for receipt in _native_execution_receipts(payload):
                         if receipt.get("created") is True and receipt == registration:
@@ -1114,10 +1249,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     register.add_argument("root", type=Path)
     register.add_argument("proposal", type=Path)
     register.add_argument("--grant", type=Path, required=True)
+    register.add_argument("--goal-reading", type=Path, help="Current Goal API response; required for live research")
     advance = commands.add_parser("advance", help="Prepare and advance one registered iteration under a fresh supplied grant")
     advance.add_argument("root", type=Path)
     advance.add_argument("--grant", type=Path, required=True)
     advance.add_argument("--stop-after", type=int)
+    advance.add_argument("--goal-reading", type=Path, help="Current Goal API response; required for live research")
+    for name in ("preflight-start", "preflight-finish"):
+        preflight = commands.add_parser(name, help="Freeze zero-trial native continuation evidence; no provider call",
+            description="Observe native Goal continuation on an unused research run. No Goal or provider is started.")
+        preflight.add_argument("root", type=Path)
+        preflight.add_argument("--grant", type=Path, required=True, help="Explicit operator-supplied research grant JSON")
+        preflight.add_argument("--goal-reading", type=Path, required=True, help="Fresh Goal API response JSON from this thread")
+        if name == "preflight-start":
+            preflight.add_argument("--trace", type=Path, required=True, help="This Goal thread's native JSONL rollout")
     for name in ("status", "report"):
         command = commands.add_parser(name, help="Replay records without provider calls or launch authority")
         command.add_argument("root", type=Path)
@@ -1132,17 +1277,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         grant = ResearchGrant.from_dict(_read(args.grant.parent,args.grant.name)) if hasattr(args,"grant") else None
+        reading_path = getattr(args, "goal_reading", None)
+        goal_reading = _read(reading_path.parent, reading_path.name) if reading_path is not None else None
         if args.action == "init":
             result = initialize_research(ResearchSpec.from_dict(_read(args.spec.parent,args.spec.name)), grant)
         elif args.action == "register":
-            item, created = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name), grant=grant)
+            item, created = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name),
+                                             grant=grant, goal_reading=goal_reading)
             result = {"iteration_id": item.identity, "number": item.number, "created": created, "provider_calls": 0,
                       "next_action": "advance with the same supplied grant"}
         elif args.action == "advance":
-            result = advance_research(args.root, grant=grant, stop_after=args.stop_after)
+            result = advance_research(args.root, grant=grant, stop_after=args.stop_after, goal_reading=goal_reading)
+        elif args.action == "preflight-start":
+            result = begin_preflight(args.root, trace=args.trace, goal_reading=goal_reading, grant=grant)
+        elif args.action == "preflight-finish":
+            result = complete_preflight(args.root, goal_reading=goal_reading, grant=grant)
         elif args.action == "checkpoint":
-            result = capture_continuation_checkpoint(args.root, args.trace,
-                goal_reading=_read(args.goal_reading.parent, args.goal_reading.name))
+            result = capture_continuation_checkpoint(args.root, args.trace, goal_reading=goal_reading)
         elif args.action == "verify-continuation":
             result = verify_continuation(args.root, _read(args.checkpoint.parent, args.checkpoint.name))
         else:

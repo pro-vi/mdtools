@@ -27,6 +27,12 @@ The saved authorization record is audit evidence, not a launch grant. Retention
 requires the frozen two-block rule, product verification, and independent replay;
 it does not authorize installing or releasing the retained producer.
 
+Require a zero-trial native preflight before live proposal admission and provider
+dispatch. Bind its evidence to the run, grant, controller/runtime and manager
+context, and reuse the final continuation observer rather than introducing a
+second observer. A passing preflight is necessary evidence, not spend authority
+or proof that the complete research run will finish.
+
 ## Consequences
 
 Development comparisons are not fresh validation, including when they cover the
@@ -38,12 +44,19 @@ The rehearsal rule uses resources per successful workflow. Its qualification doe
 not make it a sensitive general-purpose improvement detector. Changing the rule,
 task set, evaluator, or authority requires a new frozen research definition.
 
+Goal API readings and local traces remain trusted operator inputs. Their hashes
+detect changes; they do not authenticate their origin. Revisit this boundary
+before claiming protection from a writer of those files.
+
 ## Enforcement
 
 - `ResearchSpec`, `ResearchGrant`, `register_proposal`, `advance_research`, and
   `report_research` in `bench/research.py`
 - `assess_blocks` and `POLICY` in `bench/research.py`
+- `begin_preflight`, `complete_preflight`, `_require_preflight`, and
+  `_native_continuation_records` in `bench/research.py`
 - `DevelopmentPreparationConsent` and `CampaignConfig` in `bench/manifest.py`
 - `inspect_producer` in `bench/command_policy.py`
 - `bench/test_research.py`, `bench/test_campaign_config.py`, and
   `bench/test_command_policy.py`
+- `bench/test_research_preflight.py` and `bench/test_research_continuation.py`

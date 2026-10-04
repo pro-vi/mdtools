@@ -65,6 +65,39 @@ restriction, and Bash receives the production native profile.
 - **Gotcha:** test receipts are invented. They do not establish live provider
   compatibility, subscription behavior, model quality or native Goal continuation.
 
+### Zero-trial launch preflight
+
+- **Reach:** after `init`, run `research.py preflight-start ROOT --grant GRANT
+  --trace NATIVE_JSONL --goal-reading FIRST_API_JSON`. End that native Goal turn.
+  In the automatic turn, save a fresh Goal API response and run
+  `research.py preflight-finish ROOT --grant GRANT --goal-reading SECOND_API_JSON`.
+  Neither command creates a Goal or starts a trial.
+- **Admission:** live `register` and `advance` require a passing preflight and
+  `--goal-reading CURRENT_API_JSON`. The Goal must still be active and match
+  the proved thread, creation identity and objective. `advance` checks before
+  preparation and again immediately before each configured campaign dispatch.
+  Missing or invalid proof holds before any provider spawn.
+- **Evidence:** both commands require an unused research root: no registered
+  idea, started attempt, usage, reservation or accounting fault. They freeze
+  `preflight-start.json` and `preflight.json`. The receipt binds the run and
+  grant identities, controller/observer source, runtime, host node/platform,
+  both API readings and native trace byte bounds/digests. The observer lives
+  in the controller, so one source digest binds both. Replay derives the result
+  again; it does not trust a saved pass bit.
+- **Shared checks:** preflight uses `_native_checkpoint_context` and the same
+  `_native_continuation_records` iterator as final continuation verification.
+  Manual input, wrong turn ordering or mismatched automatic-input metadata
+  cannot produce a passing receipt. The later iteration checkpoint and
+  created-only second-registration proof are still required.
+- **Failure:** preflight records are immutable. A failed live preflight stops
+  before trials; it does not authorize repairing the run in place. Synthetic
+  campaigns need no live-launch gate, but the native local fixture exercises
+  both preflight commands with invented Goal evidence before its first attempt.
+- **Limit:** API readings remain caller-supplied trusted evidence, not an
+  authenticated Goal API query. Their freshness is an operator obligation.
+  The host binding is the observed node/platform, not hardware attestation.
+  Passing proves this recorded re-entry path, not overall unattended readiness.
+
 ### Faults and interruption
 
 - **Drive:** inject unknown usage, denied permission, an unfinished start, a
