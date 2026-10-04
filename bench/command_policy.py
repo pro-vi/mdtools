@@ -766,6 +766,32 @@ never inspects the inherited environment, even if live auth exists there.
         return env
 
 
+NATIVE_WARMUP_TIMEOUT_SECONDS = 120
+
+
+class NativeWarmupError(ValueError):
+    """Local launcher preparation failed after its owned process was stopped."""
+
+
+def _warm_native_launcher(launcher: Path, registry: Path) -> None:
+    # First execution precedes Claude Code 2.1.283's timed shell probes.
+    try:
+        process = subprocess.Popen([str(launcher)], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin"}, start_new_session=True)
+    except OSError:
+        raise NativeWarmupError("native launcher warm-up could not start") from None
+    try:
+        code = process.wait(timeout=NATIVE_WARMUP_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise NativeWarmupError("native launcher warm-up timed out") from None
+    finally:
+        _stop_owned_group(process)
+        process.wait(timeout=5)
+    if code != 78 or {path.name for path in registry.iterdir()} != {".lock"}:
+        raise NativeWarmupError("native launcher warm-up changed registration or exit status")
+
+
 def prepare_native_boundary(workspace: Path, condition: ConditionPin | None,
                             *, toolkit: dict[str, str], compact_source_commit: str | None = None,
                             producer_commits: Mapping[str, str] | None = None) -> NativeBoundary:
@@ -796,6 +822,7 @@ the Bash sandbox without importing agent-writable or third-party Python code.
     launcher = control / "bash-eval-launcher"
     _write_pin_file(launcher, source.read_bytes())
     launcher.chmod(0o500)
+    _warm_native_launcher(launcher, control / "registry")
     profile = control / "profile.sb"
     _write_pin_file(profile, native_profile(workspace, toolkit).encode())
     child_env = {"PATH": str(workspace / "bin"), "SHELL": "/bin/bash", "LC_ALL": "C",

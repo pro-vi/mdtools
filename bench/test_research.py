@@ -520,7 +520,7 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
                                        "hypothesis":"Exercise native CLI transport and retained decision."}))
         entry=[sys.executable,"-I",research.__file__]
         def invoke(*args):
-            result=subprocess.run([*entry,*args],stdin=subprocess.DEVNULL,capture_output=True,timeout=1800)
+            result=subprocess.run([*entry,*args],stdin=subprocess.DEVNULL,capture_output=True,timeout=5400)
             assert result.returncode==0,result.stderr.decode()+result.stdout.decode()
             assert not result.stderr
             return json.loads(result.stdout)

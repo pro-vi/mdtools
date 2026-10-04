@@ -13,7 +13,9 @@ import sys
 import pytest
 
 from bench import harness, research
+from bench import command_policy
 from bench.claude_shell import process_state
+from bench.test_claude_containment import NATIVE, synthetic_native_runner
 from bench.test_research import candidate, observations, research_case, synthetic_execution
 from bench.trial_records import RecordIntegrityError
 
@@ -23,6 +25,237 @@ def register(case: dict, text: str, *, protected: bool = False) -> research.Rese
     item, _ = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": changed, "hypothesis": "Exercise the declared failure boundary."}, grant=case["grant"])
     return item
+
+
+@pytest.fixture
+def native_research_case(research_case: dict, synthetic_native_runner: dict) -> dict:
+    case, native = research_case, synthetic_native_runner
+    runner = native["runner"]
+    config = replace(case["spec"].config, command=(), claude_executable=runner.executable,
+        endpoint=runner.endpoint, model=runner.model, effort=runner.effort, thinking_policy=runner.thinking_policy)
+    spec = research.ResearchSpec.create(config, case["spec"].preparation_consent,
+        case["source"], case["spec"].initial_baseline, Path(case["spec"].cargo))
+    case.update(spec=spec, grant=replace(case["grant"], research_id=spec.identity))
+    research.initialize_research(spec, case["grant"])
+    case["iteration"] = register(case, "warm-up recovery")
+    case["native"] = native
+    return case
+
+
+@NATIVE
+@pytest.mark.parametrize("failure", ["exit", "timeout", "registration", "spawn"])
+def test_launcher_warmup_failure_resumes_under_same_grant(native_research_case: dict,
+        monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    case = native_research_case
+    native = case["native"]
+    frozen = (case["root"] / "authorization-evidence.json").read_bytes()
+    native["failure"] = failure
+    if failure == "timeout":
+        monkeypatch.setattr(command_policy, "NATIVE_WARMUP_TIMEOUT_SECONDS", 0.1)
+    for count in (1, 2):
+        held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        assert held["next_action"] == "call advance again with the same supplied grant"
+        assert held["hold"] == "native_launcher_warmup_fault", held
+        assert held["consecutive_warmup_faults"] == count
+        assert "native launcher warm-up" in held["error"]
+        assert held["started_attempts"] == held["completed_attempts"] == 0
+        assert held["spent_api_equivalent_usd"] == held["reserved_api_equivalent_usd"] == "0"
+        assert not held["decisions"] and not native["provider_starts"]
+        assert not list(case["root"].glob("iterations/*/*/campaign/attempts/*"))
+        assert research.report_research(case["root"])["state"] == "ready"
+    native["failure"] = None
+    monkeypatch.setattr(command_policy, "NATIVE_WARMUP_TIMEOUT_SECONDS", 120)
+    resumed = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert resumed["hold"] == "operator_stop" and resumed["started_attempts"] == resumed["completed_attempts"] == 1
+    assert len(native["provider_starts"]) == 1
+    assert (case["root"] / "authorization-evidence.json").read_bytes() == frozen
+    campaign = case["root"] / "iterations/0001/canary/campaign"
+    _, starts, results, faults = harness.load_campaign_bundles((campaign,))
+    assert not faults and len(starts) == len(results) == 1
+    assert starts[0].key.ordinal == 0 and results[0].grade.kind == "pass"
+    assert resumed["consecutive_warmup_faults"] == 0
+
+
+@NATIVE
+@pytest.mark.parametrize("prior_progress", [False, True])
+def test_three_consecutive_warmup_faults_stop_dispatch_across_calls(native_research_case: dict,
+                                                                  prior_progress: bool) -> None:
+    case = native_research_case
+    native = case["native"]
+    if prior_progress:
+        research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    prior_starts = len(native["provider_starts"])
+    native["failure"] = "exit"
+    for count in (1, 2, 3):
+        held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        action = ("call advance again with the same supplied grant" if count < 3 else
+                  "inspect the hold; do not retry unfinished attempts")
+        assert held["next_action"] == action
+        assert held["consecutive_warmup_faults"] == count
+        assert held["started_attempts"] == prior_starts
+        checked = subprocess.run([sys.executable, "-I", research.__file__, "report", str(case["root"])],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        assert checked.returncode == (1 if count == 3 else 0), checked.stderr.decode()
+        assert json.loads(checked.stdout)["consecutive_warmup_faults"] == count
+    warmups = len(native["warmups"])
+    native["failure"] = None
+    for _ in range(2):
+        held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        assert len(native["provider_starts"]) == prior_starts, "provider dispatch crossed warm-up retry limit"
+        assert len(native["warmups"]) == warmups, "warm-up ran after retry limit"
+        assert held["consecutive_warmup_faults"] == 3
+        assert held["next_action"] == "inspect the hold; do not retry unfinished attempts"
+        assert held["hold"] == "native_launcher_warmup_limit"
+
+
+@NATIVE
+def test_admitted_attempt_resets_consecutive_warmup_faults(native_research_case: dict) -> None:
+    case = native_research_case
+    native = case["native"]
+    native["failure"] = "exit"
+    for count in (1, 2):
+        assert research.advance_research(case["root"], grant=case["grant"], stop_after=1)["consecutive_warmup_faults"] == count
+    native["failure"] = None
+    advanced = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert advanced["started_attempts"] == 1 and advanced["consecutive_warmup_faults"] == 0
+    native["failure"] = "exit"
+    held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert held["consecutive_warmup_faults"] == 1 and held["started_attempts"] == 1
+    assert held["next_action"] == "call advance again with the same supplied grant"
+
+
+@NATIVE
+@pytest.mark.parametrize("change", [{"ordinal": True}, {"started_attempts": 1}, {"iteration_id": "a" * 64}])
+def test_warmup_fault_record_must_match_pending_dispatch(native_research_case: dict, change: dict) -> None:
+    case = native_research_case
+    case["native"]["failure"] = "exit"
+    research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    path = case["root"] / "iterations/0001/warmup-faults/0/1.json"
+    payload = json.loads(path.read_bytes())
+    payload.update(change)
+    path.write_text(json.dumps(payload))
+    with pytest.raises(RecordIntegrityError, match="pending dispatch"):
+        research.report_research(case["root"])
+    held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert held["state"] == "held" and "inspect" in held["next_action"]
+    assert len(case["native"]["warmups"]) == 1 and not case["native"]["provider_starts"]
+
+
+@NATIVE
+def test_warmup_fault_sequence_cannot_have_a_gap(native_research_case: dict) -> None:
+    case = native_research_case
+    case["native"]["failure"] = "exit"
+    research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    path = case["root"] / "iterations/0001/warmup-faults/0/1.json"
+    path.rename(path.with_name("2.json"))
+    with pytest.raises(RecordIntegrityError, match="fault sequence"):
+        research.report_research(case["root"])
+    assert not case["native"]["provider_starts"]
+
+
+@NATIVE
+@pytest.mark.parametrize("after_start", [False, True])
+def test_retry_advice_requires_typed_fault_without_new_start(native_research_case: dict,
+        monkeypatch: pytest.MonkeyPatch, after_start: bool) -> None:
+    case = native_research_case
+    original = harness.configured_campaign
+    def fault(config, **kwargs):
+        if kwargs.get("prepare_only"):
+            return original(config, **kwargs)
+        if after_start:
+            original(config, **kwargs)
+            raise command_policy.NativeWarmupError("synthetic warm-up error after admission")
+        raise ValueError("native launcher warm-up lookalike without the checked type")
+    monkeypatch.setattr(harness, "configured_campaign", fault)
+    held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert held["next_action"] == "inspect the hold; do not retry unfinished attempts"
+    assert not list(case["root"].glob("iterations/*/warmup-faults/**/*.json")), "unsafe fault recorded as retryable"
+
+
+@NATIVE
+@pytest.mark.parametrize("failure", ["value", "os", "unreaped", "interrupt"])
+def test_other_preparation_fault_keeps_working_report_and_blocks_spend(native_research_case: dict,
+        monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    case = native_research_case
+    native = case["native"]
+    original = command_policy.native_profile
+    error = {"value": ValueError("synthetic profile failure"), "os": OSError("synthetic staging failure"),
+        "unreaped": subprocess.TimeoutExpired("synthetic warm-up reap", 5), "interrupt": KeyboardInterrupt()}[failure]
+    def fail_profile(workspace, toolkit):
+        if workspace != Path("/@attempt"):
+            raise error
+        return original(workspace, toolkit)
+    monkeypatch.setattr(command_policy, "native_profile", fail_profile)
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    else:
+        held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        assert held["state"] == "held"
+    report = research.report_research(case["root"])
+    assert report["hold"] == "missing_attempt_start"
+    assert report["started_attempts"] == report["completed_attempts"] == 0
+    assert report["spent_api_equivalent_usd"] == "0"
+    assert report["reserved_api_equivalent_usd"] == "0"
+    assert report["usage_known"] is False
+    assert report["consecutive_warmup_faults"] == 0
+    assert report["next_action"] == "inspect the hold; do not retry unfinished attempts"
+    assert not native["provider_starts"]
+    warmups = len(native["warmups"])
+    monkeypatch.setattr(command_policy, "native_profile", original)
+    assert research.advance_research(case["root"], grant=case["grant"], stop_after=1) == report
+    assert len(native["warmups"]) == warmups and not native["provider_starts"]
+
+
+@NATIVE
+def test_unclean_warmup_fault_is_not_retryable(native_research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = native_research_case
+    case["native"]["failure"] = "exit"
+    monkeypatch.setattr(harness.shutil, "rmtree", lambda path: None)
+    held = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert held["next_action"] == "inspect the hold; do not retry unfinished attempts"
+    assert held["consecutive_warmup_faults"] == 0 and held["usage_known"] is False
+    assert not list(case["root"].glob("iterations/*/warmup-faults/**/*.json"))
+    assert not case["native"]["provider_starts"]
+
+
+@NATIVE
+def test_missing_start_never_reclassifies_a_saved_result_as_unspent(native_research_case: dict) -> None:
+    case = native_research_case
+    research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    directory = case["native"]["provider_starts"][0]
+    saved = (directory / "result.json").read_bytes()
+    (directory / "started.json").unlink()
+    report = research.report_research(case["root"])
+    assert report["hold"] == "missing_attempt_start" and report["usage_known"] is False
+    assert research.advance_research(case["root"], grant=case["grant"], stop_after=1) == report
+    assert len(case["native"]["provider_starts"]) == 1
+    assert (directory / "result.json").read_bytes() == saved
+
+
+@NATIVE
+def test_hard_interruption_before_start_remains_reportable(native_research_case: dict) -> None:
+    case = native_research_case
+    research.advance_research(case["root"], grant=case["grant"], stop_after=0)
+    config = research._configs(case["spec"], case["iteration"])["canary"]
+    harness.configured_campaign(config, stop_after=0)
+    child, _, _, _ = research._child(case["root"], case["spec"], case["iteration"], "canary")
+    key = harness.AttemptKey(child.identity, *child.schedule[0], 0)
+    directory = Path(config.output_root) / "campaign/attempts" / harness.campaign_attempt_name(key)
+    payload = harness.record_dict(harness.AttemptStart(key, "synthetic", reservation_usd=child.reservation_usd,
+        requested_model=config.model))
+    program = (f"import sys,os,signal; sys.path.insert(0,{str(Path(research.__file__).resolve().parent.parent)!r}); "
+        "from pathlib import Path; from bench.harness import AttemptStore,AttemptStart; "
+        f"AttemptStore(Path({str(directory)!r})).start(AttemptStart.from_dict({payload!r}), "
+        "prepare=lambda: os.kill(os.getpid(),signal.SIGKILL))")
+    checked = subprocess.run([sys.executable, "-I", "-c", program], stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=30)
+    assert checked.returncode == -signal.SIGKILL
+    assert directory.is_dir() and not (directory / "started.json").exists()
+    report = research.report_research(case["root"])
+    assert report["hold"] == "missing_attempt_start" and report["usage_known"] is False
+    assert research.advance_research(case["root"], grant=case["grant"], stop_after=1) == report
+    assert not case["native"]["provider_starts"]
 
 
 def test_transient_transport_holds_instead_of_scoring_candidate(synthetic_execution: dict) -> None:

@@ -27,9 +27,117 @@ from bench.command_policy import (CliCondition, ClaudeRunner, NativeBoundary,
     prepare_native_boundary, resolve_toolkit, CLAUDE_FLAGS, CLAUDE_SHA256, CLAUDE_VERSION)
 from bench.test_harness_run_artifacts import synthetic_task
 from bench.trial_records import record_dict
+from bench.test_trial_records import synthetic_cli_events
 
 
 NATIVE = pytest.mark.skipif(sys.platform != "darwin", reason="macOS native boundary; not portable containment evidence")
+
+
+@pytest.fixture
+def synthetic_native_runner(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
+    """Real local processes, with an invented CLI receipt and warm-up faults."""
+    runner = ClaudeRunner(str(Path(sys.executable).resolve()), "http://127.0.0.1:9",
+                          "claude-haiku-4-5-20251001", None, "disabled")
+    events = synthetic_cli_events()
+    events[0].update(tools=["Bash"], permissionMode="dontAsk")
+    events[-1]["modelUsage"] = {runner.model: {"inputTokens": 3, "outputTokens": 4}}
+    encoded = "\n".join(json.dumps(row) for row in (events[0], events[-1])) + "\n"
+    script = ("import sys; from pathlib import Path; sys.stdin.read(); "
+              "p=Path('bench/inputs/input.md'); "
+              "p.write_bytes(b'after\\n') if p.exists() else Path('input.md').write_bytes(b'ready\\n'); "
+              f"print({encoded!r},end='')")
+    argv = [runner.executable, "-I", "-c", script]
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda self: None)
+    monkeypatch.setattr(ClaudeRunner, "provenance_locators", lambda self: {})
+    monkeypatch.setattr(ClaudeRunner, "command", lambda self: argv)
+    original = subprocess.Popen
+    case = {"runner": runner, "failure": None, "warmups": [], "provider_starts": [], "processes": []}
+
+    def spawn(command, **kwargs):
+        if tuple(command) == tuple(argv):
+            directory = Path(kwargs["cwd"]).parents[1]
+            assert (directory / "started.json").is_file(), "provider started before durable attempt"
+            case["provider_starts"].append(directory)
+            assert case["failure"] is None, "provider started despite failed warm-up"
+        if len(command) == 1 and Path(command[0]).name == "bash-eval-launcher":
+            launcher = Path(command[0])
+            assert not (launcher.parents[2] / "started.json").exists(), "attempt was published before warm-up"
+            assert launcher.stat().st_mode & 0o777 == 0o500
+            assert not launcher.with_name("shell.json").exists()
+            assert kwargs["env"] == {"PATH": "/usr/bin:/bin"} and kwargs["start_new_session"] is True
+            assert all(kwargs[key] == subprocess.DEVNULL for key in ("stdin", "stdout", "stderr"))
+            case["warmups"].append(launcher)
+            failure = case["failure"]
+            if failure == "spawn":
+                raise OSError("synthetic warm-up spawn failure")
+            if failure == "exit":
+                command = [runner.executable, "-I", "-c", "raise SystemExit(0)"]
+            elif failure == "timeout":
+                command = [runner.executable, "-I", "-c", "import time; time.sleep(60)"]
+            elif failure == "registration":
+                registration = launcher.parent / "registry/shell-unexpected.json"
+                command = [runner.executable, "-I", "-c",
+                    f"from pathlib import Path; Path({str(registration)!r}).write_text('{{}}'); raise SystemExit(78)"]
+            process = original(command, **kwargs)
+            state = process_state(process.pid)
+            assert state is not None
+            case["processes"].append((process, state.identity))
+            wait = process.wait
+            first_wait = True
+            def checked_wait(*args, **options):
+                nonlocal first_wait
+                if first_wait:
+                    first_wait = False
+                    assert not args and options.get("timeout") == command_policy.NATIVE_WARMUP_TIMEOUT_SECONDS, "warm-up requires its own deadline"
+                return wait(*args, **options)
+            process.wait = checked_wait
+            return process
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    yield case
+    for process, identity in case["processes"]:
+        observed = process_state(identity.pid)
+        if observed is not None and observed.identity == identity and observed.status != 5:
+            command_policy._stop_owned_group(process)
+        process.wait(timeout=5)
+
+
+@NATIVE
+def test_native_boundary_warms_once_without_registering(synthetic_native_runner: dict, tmp_path: Path) -> None:
+    case = synthetic_native_runner
+    boundary = boundary_at(tmp_path.resolve() / "attempt")
+    assert case["warmups"] == [boundary.launcher]
+    assert {path.name for path in boundary.registry.iterdir()} == {".lock"}
+    assert not case["provider_starts"]
+    assert shell(boundary, "printf warmed").stdout == b"warmed"
+
+
+@NATIVE
+@pytest.mark.parametrize("failure", ["exit", "timeout", "registration", "spawn"])
+def test_warmup_failure_leaves_no_attempt_or_provider(synthetic_native_runner: dict,
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    case = synthetic_native_runner
+    case["failure"] = failure
+    if failure == "timeout":
+        monkeypatch.setattr(command_policy, "NATIVE_WARMUP_TIMEOUT_SECONDS", 0.1)
+    task, fixtures, expected = synthetic_task(tmp_path)
+    (expected / "answer.md").write_bytes(b"ready\n")
+    directory = tmp_path / "receipt"
+    kwargs = dict(fixture_root=fixtures, expected_root=expected, command=(),
+                  results_dir=directory, claude=case["runner"])
+    with pytest.raises(command_policy.NativeWarmupError, match="native launcher warm-up"):
+        harness.run_agent(task, **kwargs)
+    assert len(case["warmups"]) == 1
+    assert not directory.exists() and not case["provider_starts"]
+    for _, identity in case["processes"]:
+        observed = process_state(identity.pid)
+        assert observed is None or observed.identity != identity or observed.status == 5
+    case["failure"] = None
+    monkeypatch.setattr(command_policy, "NATIVE_WARMUP_TIMEOUT_SECONDS", 120)
+    result = harness.run_agent(task, **kwargs)
+    assert result.grade.kind == "pass" and result.key.ordinal == 0
+    assert len(case["warmups"]) == 2 and case["provider_starts"] == [directory]
 
 
 def boundary_at(root: Path, condition=None) -> NativeBoundary:

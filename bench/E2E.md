@@ -128,6 +128,27 @@ restriction, and Bash receives the production native profile.
   child holds refuse further work. Protected rename sources remain in scope
   checks. Accounted turn/cost stops remain unsuccessful workflows, distinct
   from infrastructure errors.
+- **Launcher preparation:** the Claude Code 2.1.283 shell launcher runs once
+  with no arguments before an attempt start is published. Its 120-second
+  warm-up must exit 78 without registration. Wrong exit, timeout, spawn failure
+  or unexpected registration stops before provider spawn and removes only the
+  fresh unstarted directory after process cleanup. The research controller
+  returns retry advice only for a typed warm-up fault whose dispatch admitted
+  no attempt and left no evidence fault. Two such faults allow another advance
+  with the same grant; the third holds with the inspect instruction and blocks
+  further dispatch. Immutable records bind the count to the iteration and
+  current admitted-attempt count, so it survives separate advance processes.
+  An admitted attempt begins a new count. This is controller behavior, not a
+  Goal-objective instruction.
+- **Missing admission record:** other preparation errors can leave a directory
+  without started.json. Campaign and research reporting keep working, expose
+  missing_attempt_start, and block admission. The research report marks usage
+  unknown; its totals cover only recorded starts/results. No start or usage is
+  invented, and the directory stays for inspection. This includes hard process
+  interruption and missing-start evidence even when a result file remains.
+  Both changes alter frozen identities: preparation/reporting changes the
+  harness identity and bounded retry changes the controller identity. A new
+  run must freeze both; old measurements are not rewritten or reinterpreted.
 - **Cleanup:** stop only test-owned processes. Never use process-pattern kills
   or remove a shared workspace to recover a test.
 

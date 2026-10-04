@@ -20,6 +20,7 @@ import platform
 from pathlib import Path, PurePosixPath
 import signal
 import selectors
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,8 @@ if __package__ in (None, ""):
 
 from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAUDE_SHA256,
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
-    resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group)
+    resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group,
+    NativeWarmupError)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, DevelopmentPreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json,
@@ -635,7 +637,7 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
     def __init__(self, directory: Path) -> None:
         self.directory = _root(directory)
 
-    def start(self, start: AttemptStart) -> None:
+    def start(self, start: AttemptStart, *, prepare: Callable[[], None] | None = None) -> None:
         if not isinstance(start, AttemptStart):
             raise RecordIntegrityError("start requires validated identity/reservation")
         # Refuse a reused directory, including one left by a failed write.
@@ -644,6 +646,14 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
                 parent.mkdir(mode=0o700)
         self.directory.mkdir(mode=0o700, exist_ok=False)
         _fsync_directory(self.directory.parent)
+        try:
+            if prepare is not None:
+                prepare()
+        except NativeWarmupError:
+            # Only this invocation's fresh, unstarted preparation is disposable.
+            shutil.rmtree(self.directory)
+            _fsync_directory(self.directory.parent)
+            raise
         _write_private(self.directory / "started.json", (canonical_json(record_dict(start)) + "\n").encode())
         _write_private(self.directory / "events.jsonl", b"")
         _write_private(self.directory / ".attempt.lock", b"")
@@ -1242,9 +1252,6 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     if admission.kind not in ("pending", "retry_pending") or admission.next_ordinal != key.ordinal:
         raise RecordIntegrityError("trial disposition forbids this attempt launch")
     store = AttemptStore(results_dir)
-    store.start(AttemptStart(key, spec.backend, reservation_usd=campaign.reservation_usd if campaign else None,
-                            requested_model=claude.model if claude else None))
-    _write_private(results_dir / "experiment.json", (canonical_json(record_dict(spec)) + "\n").encode())
     artifacts: dict[str, str] = {}
     execution, exit_code = ExecutionOutcome("completed"), None
     grade = Grade("not_run", "not_started")
@@ -1256,17 +1263,27 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     workspace_context = nullcontext(str(results_dir / "workspace")) if claude else tempfile.TemporaryDirectory(prefix="mdtools_offline_")
     with workspace_context as temporary:
         workspace = Path(temporary).resolve()
-        if claude:
-            workspace.mkdir(mode=0o700)
         worker = workspace / "fixtures"
-        worker.mkdir(mode=0o700)
         scratch = workspace / "scratch"
-        scratch.mkdir(mode=0o700)
-        for reference, content in sources.items():
-            _write_private(worker / reference, content)
         child_env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(scratch),
                      "LANG": "C.UTF-8", "LC_ALL": "C", "PYTHONNOUSERSITE": "1"}
-        boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit, compact_source_commit=compact_source_commit, producer_commits=producer_commits) if claude else None
+        boundary = None
+
+        def prepare_workspace() -> None:
+            nonlocal boundary
+            if claude:
+                workspace.mkdir(mode=0o700)
+            worker.mkdir(mode=0o700)
+            scratch.mkdir(mode=0o700)
+            for reference, content in sources.items():
+                _write_private(worker / reference, content)
+            if claude:
+                boundary = prepare_native_boundary(workspace, condition, toolkit=toolkit,
+                    compact_source_commit=compact_source_commit, producer_commits=producer_commits)
+
+        store.start(AttemptStart(key, spec.backend, reservation_usd=campaign.reservation_usd if campaign else None,
+                    requested_model=claude.model if claude else None), prepare=prepare_workspace)
+        _write_private(results_dir / "experiment.json", (canonical_json(record_dict(spec)) + "\n").encode())
         if boundary is not None:
             boundary.verify()
             child_env = boundary.parent_environment(claude)
@@ -1433,6 +1450,10 @@ def load_campaign_bundles(bundles: Sequence[Path]) -> tuple[CampaignSpec, list[A
             _assert_no_symlinks(path)
             if not path.is_dir():
                 raise RecordIntegrityError("unexpected campaign attempt entry")
+            if not (path / "started.json").exists():
+                _assert_no_symlinks(path / "started.json")
+                faults.append("missing_attempt_start")
+                continue
             store = AttemptStore(path)
             start, result = store.load()
             spec.assert_trial(start.key.trial)

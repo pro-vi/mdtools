@@ -26,7 +26,7 @@ if __package__ in (None, ""):
 from bench import harness
 from bench.agg_util import estimated_usd_total
 from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
-    DYLD_PROFILE, _stop_owned_group, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
+    DYLD_PROFILE, NativeWarmupError, _stop_owned_group, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
 from bench.manifest import (CampaignConfig, CampaignSpec, DevelopmentPreparationConsent,
     DEVELOPMENT_CONDITIONS, LiveRunGrant, canonical_json, require_git_revision,
     sha256_file, sha256_text)
@@ -39,6 +39,7 @@ from bench.trial_records import (SCHEMA, AttemptResult, AttemptStart, RecordInte
 TASKS = ("T1", "T2", "T9", "T10", "T17", "T22")
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
 PRODUCT_PATHS = ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches", "tests")
+MAX_CONSECUTIVE_WARMUP_FAULTS = 3
 POLICY = {
     "tasks": TASKS, "roles": DEVELOPMENT_CONDITIONS, "repetitions": 4,
     "blocks": ((0, 1), (2, 3)), "maximum_iterations": 2,
@@ -781,6 +782,31 @@ def _child_grant(spec: CampaignSpec, config: CampaignConfig, parent: ResearchGra
         prerequisite.identity if prerequisite else None)
 
 
+def _warmup_fault_count(root: Path, item: ResearchIteration, started: int) -> int:
+    directory = _iteration_root(root, item) / "warmup-faults" / str(started)
+    harness._assert_no_symlinks(directory)
+    if not directory.exists():
+        return 0
+    names = {path.name for path in directory.iterdir()}
+    count = len(names)
+    if count > MAX_CONSECUTIVE_WARMUP_FAULTS or names != {f"{number}.json" for number in range(1, count + 1)}:
+        raise RecordIntegrityError("incoherent warm-up fault sequence")
+    for number in range(1, count + 1):
+        expected = {"iteration_id": item.identity, "started_attempts": started, "ordinal": number}
+        if canonical_json(_read(directory, f"{number}.json")) != canonical_json(expected):
+            raise RecordIntegrityError("warm-up fault does not match pending dispatch")
+    return count
+
+
+def _record_warmup_fault(root: Path, item: ResearchIteration, started: int) -> int:
+    count = _warmup_fault_count(root, item, started)
+    if count >= MAX_CONSECUTIVE_WARMUP_FAULTS:
+        raise RecordIntegrityError("warm-up fault limit already reached")
+    _publish(_iteration_root(root, item) / "warmup-faults" / str(started), f"{count + 1}.json",
+        {"iteration_id": item.identity, "started_attempts": started, "ordinal": count + 1})
+    return count + 1
+
+
 def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None,
                      goal_reading: object = None) -> dict[str, object]:
     if stop_after is not None:
@@ -798,6 +824,7 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
         if _decision(root, item) is not None:
             return _status(root, spec, grant, items)
         launched = 0
+        dispatch_started = None
         try:
             _require_preflight(root, spec, grant, goal_reading)
             _prepare(root, spec, item)
@@ -808,6 +835,8 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
                 account = _account(root, spec, items)
                 if account["faults"]:
                     return _status(root, spec, grant, items, account["faults"][0])
+                if _warmup_fault_count(root, item, account["started"]) >= MAX_CONSECUTIVE_WARMUP_FAULTS:
+                    return _status(root, spec, grant, items, "native_launcher_warmup_limit")
                 if account["spent"] > Decimal(str(grant.max_usd)) or account["started"] > grant.max_attempts:
                     return _status(root, spec, grant, items, "research_allocation_exceeded")
                 canary, starts, results, faults = _child(root, spec, item, "canary")
@@ -836,9 +865,11 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
                 child, _, _, _ = _child(root, spec, item, name)
                 child_grant = _child_grant(child, config, grant, canary if canary_done else None) if spec.live else None
                 _require_preflight(root, spec, grant, goal_reading)
+                dispatch_started = account["started"]
                 summary = harness.configured_campaign(config, stop_after=1, preparation_consent=_consent(spec,config),
                     live_grant=child_grant,
                     prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
+                dispatch_started = None
                 after = _account(root, spec, items)
                 if summary.get("admission_hold") not in (None, "operator_stop"):
                     return _status(root, spec, grant, items, summary["admission_hold"])
@@ -848,7 +879,14 @@ def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int
         except (RecordIntegrityError, OSError, ValueError, subprocess.SubprocessError) as error:
             # An unresolved build/inspection fault is not evidence against an idea.
             try:
-                held = _status(root, spec, grant, items, "preparation_or_evidence_fault")
+                hold = "preparation_or_evidence_fault"
+                if isinstance(error, NativeWarmupError) and dispatch_started is not None:
+                    after = _account(root, spec, items)
+                    if not after["faults"] and after["started"] == dispatch_started:
+                        count = _record_warmup_fault(root, item, dispatch_started)
+                        hold = ("native_launcher_warmup_fault" if count < MAX_CONSECUTIVE_WARMUP_FAULTS
+                                else "native_launcher_warmup_limit")
+                held = _status(root, spec, grant, items, hold)
             except (RecordIntegrityError, OSError, ValueError):
                 held = {"research_id": spec.identity, "state": "held", "exit_code": 1,
                         "hold": "preparation_or_evidence_fault", "usage_known": False,
@@ -862,7 +900,11 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
     account = _account(root, spec, items)
     decisions = [_decision(root, item) for item in items]
     finished = len(items) == grant.max_iterations and all(decisions)
+    warmup_faults = (_warmup_fault_count(root, items[-1], account["started"])
+                     if items and decisions[-1] is None else 0)
     hold = hold or (account["faults"][0] if account["faults"] else None)
+    if not hold and warmup_faults >= MAX_CONSECUTIVE_WARMUP_FAULTS:
+        hold = "native_launcher_warmup_limit"
     if account["spent"] > Decimal(str(grant.max_usd)):
         hold = "usage_allocation_exceeded"
     if spec.live and not (root / "preflight.json").is_file():
@@ -873,10 +915,13 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
         "candidate": items[-1].candidate if items and decisions[-1] is None else None,
         "task_ids": list(TASKS), "iterations": len(items), "max_iterations": grant.max_iterations,
         "started_attempts": account["started"], "completed_attempts": account["completed"], "max_attempts": grant.max_attempts,
+        "consecutive_warmup_faults": warmup_faults,
+        **({"usage_known": False} if "missing_attempt_start" in account["faults"] else {}),
         "spent_api_equivalent_usd": str(account["spent"]), "reserved_api_equivalent_usd": str(account["reserved"]),
         "allocation_api_equivalent_usd": str(grant.max_usd),
         "decisions": [record_dict(decision) for decision in decisions if decision is not None],
         "next_action": "complete zero-trial native preflight with the supplied grant" if hold == "preflight_required" else
+                       "call advance again with the same supplied grant" if hold == "native_launcher_warmup_fault" and 0 < warmup_faults < MAX_CONSECUTIVE_WARMUP_FAULTS else
                        "inspect the hold; do not retry unfinished attempts" if hold else "write readiness report" if finished else
                        "advance the registered proposal with the supplied grant" if items and decisions[-1] is None else
                        "register the next scoped hypothesis with the supplied grant",

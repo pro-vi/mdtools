@@ -22,6 +22,24 @@ runtime, corpus, and selection identities before collection. Reconstruct usage
 from child starts and results, including canaries and failed attempts. An
 unfinished attempt, unknown usage, or permission fault holds further admission.
 
+Complete native launcher preparation before publishing an attempt start. Its
+no-argument warm-up has a separate deadline and must exit without registration.
+A checked warm-up failure stops and reaps the owned process and removes only
+that invocation's fresh preparation directory. It consumes no attempt or usage;
+the same grant can admit the still-pending attempt after preparation succeeds.
+Uncertain process cleanup and partial journal writes remain fail-closed.
+
+For a typed warm-up fault with no new attempt and no evidence fault, return
+same-grant retry advice from the controller. Persist the count for that pending
+dispatch. The first two faults permit another advance; the third blocks further
+dispatch and returns the inspect instruction. An admitted attempt begins a new
+count. Neither another advance call nor a report clears an exhausted count.
+
+If a preparation directory has no admission record, keep reporting available
+with a missing-start hold and unknown usage. Report only recorded totals; do
+not invent a start or infer that the missing evidence means no spending occurred.
+Keep the directory and forbid further admission pending inspection.
+
 Require a separately supplied, identity-bound grant for each mutating command.
 The saved authorization record is audit evidence, not a launch grant. Retention
 requires the frozen two-block rule, product verification, and independent replay;
@@ -49,6 +67,11 @@ automatic restart, or quota-reset recovery. Those require separate runtime proof
 The rehearsal rule uses resources per successful workflow. Its qualification does
 not make it a sensitive general-purpose improvement detector. Changing the rule,
 task set, evaluator, or authority requires a new frozen research definition.
+
+Launcher preparation and reporting change the harness identity. Bounded retry
+changes the controller identity. A new run freezes both new identities;
+previously measured results retain their original identities and are not
+reinterpreted. No historical receipt rewrite is needed.
 
 Goal API readings and local traces remain trusted operator inputs. Their hashes
 detect changes; they do not authenticate their origin. Revisit this boundary
