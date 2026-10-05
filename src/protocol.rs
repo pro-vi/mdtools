@@ -30,10 +30,7 @@ md tables doc.md
 Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
-For a section ref without its body:
-md query doc.md --section HEADING --refs
-Copy target.ref from the chosen result; duplicate headings return separate targets.
-For a section ref with its body, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
+For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
 md patch doc.md insert-section --before REF --from new-section.md --literal -i
@@ -78,7 +75,7 @@ pub const CLI_COMMANDS: &[CliCommandMetadata] = &[
     CliCommandMetadata {
         name: "query",
         summary: QUERY_SUMMARY,
-        input: "--kind KIND, --section HEADING, or TargetQuery (--query/--from)",
+        input: "--kind KIND or TargetQuery (--query/--from)",
         output: "QueryOverview[]; --refs: referenced target overviews and unchanged search evidence; --json: QueryResult[]",
         mutating: false,
     },

@@ -627,78 +627,6 @@ fn read_selector_inputs_are_exclusive() {
 }
 
 #[test]
-fn section_query_shortcut_matches_typed_queries_in_every_output_mode() {
-    let directory = unique_directory("section-query-shortcut");
-    let path = directory.join("doc.md");
-    std::fs::write(
-        &path,
-        "# Root\n\nbody\n\n## Same\n\nfirst body\n\n## Same\n\nsecond body\n\n# 文字\n\nbody\n\n# -Flag\n\nbody\n\n#\n\nempty heading body\n",
-    )
-    .unwrap();
-    for heading in ["Root", "Same", "same", "Absent", "文字", "-Flag", ""] {
-        let query =
-            serde_json::json!({"type":"section", "text":heading, "match_mode":"exact"}).to_string();
-        for mode in [None, Some("--refs"), Some("--json")] {
-            let mut explicit = md();
-            explicit.args(["query", path.to_str().unwrap(), "--query", &query]);
-            if let Some(mode) = mode {
-                explicit.arg(mode);
-            }
-            let expected = explicit.output().unwrap();
-            assert!(expected.status.success(), "{heading}");
-            for flag in ["--section", "-S"] {
-                let mut shortcut = md();
-                shortcut
-                    .args(["query", path.to_str().unwrap()])
-                    .arg(format!("{flag}={heading}"));
-                if let Some(mode) = mode {
-                    shortcut.arg(mode);
-                }
-                let actual = shortcut.output().unwrap();
-                assert_eq!(
-                    actual.status.code(),
-                    expected.status.code(),
-                    "{flag} {heading}"
-                );
-                assert_eq!(actual.stdout, expected.stdout, "{flag} {heading}");
-                assert_eq!(actual.stderr, expected.stderr, "{flag} {heading}");
-            }
-        }
-    }
-    for (heading, count) in [("Same", 2), ("same", 0), ("Absent", 0)] {
-        let actual = md()
-            .args(["query", path.to_str().unwrap(), "--section", heading])
-            .output()
-            .unwrap();
-        assert!(actual.status.success());
-        let rows: serde_json::Value = serde_json::from_slice(&actual.stdout).unwrap();
-        assert_eq!(rows.as_array().unwrap().len(), count);
-    }
-}
-
-#[test]
-fn section_query_selector_conflicts_precede_file_and_stdin_reads() {
-    let directory = unique_directory("section-query-conflicts");
-    let missing = directory.join("absent.md");
-    for other in [
-        ["--kind", "section"],
-        ["--query", r#"{"type":"all"}"#],
-        ["--from", "-"],
-        ["--section", "Again"],
-    ] {
-        let error = assert_argument_error_before_stdin(&[
-            "query",
-            missing.to_str().unwrap(),
-            "--section",
-            "Heading",
-            other[0],
-            other[1],
-        ]);
-        assert!(error.contains("cannot be used"), "{error}");
-    }
-}
-
-#[test]
 fn kind_shortcut_matches_every_schema_kind() {
     let directory = unique_directory("kind-shortcut");
     let path = directory.join("SKILL.md");
@@ -797,17 +725,6 @@ fn reading_shortcuts_preserve_usage_classification() {
             "kind",
             vec!["query", path.to_str().unwrap(), "--kind", "section"],
             Some("kind"),
-        ),
-        (
-            "section-query",
-            vec![
-                "query",
-                path.to_str().unwrap(),
-                "--section",
-                "Private Heading",
-                "--refs",
-            ],
-            Some("section"),
         ),
     ] {
         let log = directory.join(format!("{name}.jsonl"));
