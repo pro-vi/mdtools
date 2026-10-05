@@ -57,9 +57,9 @@ fn snapshot_destination(value: &str) -> Result<PathBuf, String> {
 }
 
 #[derive(Args)]
-#[command(group = ArgGroup::new("query_input").required(true).args(["query", "from", "kind"]))]
+#[command(group = ArgGroup::new("query_input").required(true).args(["query", "from", "kind", "section"]))]
 #[command(
-    after_help = "Examples:\n  md query README.md --kind section\n  md query README.md --query '{\"type\":\"task\",\"status\":\"pending\",\"contains\":null}'\n\nDiscover headings before selecting an unfamiliar section.\nResults contain compact addresses and summaries. Pass an address to `md read`.\n--kind uses protocol names, such as section, task, and table_row.\nUse --json only when full snapshots or evidence metadata are needed."
+    after_help = "Examples:\n  md query README.md --kind section\n  md query README.md --section Install --refs\n  md query README.md --query '{\"type\":\"task\",\"status\":\"pending\",\"contains\":null}'\n\nDiscover headings before selecting an unfamiliar section.\nResults contain compact addresses and summaries. Pass an address to `md read`.\n--section matches visible heading text exactly, including case; zero or multiple matches remain query results.\nWith --section, --refs includes target.ref for a later guarded read or edit, without returning the section body.\n--kind uses protocol names, such as section, task, and table_row.\nUse --json only when full snapshots or evidence metadata are needed."
 )]
 pub struct QueryTargetsArgs {
     pub file: PathBuf,
@@ -75,6 +75,9 @@ pub struct QueryTargetsArgs {
     /// Discover targets of one kind, such as section or task.
     #[arg(short = 'k', long, value_name = "KIND", value_parser = parse_target_kind)]
     pub kind: Option<TargetKind>,
+    /// Discover sections by exact visible heading; duplicates remain separate targets.
+    #[arg(short = 'S', long, value_name = "HEADING")]
+    pub section: Option<String>,
 }
 
 fn parse_target_kind(value: &str) -> Result<TargetKind, serde::de::value::Error> {
@@ -290,13 +293,20 @@ pub fn run_query(
 ) -> Result<(), CommandError> {
     output.protect_inputs(&arguments.file, arguments.from.as_deref());
     output.format(if json { "full_json" } else { "compact_json" });
-    let query = match arguments.kind {
-        Some(kind) => TargetQuery::Kind { kind },
-        None => decode_json(
-            arguments.query.as_deref(),
-            arguments.from.as_deref(),
-            "TargetQuery",
-        )?,
+    let query = if let Some(text) = &arguments.section {
+        TargetQuery::Section {
+            text: text.clone(),
+            match_mode: HeadingMatchMode::Exact,
+        }
+    } else {
+        match arguments.kind {
+            Some(kind) => TargetQuery::Kind { kind },
+            None => decode_json(
+                arguments.query.as_deref(),
+                arguments.from.as_deref(),
+                "TargetQuery",
+            )?,
+        }
     };
     output.query_kind(&query);
     let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;

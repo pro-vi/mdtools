@@ -336,6 +336,59 @@ fn read_map_and_query_references_round_trip_without_files_and_reject_drift() {
 }
 
 #[test]
+fn section_query_reference_edits_without_returning_body_and_rejects_drift() {
+    let body = "Body text that should not be needed for a section anchor.\n".repeat(100);
+    let source = format!("# Anchor\n\n{body}\n# End\n\nkeep\n");
+    let root = fixture(&source);
+    let observed = value(md(
+        &root,
+        &["read", "doc.md", "--section", "Anchor", "--refs"],
+    ));
+    let output = md(&root, &["query", "doc.md", "--section", "Anchor", "--refs"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Body text"));
+    let selected = value(output);
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["target"]["ref"], observed["ref"]);
+    let reference = selected[0]["target"]["ref"].as_str().unwrap();
+    std::fs::write(root.join("new.md"), "# Added\n\nnew\n\n").unwrap();
+    let receipt = value(md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "insert-section",
+            "--before",
+            reference,
+            "--from",
+            "new.md",
+            "--literal",
+            "-i",
+        ],
+    ));
+    assert_eq!(receipt[0]["outcome"]["disposition"], "inserted");
+    let expected = format!("# Added\n\nnew\n\n{source}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+    assert_eq!(
+        md(&root, &["read", "doc.md", "--ref", reference])
+            .status
+            .code(),
+        Some(4)
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn search_evidence_does_not_gain_edit_references() {
     let root = fixture("# Heading\n\nA needle here.\n\n[^unused]: needle gap\n");
     let query = r#"{"type":"search","text":"needle","match_mode":"literal","block_kinds":[],"include_source_gaps":true,"max_results":10}"#;
@@ -382,6 +435,7 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         .as_str()
         .expect("producer owns its usage guidance");
     assert!(!reference.contains("--save-snapshot"));
+    assert!(reference.contains("md query doc.md --section HEADING --refs"));
     assert!(reference.contains("md read doc.md --section HEADING --refs"));
     assert!(reference.contains("whole-document ref is not a section ref"));
     for command in ["tasks", "links", "frontmatter", "outline", "tables"] {
@@ -456,16 +510,14 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         .lines()
         .filter(|line| line.starts_with("md query "))
     {
+        let script = example
+            .replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1)
+            .replace(" HEADING ", " Config ");
         let output = Command::new("/bin/bash")
             .current_dir(&root)
             .env_remove("MD_USAGE_LOG")
             .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
-            .args([
-                "--noprofile",
-                "--norc",
-                "-c",
-                &example.replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1),
-            ])
+            .args(["--noprofile", "--norc", "-c", &script])
             .output()
             .unwrap();
         assert!(!value(output).as_array().unwrap().is_empty());
