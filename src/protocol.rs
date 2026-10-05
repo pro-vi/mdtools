@@ -38,18 +38,11 @@ For insert-section, --before/--after add a sibling; --into appends a child. The 
 md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
 For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
 --literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.
-Pass new Markdown inline with --from - instead of creating a payload file. Quote the delimiter to preserve literal text:
-md patch doc.md replace-section --target REF --from - --literal -i <<'MD'
-# Heading
-
-New content.
-
-MD
-The same --from - input works for insert-section.
 Other operations: md patch --help, then md patch FILE ACTION --help. Find exact block or row refs with:
 md query doc.md --kind block --refs
 md query doc.md --kind table_row --refs
---json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
+--json on structural commands exposes full protocol evidence, which ordinary data reads do not need.
+If the caller requests JSON-only output, make the entire final answer that JSON value: no introduction, summary or explanation."#;
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {
