@@ -21,7 +21,10 @@ pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and t
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 /// Concise executable examples for agents, published with the producer schema.
-pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
+pub const AGENT_REFERENCE: &str = r#"Relative file paths start from the command's current working directory, not the repository root.
+Try a supplied relative path unchanged before adding parent directories or changing directories.
+
+Data reads already return JSON; no --json flag is needed:
 md tasks doc.md --status pending
 md links doc.md
 md frontmatter doc.md
