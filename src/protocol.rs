@@ -41,8 +41,7 @@ For set-frontmatter use a frontmatter container ref. --key parent.child selects 
 Other operations: md patch --help, then md patch FILE ACTION --help. Find exact block or row refs with:
 md query doc.md --kind block --refs
 md query doc.md --kind table_row --refs
---json on structural commands exposes full protocol evidence, which ordinary data reads do not need.
-If the caller requests JSON-only output, make the entire final answer that JSON value: no introduction, summary or explanation."#;
+--json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {

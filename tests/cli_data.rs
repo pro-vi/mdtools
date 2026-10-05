@@ -375,14 +375,6 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
 }
 
 #[test]
-fn schema_reference_closes_with_conditional_json_only_guidance() {
-    let root = fixture("# Heading\n\ncontent\n");
-    let schema = value(md(&root, &["schema"]));
-    let reference = schema["agent_reference"].as_str().unwrap();
-    assert!(reference.ends_with("If the caller requests JSON-only output, make the entire final answer that JSON value: no introduction, summary or explanation."));
-}
-
-#[test]
 fn schema_agent_reference_is_usable_without_snapshot_files() {
     let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
     let schema = value(md(&root, &["schema"]));
