@@ -375,6 +375,57 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
 }
 
 #[test]
+fn schema_reference_section_stdin_example_preserves_literal_payload() {
+    let root = fixture("# Heading\n\nold\n\n# Last\n\nkeep\n");
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"].as_str().unwrap();
+    let prefix = "md patch doc.md replace-section --target REF --from - --literal -i <<'MD'";
+    let start = reference.find(prefix).expect("published stdin example");
+    let end = reference[start..].find("\nMD\n").unwrap() + start + 4;
+    let example = &reference[start..end];
+    let observation = value(md(
+        &root,
+        &["read", "doc.md", "--section", "Heading", "--refs"],
+    ));
+    let payload = "Literal $MD_EXAMPLE_VALUE and `printf expanded`.";
+    let script = example
+        .replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1)
+        .replace(" REF ", " \"$MD_EXAMPLE_REF\" ")
+        .replace("New content.", payload);
+    let output = Command::new("/bin/bash")
+        .current_dir(&root)
+        .env_remove("MD_USAGE_LOG")
+        .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+        .env("MD_EXAMPLE_REF", observation["ref"].as_str().unwrap())
+        .env("MD_EXAMPLE_VALUE", "must-not-expand")
+        .args(["--noprofile", "--norc", "-c", &script])
+        .output()
+        .unwrap();
+    let receipts = value(output);
+    assert_eq!(receipts[0]["outcome"]["disposition"], "replaced");
+    let expected = format!("# Heading\n\n{payload}\n\n# Last\n\nkeep\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+    let stale = md(
+        &root,
+        &[
+            "read",
+            "doc.md",
+            "--ref",
+            observation["ref"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(stale.status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+    assert!(!root.join("replacement.md").exists());
+}
+
+#[test]
 fn schema_agent_reference_is_usable_without_snapshot_files() {
     let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
     let schema = value(md(&root, &["schema"]));
