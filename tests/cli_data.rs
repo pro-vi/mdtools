@@ -471,3 +471,54 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         assert!(!value(output).as_array().unwrap().is_empty());
     }
 }
+
+#[test]
+fn known_section_guidance_uses_one_targeted_observation() {
+    let source = "# Parent\n\nkeep before\n\n## Change\n\nold\n\n## Other\n\nkeep after\n";
+    let root = fixture(source);
+    let schema = value(md(&root, &["schema"]));
+    let guidance = schema["agent_reference"].as_str().unwrap();
+    let selected_first = guidance
+        .find("When the exact heading is known, start with md read FILE --section HEADING")
+        .expect("known sections should be read directly");
+    assert!(guidance.contains("for an edit, add --refs to that same read"));
+    let whole_fallback = guidance
+        .find("Read the whole document with md read FILE when broader context is needed")
+        .expect("retain whole-document context when needed");
+    assert!(selected_first < whole_fallback);
+    assert!(guidance.contains("md outline FILE or md query FILE --kind section"));
+
+    let args = ["read", "doc.md", "--section", "Change", "--refs"];
+    let first = value(md(&root, &args));
+    assert_eq!(first["content"], "## Change\n\nold\n\n");
+    value(md(&root, &["read", "doc.md", "--refs"]));
+    assert_eq!(value(md(&root, &args)), first);
+    std::fs::write(root.join("replacement.md"), "## Change\n\nnew\n\n").unwrap();
+    let edit_args = [
+        "patch",
+        "doc.md",
+        "replace-section",
+        "--target",
+        first["ref"].as_str().unwrap(),
+        "--from",
+        "replacement.md",
+        "--literal",
+        "-i",
+    ];
+    let edited = md(&root, &edit_args);
+    assert!(
+        edited.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let expected = source.replace("\nold\n", "\nnew\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+    assert_eq!(md(&root, &edit_args).status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+}
