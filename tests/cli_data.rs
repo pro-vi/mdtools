@@ -471,3 +471,57 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
         assert!(!value(output).as_array().unwrap().is_empty());
     }
 }
+
+#[test]
+fn schema_reference_shows_guarded_shell_capture() {
+    let root = fixture("# Config\n\nold\n\n# Last\n\nkeep\n");
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"].as_str().unwrap();
+    assert!(
+        reference.contains("When the replacement file is prepared and the exact section is known")
+    );
+    assert!(reference.contains("set -o pipefail"));
+    assert!(reference.contains("ref=$(md read doc.md --section Config --refs | jq -er '.ref') && md patch doc.md replace-section --target \"$ref\" --from replacement.md --literal -i"));
+    let observation = value(md(
+        &root,
+        &["read", "doc.md", "--section", "Config", "--refs"],
+    ));
+    std::fs::write(root.join("replacement.md"), "# Config\n\nnew\n\n").unwrap();
+    value(md(
+        &root,
+        &[
+            "patch",
+            "doc.md",
+            "replace-section",
+            "--target",
+            observation["ref"].as_str().unwrap(),
+            "--from",
+            "replacement.md",
+            "--literal",
+            "-i",
+        ],
+    ));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        "# Config\n\nnew\n\n# Last\n\nkeep\n"
+    );
+    assert_eq!(
+        md(
+            &root,
+            &[
+                "patch",
+                "doc.md",
+                "replace-section",
+                "--target",
+                observation["ref"].as_str().unwrap(),
+                "--from",
+                "replacement.md",
+                "--literal",
+                "-i"
+            ]
+        )
+        .status
+        .code(),
+        Some(4)
+    );
+}
