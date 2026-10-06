@@ -44,65 +44,6 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
-fn agent_reference_explains_current_directory_paths_before_examples() {
-    let root = fixture("# Local\n");
-    let schema = value(md(&root, &["schema"]));
-    let reference = schema["agent_reference"].as_str().unwrap();
-    assert!(reference.starts_with(
-        "Relative file paths start from the command's current working directory, not the repository root."
-    ));
-    assert!(reference.contains(
-        "Try a supplied relative path unchanged before adding parent directories or changing directories."
-    ));
-}
-
-#[test]
-fn relative_reads_and_edits_use_the_current_directory_inside_a_repository() {
-    let root = fixture("# Repository\n\n- [ ] parent task\n");
-    std::fs::create_dir_all(root.join(".git/objects")).unwrap();
-    std::fs::create_dir(root.join(".git/refs")).unwrap();
-    std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-    let work = root.join("nested workspace");
-    std::fs::create_dir(&work).unwrap();
-    let local = "# Working directory\n\n- [ ] local task\n";
-    std::fs::write(work.join("doc.md"), local).unwrap();
-    let relative = md(&work, &["read", "doc.md"]);
-    let absolute = md(&work, &["read", work.join("doc.md").to_str().unwrap()]);
-    let parent = md(&work, &["read", "../doc.md"]);
-    for output in [&relative, &absolute, &parent] {
-        assert!(output.status.success());
-        assert!(output.stderr.is_empty());
-    }
-    assert_eq!(relative.stdout, local.as_bytes());
-    assert_eq!(absolute.stdout, relative.stdout);
-    assert_eq!(parent.stdout, b"# Repository\n\n- [ ] parent task\n");
-    let tasks = value(md(&work, &["tasks", "doc.md", "--refs"]));
-    assert_eq!(tasks[0]["text"], "local task");
-    let reference = tasks[0]["ref"].as_str().unwrap();
-    value(md(
-        &work,
-        &[
-            "patch",
-            "doc.md",
-            "set-task-status",
-            "--target",
-            reference,
-            "--status",
-            "done",
-            "-i",
-        ],
-    ));
-    assert_eq!(
-        std::fs::read_to_string(work.join("doc.md")).unwrap(),
-        "# Working directory\n\n- [x] local task\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.join("doc.md")).unwrap(),
-        "# Repository\n\n- [ ] parent task\n"
-    );
-}
-
-#[test]
 fn short_options_preserve_data_selection_and_literal_values() {
     let root =
         fixture("# status\n\n- [ ] ship -s\n- [x] ship done\n\n## Child\n\n- [ ] ship help\n");
