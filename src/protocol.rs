@@ -21,7 +21,9 @@ pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and t
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 /// Concise executable examples for agents, published with the producer schema.
-pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
+pub const AGENT_REFERENCE: &str = r#"When the caller requests a JSON answer, the final response must be only that JSON value: no prose or Markdown fences.
+Printing JSON in a tool call does not submit it; include the requested value in your final response.
+Data reads already return JSON; no --json flag is needed:
 md tasks doc.md --status pending
 md links doc.md
 md frontmatter doc.md

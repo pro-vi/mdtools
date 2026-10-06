@@ -44,6 +44,18 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
+fn schema_reference_starts_with_conditional_final_answer_guidance() {
+    let root = fixture("# Example\n\n- [ ] Ship\n");
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"].as_str().unwrap();
+    assert!(reference.starts_with(concat!(
+        "When the caller requests a JSON answer, the final response must be only that JSON value: no prose or Markdown fences.\n",
+        "Printing JSON in a tool call does not submit it; include the requested value in your final response.\n",
+        "Data reads already return JSON; no --json flag is needed:\n"
+    )));
+}
+
+#[test]
 fn short_options_preserve_data_selection_and_literal_values() {
     let root =
         fixture("# status\n\n- [ ] ship -s\n- [x] ship done\n\n## Child\n\n- [ ] ship help\n");
