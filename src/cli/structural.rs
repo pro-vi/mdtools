@@ -81,31 +81,6 @@ fn parse_target_kind(value: &str) -> Result<TargetKind, serde::de::value::Error>
     serde::Deserialize::deserialize(serde::de::value::StrDeserializer::new(value))
 }
 
-pub(super) fn document_load_error(
-    error: mdtools::file::PersistenceError,
-    file: &Path,
-) -> CommandError {
-    let path_error = matches!(
-        &error,
-        mdtools::file::PersistenceError::Io(error)
-            if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)
-    );
-    let mut error = output::persistence_error(error);
-    if path_error {
-        error.message = format!("cannot read document {file:?}: {}", error.message);
-        if file.is_relative() {
-            let hint = match std::env::current_dir() {
-                Ok(directory) => format!(
-                    "Current directory: {directory:?}. Relative document paths start here, not at the repository root."
-                ),
-                Err(_) => "Relative document paths start from the command's current directory, not the repository root.".into(),
-            };
-            error = error.with_hint(hint);
-        }
-    }
-    error
-}
-
 #[derive(Args)]
 #[command(group = ArgGroup::new("patch_input").args(["patch", "from"]))]
 #[command(
@@ -133,8 +108,7 @@ pub fn run_map(
 ) -> Result<(), CommandError> {
     output.protect_inputs(&arguments.file, None);
     output.format(if json { "full_json" } else { "compact_json" });
-    let loaded = mdtools::file::load(&arguments.file)
-        .map_err(|error| document_load_error(error, &arguments.file))?;
+    let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
     if arguments.refs {
         let targets = loaded.document().map_with_references()?;
         return output.json(
@@ -217,7 +191,7 @@ pub fn run_read(
     } else {
         mdtools::file::load(&arguments.file)
     }
-    .map_err(|error| document_load_error(error, &arguments.file))?;
+    .map_err(output::persistence_error)?;
     let resolved = match (&query, &address, &arguments.reference) {
         (Some(query), None, None) => loaded
             .document()
@@ -325,8 +299,7 @@ pub fn run_query(
         )?,
     };
     output.query_kind(&query);
-    let loaded = mdtools::file::load(&arguments.file)
-        .map_err(|error| document_load_error(error, &arguments.file))?;
+    let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
     if arguments.refs {
         let results = loaded.document().query_with_references(&query)?;
         let overview = results
@@ -383,8 +356,7 @@ pub fn run_patch(
             .with_hint("md patch --help"))
         }
     };
-    let loaded = mdtools::file::load(&arguments.file)
-        .map_err(|error| document_load_error(error, &arguments.file))?;
+    let loaded = mdtools::file::load(&arguments.file).map_err(output::persistence_error)?;
     let patch = match raw_patch {
         Some(patch) => patch,
         None => arguments
