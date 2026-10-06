@@ -31,6 +31,8 @@ Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
 For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
+For a checkbox edit, combine filters and copy the chosen task's ref:
+md tasks doc.md --section Work --contains Ship --status pending --refs
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
 md patch doc.md insert-section --before REF --from new-section.md --literal -i

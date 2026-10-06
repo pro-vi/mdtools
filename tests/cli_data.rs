@@ -44,6 +44,57 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
+fn schema_task_edit_example_combines_filters_before_observation() {
+    let original =
+        "# Work\n\n- [ ] Ship\n- [x] Ship already\n- [ ] Other\n\n# Archive\n\n- [ ] Ship\n";
+    let root = fixture(original);
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"].as_str().unwrap();
+    let example = "md tasks doc.md --section Work --contains Ship --status pending --refs";
+    assert!(reference.lines().any(|line| line == example));
+    let output = Command::new("/bin/bash")
+        .current_dir(&root)
+        .env_remove("MD_USAGE_LOG")
+        .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
+        .args([
+            "--noprofile",
+            "--norc",
+            "-c",
+            &example.replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1),
+        ])
+        .output()
+        .unwrap();
+    let selected = value(output);
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["nearest_heading"], "Work");
+    assert_eq!(selected[0]["text"], "Ship");
+    assert_eq!(selected[0]["status"], "pending");
+    let observed = selected[0]["ref"].as_str().unwrap();
+    let arguments = [
+        "patch",
+        "doc.md",
+        "set-task-status",
+        "--target",
+        observed,
+        "--status",
+        "done",
+        "-i",
+    ];
+    assert_eq!(value(md(&root, &arguments)).as_array().unwrap().len(), 1);
+    let expected = original.replacen("- [ ] Ship", "- [x] Ship", 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+    let stale = md(&root, &arguments);
+    assert_eq!(stale.status.code(), Some(4));
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn short_options_preserve_data_selection_and_literal_values() {
     let root =
         fixture("# status\n\n- [ ] ship -s\n- [x] ship done\n\n## Child\n\n- [ ] ship help\n");
