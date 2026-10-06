@@ -34,9 +34,6 @@ For a section ref, run md read doc.md --section HEADING --refs. A whole-document
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
 md patch doc.md insert-section --before REF --from new-section.md --literal -i
-For short section payloads, use --text instead of --from to avoid a payload file:
-md patch doc.md replace-section --target REF --text $'# Config\n\nnew content\n\n' --literal -i
-md patch doc.md insert-section --before REF --text $'# Added\n\nnew content\n\n' --literal -i
 For insert-section, --before/--after add a sibling; --into appends a child. The ref selects an existing section, not the new heading.
 md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
 For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
