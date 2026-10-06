@@ -63,6 +63,15 @@ to the historical reporter. A missing dependency is reported using a fixed
 public module label. Child tracebacks and arbitrary exception text are not
 forwarded into accounting diagnostics.
 
+Historical reporter children have an explicit 300-second deadline. The two
+Git-export commands retain their 30-second deadlines, and inspection keeps its
+1 MiB bound per output stream. A child or export timeout reports only
+`report_replay_timeout`; accounting must hold with unknown available usage and
+no next-run allocation. Other producer inspections retain their 30-second
+default. Virtual slow-producer tests exercise completion inside the historical
+deadline and refusal beyond it without depending on machine load; export
+timeout tests cover both Git commands without exposing their captured text.
+
 `test_research_replay.py` covers current and historical controllers, every
 top-level report field, added fields, false controller claims and edited run
 identities. The Cargo boundary tests in `test_research.py` observe the actual

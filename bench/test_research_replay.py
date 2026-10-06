@@ -116,3 +116,58 @@ def test_dependency_diagnostic_uses_only_public_labels(module: object) -> None:
     error = research_replay.ReporterDependencyError(module)
     assert error.module == "unknown"
     assert str(error) == "isolated reporter missing module: unknown"
+
+
+@pytest.mark.parametrize("replay_case", [True], indirect=True, ids=["historical"])
+def test_historical_reporter_uses_longer_deadline(replay_case: dict,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    observed = []
+    def slow_producer(argv, *, timeout_seconds=30, output_limit=1024 * 1024):
+        # Virtual elapsed time makes this boundary test independent of host load.
+        observed.append((timeout_seconds, output_limit))
+        if 60 > timeout_seconds:
+            raise ValueError("producer inspection deadline exceeded")
+        return canonical_json(replay_case["report"]).encode()
+    monkeypatch.setattr(research_replay, "inspect_producer", slow_producer)
+    assert research_replay.replay_research(replay_case["root"]) == replay_case["report"]
+    assert observed == [(300, 1024 * 1024)]
+
+
+@pytest.mark.parametrize("replay_case", [True], indirect=True, ids=["historical"])
+def test_historical_reporter_timeout_is_bounded(replay_case: dict,
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    def slow_producer(argv, *, timeout_seconds=30, output_limit=1024 * 1024):
+        if 301 > timeout_seconds:
+            raise ValueError("producer inspection deadline exceeded")
+        pytest.fail("historical replay admitted a producer past its fixed deadline")
+    monkeypatch.setattr(research_replay, "inspect_producer", slow_producer)
+    monkeypatch.setattr(sys, "argv", ["research_replay", str(replay_case["root"])])
+    assert research_replay.main() == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"state": "invalid", "error": "report_replay_timeout"}
+    assert captured.err == ""
+    with pytest.raises(RecordIntegrityError, match="^report_replay_timeout$"):
+        research_replay.replay_research(replay_case["root"])
+
+
+@pytest.mark.parametrize("replay_case", [True], indirect=True, ids=["historical"])
+@pytest.mark.parametrize("command", ["ls-tree", "archive"])
+def test_historical_export_timeout_is_bounded(replay_case: dict, command: str,
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    execute = subprocess.run
+    observed = []
+    def timed_out(argv, **kwargs):
+        if list(argv[:2]) == ["git", command]:
+            observed.append(kwargs["timeout"])
+            raise subprocess.TimeoutExpired(["private-command-sentinel"], kwargs["timeout"],
+                output=b"private-output-sentinel", stderr=b"private-stderr-sentinel")
+        return execute(argv, **kwargs)
+    monkeypatch.setattr(research_replay.subprocess, "run", timed_out)
+    with pytest.raises(RecordIntegrityError, match="^report_replay_timeout$"):
+        research_replay.replay_research(replay_case["root"])
+    monkeypatch.setattr(sys, "argv", ["research_replay", str(replay_case["root"])])
+    assert research_replay.main() == 2
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"state": "invalid", "error": "report_replay_timeout"}
+    assert captured.err == ""
+    assert observed == [30, 30]

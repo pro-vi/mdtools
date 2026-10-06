@@ -20,6 +20,13 @@ from bench.trial_records import RecordIntegrityError, decode_record_json
 
 DEPENDENCY_MODULES = frozenset(("tomli", "markdown_it", "mdurl", "pytest", "exceptiongroup",
     "iniconfig", "packaging", "pluggy", "pygments", "typing_extensions"))
+HISTORICAL_REPORT_TIMEOUT_SECONDS = 300
+
+
+class ReporterTimeoutError(RecordIntegrityError):
+    """A fixed reason that never includes a child command or captured output."""
+    def __init__(self) -> None:
+        super().__init__("report_replay_timeout")
 
 
 class ReporterDependencyError(RecordIntegrityError):
@@ -67,7 +74,10 @@ def replay_research(root: Path) -> dict[str, object]:
         return research.report_research(root)
     with tempfile.TemporaryDirectory(prefix="mdtools_reporter_") as temporary:
         source = Path(temporary).resolve()
-        _export_reporter(spec, source)
+        try:
+            _export_reporter(spec, source)
+        except subprocess.TimeoutExpired:
+            raise ReporterTimeoutError() from None
         program = f"""import json, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -80,9 +90,12 @@ except ModuleNotFoundError as error:
     print(json.dumps({{'replay_error': 'missing_dependency', 'module': module}}))
 """
         try:
-            raw = inspect_producer([sys.executable, "-I", "-B", "-c", program, str(source), str(root)])
+            raw = inspect_producer([sys.executable, "-I", "-B", "-c", program, str(source), str(root)],
+                                   timeout_seconds=HISTORICAL_REPORT_TIMEOUT_SECONDS)
             report = decode_record_json(raw)
         except (OSError, ValueError) as error:
+            if isinstance(error, ValueError) and str(error) == "producer inspection deadline exceeded":
+                raise ReporterTimeoutError() from None
             raise RecordIntegrityError("frozen research reporter refused replay") from error
     if type(report) is dict and report.get("replay_error") == "missing_dependency":
         raise ReporterDependencyError(report.get("module"))
@@ -115,6 +128,9 @@ def main() -> int:
             report = verify_saved_report(args.root, saved, controller_sha256=args.controller_sha256)
         else:
             report = replay_research(args.root)
+    except ReporterTimeoutError:
+        print(canonical_json({"state": "invalid", "error": "report_replay_timeout"}))
+        return 2
     except ReporterDependencyError as error:
         print(canonical_json({"state": "invalid", "error": "missing_dependency", "module": error.module}))
         return 2
