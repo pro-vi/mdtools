@@ -43,6 +43,148 @@ fn value(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn document_input_commands(file: &str) -> Vec<Vec<&str>> {
+    vec![
+        vec!["read", file],
+        vec!["read", file, "--address", r#"{"kind":"frontmatter"}"#],
+        vec!["map", file],
+        vec!["query", file, "--kind", "section"],
+        vec!["tasks", file],
+        vec!["links", file],
+        vec!["outline", file],
+        vec!["tables", file],
+        vec!["frontmatter", file],
+        vec!["patch", file, "delete-section", "--target", "unused.json"],
+    ]
+}
+
+#[test]
+fn document_path_errors_include_relative_path_and_working_directory() {
+    let root = fixture("# Existing\n");
+    let cwd = root.canonicalize().unwrap();
+    for missing in ["absent.md", "missing 'quoted'\".md", "missing\nline.md"] {
+        for args in document_input_commands(missing) {
+            let plain = md(&root, &args);
+            assert_eq!(plain.status.code(), Some(5), "{args:?}");
+            assert!(plain.stdout.is_empty());
+            let error = String::from_utf8(plain.stderr).unwrap();
+            assert!(
+                error.contains(&format!("cannot read document {:?}", Path::new(missing))),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("Current directory: {cwd:?}")),
+                "{error}"
+            );
+            let mut args = args;
+            args.push("--json");
+            let json = md(&root, &args);
+            assert_eq!(json.status.code(), Some(5));
+            let envelope: Value = serde_json::from_slice(&json.stdout).unwrap();
+            assert_eq!(envelope["error"], "io");
+            assert_eq!(envelope["exit_code"], 5);
+            assert!(envelope["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{:?}", Path::new(missing))));
+            assert!(envelope["hint"]
+                .as_str()
+                .unwrap()
+                .contains("not at the repository root"));
+            assert!(!envelope["message"].as_str().unwrap().contains('\n'));
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        "# Existing\n"
+    );
+}
+
+#[test]
+fn document_path_errors_keep_absolute_paths_and_content_errors_distinct() {
+    let root = fixture("# Existing\n");
+    let missing = root.join("absent.md");
+    for mut args in document_input_commands(missing.to_str().unwrap()) {
+        args.push("--json");
+        let output = md(&root, &args);
+        assert_eq!(output.status.code(), Some(5));
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{missing:?}")));
+        if args[0] == "patch" {
+            assert_eq!(error["hint"], "md patch FILE delete-section --help");
+        } else {
+            assert!(error["hint"].is_null());
+        }
+    }
+    std::fs::write(root.join("invalid.md"), [0xff]).unwrap();
+    for args in [
+        vec!["read", "invalid.md", "--json"],
+        vec![
+            "read",
+            "doc.md",
+            "--save-snapshot",
+            "absent-dir/snapshot.json",
+            "--json",
+        ],
+    ] {
+        let output = md(&root, &args);
+        assert_eq!(output.status.code(), Some(5));
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["error"], "io");
+        assert!(error["hint"].is_null());
+        assert!(!error["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read document"));
+    }
+    std::fs::write(root.join("bad-frontmatter.md"), "---\nkey: [\n---\n").unwrap();
+    let output = md(&root, &["frontmatter", "bad-frontmatter.md", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["error"], "parse");
+    assert!(error["hint"].is_null());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn document_path_permission_denials_preserve_io_status_and_add_context() {
+    let root = fixture("# Existing\n\n- [ ] task\n");
+    assert!(md(&root, &["read", "doc.md"]).status.success());
+    let file = root.join("doc.md").canonicalize().unwrap();
+    let profile = format!(
+        "(version 1)(allow default)(deny file-read-data (literal {}))",
+        serde_json::to_string(file.to_str().unwrap()).unwrap()
+    );
+    for mut args in document_input_commands("doc.md") {
+        args.push("--json");
+        let output = Command::new("/usr/bin/sandbox-exec")
+            .current_dir(&root)
+            .env_remove("MD_USAGE_LOG")
+            .args(["-p", &profile, env!("CARGO_BIN_EXE_md")])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(5), "{args:?}");
+        let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(error["error"], "io");
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read document \"doc.md\""));
+        assert!(error["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Current directory:"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# Existing\n\n- [ ] task\n"
+    );
+}
+
 #[test]
 fn short_options_preserve_data_selection_and_literal_values() {
     let root =

@@ -5,7 +5,7 @@ use mdtools::data;
 use mdtools::TaskStatus;
 
 use crate::errors::CommandError;
-use crate::output::{self, Output};
+use crate::output::Output;
 
 #[derive(Args)]
 pub struct DataArgs {
@@ -51,7 +51,8 @@ fn parse_status(value: &str) -> Result<TaskStatus, serde::de::value::Error> {
 pub fn run_tasks(args: &TasksArgs, output: &mut Output) -> Result<(), CommandError> {
     output.protect_inputs(&args.data.file, None);
     output.format("data_json");
-    let loaded = mdtools::file::load(&args.data.file).map_err(output::persistence_error)?;
+    let loaded = mdtools::file::load(&args.data.file)
+        .map_err(|error| super::structural::document_load_error(error, &args.data.file))?;
     output.json(&data::tasks(
         loaded.document(),
         args.status,
@@ -64,21 +65,24 @@ pub fn run_tasks(args: &TasksArgs, output: &mut Output) -> Result<(), CommandErr
 pub fn run_links(args: &DataArgs, output: &mut Output) -> Result<(), CommandError> {
     output.protect_inputs(&args.file, None);
     output.format("data_json");
-    let loaded = mdtools::file::load(&args.file).map_err(output::persistence_error)?;
+    let loaded = mdtools::file::load(&args.file)
+        .map_err(|error| super::structural::document_load_error(error, &args.file))?;
     output.json(&data::links(loaded.document(), args.refs)?)
 }
 
 pub fn run_outline(args: &DataArgs, output: &mut Output) -> Result<(), CommandError> {
     output.protect_inputs(&args.file, None);
     output.format("data_json");
-    let loaded = mdtools::file::load(&args.file).map_err(output::persistence_error)?;
+    let loaded = mdtools::file::load(&args.file)
+        .map_err(|error| super::structural::document_load_error(error, &args.file))?;
     output.json(&data::outline(loaded.document(), args.refs)?)
 }
 
 pub fn run_tables(args: &TablesArgs, output: &mut Output) -> Result<(), CommandError> {
     output.protect_inputs(&args.data.file, None);
     output.format("data_json");
-    let loaded = mdtools::file::load(&args.data.file).map_err(output::persistence_error)?;
+    let loaded = mdtools::file::load(&args.data.file)
+        .map_err(|error| super::structural::document_load_error(error, &args.data.file))?;
     output.json(&data::tables(
         loaded.document(),
         args.section.as_deref(),
@@ -89,7 +93,7 @@ pub fn run_tables(args: &TablesArgs, output: &mut Output) -> Result<(), CommandE
 pub fn run_frontmatter(args: &DataArgs, output: &mut Output) -> Result<(), CommandError> {
     output.protect_inputs(&args.file, None);
     output.format("data_json");
-    let loaded =
-        mdtools::file::load_for_frontmatter_read(&args.file).map_err(output::persistence_error)?;
+    let loaded = mdtools::file::load_for_frontmatter_read(&args.file)
+        .map_err(|error| super::structural::document_load_error(error, &args.file))?;
     output.json(&data::frontmatter(loaded.document(), args.refs)?)
 }
