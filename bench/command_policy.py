@@ -352,7 +352,7 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     cargo = cargo.absolute()
     rustc = cargo.with_name("rustc")
     command = [str(cargo), "build", "--locked", "--release", "--bin", "md"]
-    build_env = {"PATH": f"{cargo.parent}:/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"}
+    build_env = {"PATH": f"{cargo.parent}:/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "CARGO_BUILD_JOBS": "1"}
     build = {"argv": ["cargo", *command[1:]], "environment": "cleared; PATH toolchain/system, HOME normal home, LC_ALL C",
         "cargo": subprocess.run([str(cargo), "--version"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
         "rustc": subprocess.run([str(rustc), "-vV"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),

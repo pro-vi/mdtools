@@ -112,6 +112,9 @@ if sys.argv[1]=='fetch':
  marker=Path(__file__).with_name('fetch-exit')
  Path(__file__).with_name('fetch-invoked.json').write_text(json.dumps(sys.argv[1:]))
  raise SystemExit(int(marker.read_text()) if marker.exists() else 0)
+if sys.argv[1] in ('build','test'):
+ with Path(__file__).with_name('cargo-environments.jsonl').open('a') as stream:
+  stream.write(json.dumps({'action':sys.argv[1],'jobs':os.environ.get('CARGO_BUILD_JOBS')})+'\\n')
 if sys.argv[1]=='test':
  guide=Path('src/protocol.rs').read_text()
  if guide.startswith('test exit '):
@@ -241,6 +244,23 @@ def test_research_requires_explicit_grant_and_closed_proposal(research_case: dic
     with pytest.raises(RecordIntegrityError,match="explicit operator"):
         research.advance_research(case["root"],grant=None)
     assert not (case["root"]/"iterations/0001/canary/campaign").exists()
+
+
+@pytest.mark.parametrize("action,count", [("build", 2), ("test", 1)])
+def test_controller_cargo_children_receive_one_job(synthetic_execution: dict,
+        monkeypatch: pytest.MonkeyPatch, action: str, count: int) -> None:
+    case = synthetic_execution
+    monkeypatch.setenv("CARGO_BUILD_JOBS", "23")
+    research.initialize_research(case["spec"], case["grant"])
+    changed = candidate(case, "different producer guidance")
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": changed, "hypothesis": "Exercise producer preparation."}, grant=case["grant"])
+    research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    rows = [json.loads(line) for line in Path(case["spec"].cargo).with_name(
+        "cargo-environments.jsonl").read_text().splitlines()]
+    selected = [row for row in rows if row["action"] == action]
+    assert len(selected) == count
+    assert all(row["jobs"] == "1" for row in selected), selected
 
 
 def test_protected_source_rejection_consumes_a_slot_without_launch(research_case: dict) -> None:

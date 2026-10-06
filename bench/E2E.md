@@ -41,6 +41,34 @@ checked on macOS 26.4; it is a fixture guard, not a new security boundary for
 untrusted commands. The test controller and model CLI retain the outer network
 restriction, and Bash receives the production native profile.
 
+## Historical report replay
+
+`python -I bench/research_replay.py RUN` recomputes a research report without
+admitting proposals or starting trials. If the current controller identity
+differs, it exports the benchmark Python source from the run's recorded initial
+baseline commit and runs that reporter in an isolated interpreter. The original
+controller, harness, runtime, policy, grant and receipt checks still apply.
+A missing source commit or identity mismatch refuses replay; saved totals are
+never a fallback.
+
+To verify a saved report, supply `--saved-report REPORT.json` together with
+`--controller-sha256 DIGEST`. The claimed controller must match the run, and
+every saved field must equal the freshly replayed report. This is integrity
+checking within the existing trusted-local-operator model, not authentication
+against a writer who can replace the repository and all records.
+
+Use an interpreter with the locked benchmark requirements available under
+Python isolation (`-I`); packages present only in the user site are not visible
+to the historical reporter. A missing dependency is reported using a fixed
+public module label. Child tracebacks and arbitrary exception text are not
+forwarded into accounting diagnostics.
+
+`test_research_replay.py` covers current and historical controllers, every
+top-level report field, added fields, false controller claims and edited run
+identities. The Cargo boundary tests in `test_research.py` observe the actual
+toolchain child environment for release builds and candidate product tests;
+both must receive `CARGO_BUILD_JOBS=1` regardless of the parent's setting.
+
 ## Features
 
 ### Declared development pair

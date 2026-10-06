@@ -572,7 +572,7 @@ def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
     command = [spec.cargo, "test", "--locked", "--offline", "--all-targets"]
     source = Path(configs["assessment"].pin_root) / "candidate/source"
     checked = _run_product_check(command, source,
-        {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"})
+        {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "CARGO_BUILD_JOBS": "1"})
     artifacts = {}
     for name, payload in (("product-check.stdout", checked.stdout), ("product-check.stderr", checked.stderr)):
         _publish_bytes = directory / name
