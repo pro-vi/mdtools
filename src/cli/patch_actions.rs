@@ -75,13 +75,11 @@ pub enum PatchAction {
     DeleteBlock(TargetArgs),
     /// Replace a headed section, rebasing headings unless --literal is set.
     #[command(
-        after_help = "Example:\n  md read doc.md --section Config --refs\n  md patch doc.md replace-section --target REF --from replacement.md --literal -i\nCopy REF from the read. --literal preserves exact payload bytes; omit it for heading rebasing and boundary normalization. Saved snapshot paths also work. Use --text MARKDOWN instead of --from for an inline payload."
+        after_help = "Example:\n  md read doc.md --section Config --refs\n  md patch doc.md replace-section --target REF --from replacement.md --literal -i\nCopy REF from the read. --literal preserves exact payload bytes; omit it for heading rebasing and boundary normalization. Saved snapshot paths also work."
     )]
     ReplaceSection {
         #[command(flatten)]
-        target: TargetArgs,
-        #[command(flatten)]
-        payload: SectionPayloadArgs,
+        input: TargetPayloadArgs,
         #[arg(short = 'l', long)]
         literal: bool,
     },
@@ -135,7 +133,7 @@ pub enum PatchAction {
     /// Insert a section before/after a sibling, or append it inside a parent.
     #[command(group = ArgGroup::new("placement").required(true).args(["before", "after", "into"]))]
     #[command(
-        after_help = "Example:\n  md patch changelog.md insert-section --before anchor.json --from section.md -i\nSave anchor.json first with md read changelog.md --section 'v1.0' --save-snapshot anchor.json\n--before/--after create a sibling; --into appends a child. Headings rebase unless --literal is set. Use --text MARKDOWN instead of --from for an inline payload."
+        after_help = "Example:\n  md patch changelog.md insert-section --before anchor.json --from section.md -i\nSave anchor.json first with md read changelog.md --section 'v1.0' --save-snapshot anchor.json\n--before/--after create a sibling; --into appends a child. Headings rebase unless --literal is set."
     )]
     InsertSection {
         #[arg(short = 'b', long, value_name = "REF|SNAPSHOT")]
@@ -144,8 +142,9 @@ pub enum PatchAction {
         after: Option<PathBuf>,
         #[arg(short = 'I', long, value_name = "REF|SNAPSHOT")]
         into: Option<PathBuf>,
-        #[command(flatten)]
-        payload: SectionPayloadArgs,
+        /// Section Markdown, or '-' for stdin.
+        #[arg(short = 'f', long, value_name = "PATH")]
+        from: PathBuf,
         /// Preserve payload bytes instead of rebasing headings.
         #[arg(short = 'l', long)]
         literal: bool,
@@ -189,32 +188,6 @@ pub struct TargetPayloadArgs {
     /// Payload file, or '-' for stdin; see the action's required format.
     #[arg(short = 'f', long, value_name = "PATH")]
     from: PathBuf,
-}
-
-#[derive(Args)]
-#[group(required = true, multiple = false)]
-pub struct SectionPayloadArgs {
-    /// Section Markdown from a file, or '-' for stdin.
-    #[arg(short = 'f', long, value_name = "PATH")]
-    from: Option<PathBuf>,
-    /// Inline Markdown; pass actual newlines, not backslash-n escapes.
-    #[arg(long, value_name = "MARKDOWN")]
-    text: Option<String>,
-}
-
-impl SectionPayloadArgs {
-    fn fragment(&self, literal: bool) -> Result<SectionFragment, CommandError> {
-        let markdown = match (&self.from, &self.text) {
-            (Some(path), None) => output::read_content(Some(path))?,
-            (None, Some(text)) => text.clone(),
-            _ => unreachable!("clap requires exactly one section payload source"),
-        };
-        Ok(if literal {
-            SectionFragment::Literal { markdown }
-        } else {
-            SectionFragment::Semantic { markdown }
-        })
-    }
 }
 
 #[derive(Args)]
@@ -317,6 +290,15 @@ fn target_patch(
     })
 }
 
+fn section_fragment(from: &Path, literal: bool) -> Result<SectionFragment, CommandError> {
+    let markdown = output::read_content(Some(from))?;
+    Ok(if literal {
+        SectionFragment::Literal { markdown }
+    } else {
+        SectionFragment::Semantic { markdown }
+    })
+}
+
 fn parse_status(value: &str) -> Result<TaskStatus, serde::de::value::Error> {
     serde::Deserialize::deserialize(serde::de::value::StrDeserializer::new(value))
 }
@@ -376,22 +358,13 @@ impl PatchAction {
             Self::ReplaceBlock(input)
             | Self::ReplacePreamble(input)
             | Self::ReplaceTableRow(input)
+            | Self::ReplaceSection { input, .. }
             | Self::InsertTableRow { input, .. } => {
                 vec![
                     ActionInput::Observation(input.target.target.as_path()),
                     ActionInput::Payload(input.from.as_path()),
                 ]
             }
-            Self::ReplaceSection {
-                target, payload, ..
-            } => std::iter::once(ActionInput::Observation(target.target.as_path()))
-                .chain(
-                    payload
-                        .from
-                        .iter()
-                        .map(|path| ActionInput::Payload(path.as_path())),
-                )
-                .collect(),
             Self::DeleteBlock(input) | Self::DeleteSection(input) | Self::DeleteTableRow(input) => {
                 vec![ActionInput::Observation(input.target.as_path())]
             }
@@ -413,7 +386,7 @@ impl PatchAction {
                 before,
                 after,
                 into,
-                payload,
+                from,
                 ..
             } => before
                 .iter()
@@ -421,12 +394,7 @@ impl PatchAction {
                 .chain(into)
                 .map(PathBuf::as_path)
                 .map(ActionInput::Observation)
-                .chain(
-                    payload
-                        .from
-                        .iter()
-                        .map(|path| ActionInput::Payload(path.as_path())),
-                )
+                .chain(std::iter::once(ActionInput::Payload(from.as_path())))
                 .collect(),
         }
     }
@@ -579,16 +547,14 @@ impl PatchAction {
                     target: ReplaceBlockTarget::try_from(s)?,
                 })
             }),
-            Self::ReplaceSection {
-                target,
-                payload,
-                literal,
-            } => target_patch(&target.target, document, |s| {
-                Ok(PatchOp::ReplaceSection {
-                    target: HeadingPatchTarget::try_from(s)?,
-                    fragment: payload.fragment(*literal)?,
+            Self::ReplaceSection { input, literal } => {
+                target_patch(&input.target.target, document, |s| {
+                    Ok(PatchOp::ReplaceSection {
+                        target: HeadingPatchTarget::try_from(s)?,
+                        fragment: section_fragment(&input.from, *literal)?,
+                    })
                 })
-            }),
+            }
             Self::DeleteSection(input) => target_patch(&input.target, document, |s| {
                 Ok(PatchOp::DeleteSection {
                     target: SectionPatchTarget::try_from(s)?,
@@ -657,7 +623,7 @@ impl PatchAction {
                 before,
                 after,
                 into,
-                payload,
+                from,
                 literal,
             } => {
                 let anchor = before
@@ -666,7 +632,12 @@ impl PatchAction {
                     .or(into.as_ref())
                     .expect("clap requires one insertion placement");
                 let observed = snapshot(anchor, document)?;
-                let fragment = payload.fragment(*literal)?;
+                let markdown = output::read_content(Some(from))?;
+                let fragment = if *literal {
+                    SectionFragment::Literal { markdown }
+                } else {
+                    SectionFragment::Semantic { markdown }
+                };
                 let operation = if into.is_some() {
                     PatchOp::InsertSection {
                         target: SectionInsertionTarget::try_from(&observed)?,
