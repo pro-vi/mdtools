@@ -503,12 +503,15 @@ def _prefetch_dependencies(spec: ResearchSpec) -> None:
         raise RecordIntegrityError("dependency manifest changed during preflight")
 
 
+PRODUCT_CHECK_TIMEOUT_SECONDS = 28800
+
+
 def _run_product_check(command: list[str], source: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
     """Own Cargo and its descendants, including on timeout or interruption."""
     with subprocess.Popen(command, cwd=source, env=environment, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
         try:
-            stdout, stderr = process.communicate(timeout=600)
+            stdout, stderr = process.communicate(timeout=PRODUCT_CHECK_TIMEOUT_SECONDS)
             return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         finally:
             try:

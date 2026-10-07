@@ -415,6 +415,11 @@ class ExampleRecord(TypedDict):
     live_isolation_verified: bool
 
 
+CLI_REPLAY_TIMEOUT_SECONDS = 1800
+SOURCE_GIT_TIMEOUT_SECONDS = 1800
+STARTUP_REAP_TIMEOUT_SECONDS = 300
+
+
 def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
                  stdin: bytes, output: Path, measure: bool = False, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> CliInvocation:
     verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
@@ -425,7 +430,7 @@ def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
     if measure:
         env.update(MD_USAGE_LOG=str(usage_path), MD_USAGE_CALLER="benchmark")
     completed = subprocess.run(effective, cwd=cwd, input=stdin, env=env,
-        capture_output=True, timeout=30)
+        capture_output=True, timeout=CLI_REPLAY_TIMEOUT_SECONDS)
     streams: dict[str, StreamCapture] = {}
     for name, payload in (("stdout", completed.stdout), ("stderr", completed.stderr)):
         _write_private(output / f"{name}.bin", payload)
@@ -1315,7 +1320,7 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
                     state = process_state(process.pid)
                     if state is None:
                         _stop_owned_group(process)
-                        process.wait(timeout=5)
+                        process.wait(timeout=STARTUP_REAP_TIMEOUT_SECONDS)
                         raise ContainmentError("Claude exited before ownership registration")
                     owned = OwnedShells(boundary.registry, state.identity)
                 captured = capture_process(process, prompt=prompt.encode(), timeout_seconds=timeout_seconds,
@@ -1730,7 +1735,8 @@ def offline_campaign(results_dir: Path, pin_root: Path, *, stop_after: int | Non
 
 
 def _core_git(source: Path, *arguments: str) -> bytes:
-    completed = subprocess.run(["git", *arguments], cwd=source, capture_output=True, timeout=30)
+    completed = subprocess.run(["git", *arguments], cwd=source, capture_output=True,
+                               timeout=SOURCE_GIT_TIMEOUT_SECONDS)
     if completed.returncode != 0:
         raise RecordIntegrityError("core source Git identity check failed")
     return completed.stdout

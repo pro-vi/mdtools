@@ -117,6 +117,9 @@ def _session_members(sessions: set[int]) -> list[ProcessState]:
     return members
 
 
+OWNED_PROCESS_STOP_TIMEOUT_SECONDS = 300
+
+
 class OwnedShells:
     """Close launch admission and stop only the parent and registered sessions.
 
@@ -163,7 +166,7 @@ The native profile denies signals to other processes; cleanup is controller-owne
             records = self.registrations()
         roots = [self.owner, *(ProcessIdentity(**raw['identity']) for raw in records)]
         sessions = {identity.pid for identity in roots}
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + OWNED_PROCESS_STOP_TIMEOUT_SECONDS
         while True:
             # A reused root PID is not ownership, even if no descendants remain.
             for identity in roots:

@@ -76,7 +76,13 @@ def _stop_owned_group(process: subprocess.Popen[bytes]) -> None:
             raise
 
 
-def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = 30,
+PRODUCER_INSPECTION_TIMEOUT_SECONDS = 1800
+RUNNER_METADATA_TIMEOUT_SECONDS = 1800
+RELEASE_BUILD_TIMEOUT_SECONDS = 14400
+PROCESS_REAP_TIMEOUT_SECONDS = 300
+
+
+def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_INSPECTION_TIMEOUT_SECONDS,
                      output_limit: int = 1024 * 1024) -> bytes:
     """Read bounded metadata on the trusted host, without changing its bytes."""
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
@@ -363,7 +369,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         if type(package) is not dict or type(package.get("version")) is not str or not package["version"]:
             raise ValueError("development producer requires explicit package version")
         build["package_version"] = package["version"]
-    completed = subprocess.run(command, cwd=source, env=build_env, capture_output=True, timeout=600)
+    completed = subprocess.run(command, cwd=source, env=build_env, capture_output=True,
+                               timeout=RELEASE_BUILD_TIMEOUT_SECONDS)
     _write_pin_file(output / "build.stdout", completed.stdout)
     _write_pin_file(output / "build.stderr", completed.stderr)
     if completed.returncode != 0:
@@ -640,7 +647,7 @@ Constructing/verifying this configuration neither reads auth nor calls a model.
             raise ValueError("preserved Claude binary changed; no fallback")
         self.provenance_locators()
         version = subprocess.run([self.executable, "--version"], env={"PATH": "/usr/bin:/bin", "DISABLE_AUTOUPDATER": "1"},
-            capture_output=True, check=True, timeout=10).stdout.decode().strip()
+            capture_output=True, check=True, timeout=RUNNER_METADATA_TIMEOUT_SECONDS).stdout.decode().strip()
         if version != CLAUDE_VERSION + " (Claude Code)":
             raise ValueError("preserved Claude version mismatch")
 
@@ -675,7 +682,7 @@ can disappear; its saved path is provenance, not a fallback or a read target.
         """Check the environment the model process will actually receive."""
         try:
             result = subprocess.run([self.executable, "auth", "status", "--json"],
-                env=environment, capture_output=True, check=True, timeout=15)
+                env=environment, capture_output=True, check=True, timeout=RUNNER_METADATA_TIMEOUT_SECONDS)
             state = json.loads(result.stdout)
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ValueError("Max subscription authentication could not be verified") from None
@@ -766,7 +773,7 @@ never inspects the inherited environment, even if live auth exists there.
         return env
 
 
-NATIVE_WARMUP_TIMEOUT_SECONDS = 120
+NATIVE_WARMUP_TIMEOUT_SECONDS = 1800
 
 
 class NativeWarmupError(ValueError):
@@ -787,7 +794,7 @@ def _warm_native_launcher(launcher: Path, registry: Path) -> None:
         raise NativeWarmupError("native launcher warm-up timed out") from None
     finally:
         _stop_owned_group(process)
-        process.wait(timeout=5)
+        process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
     if code != 78 or {path.name for path in registry.iterdir()} != {".lock"}:
         raise NativeWarmupError("native launcher warm-up changed registration or exit status")
 

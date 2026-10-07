@@ -130,14 +130,14 @@ def test_historical_reporter_uses_longer_deadline(replay_case: dict,
         return canonical_json(replay_case["report"]).encode()
     monkeypatch.setattr(research_replay, "inspect_producer", slow_producer)
     assert research_replay.replay_research(replay_case["root"]) == replay_case["report"]
-    assert observed == [(300, 1024 * 1024)]
+    assert observed == [(3600, 1024 * 1024)]
 
 
 @pytest.mark.parametrize("replay_case", [True], indirect=True, ids=["historical"])
 def test_historical_reporter_timeout_is_bounded(replay_case: dict,
         monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     def slow_producer(argv, *, timeout_seconds=30, output_limit=1024 * 1024):
-        if 301 > timeout_seconds:
+        if 3601 > timeout_seconds:
             raise ValueError("producer inspection deadline exceeded")
         pytest.fail("historical replay admitted a producer past its fixed deadline")
     monkeypatch.setattr(research_replay, "inspect_producer", slow_producer)
@@ -170,4 +170,4 @@ def test_historical_export_timeout_is_bounded(replay_case: dict, command: str,
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"state": "invalid", "error": "report_replay_timeout"}
     assert captured.err == ""
-    assert observed == [30, 30]
+    assert observed == [1800, 1800]

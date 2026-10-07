@@ -20,7 +20,8 @@ from bench.trial_records import RecordIntegrityError, decode_record_json
 
 DEPENDENCY_MODULES = frozenset(("tomli", "markdown_it", "mdurl", "pytest", "exceptiongroup",
     "iniconfig", "packaging", "pluggy", "pygments", "typing_extensions"))
-HISTORICAL_REPORT_TIMEOUT_SECONDS = 300
+HISTORICAL_REPORT_TIMEOUT_SECONDS = 3600
+REPORT_EXPORT_TIMEOUT_SECONDS = 1800
 
 
 class ReporterTimeoutError(RecordIntegrityError):
@@ -39,7 +40,7 @@ class ReporterDependencyError(RecordIntegrityError):
 def _export_reporter(spec: research.ResearchSpec, destination: Path) -> None:
     repository = Path(spec.product_root)
     listing = subprocess.run(["git", "ls-tree", "-z", spec.initial_baseline + ":bench"],
-        cwd=repository, capture_output=True, check=True, timeout=30).stdout
+        cwd=repository, capture_output=True, check=True, timeout=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
     paths = []
     for entry in listing.split(b"\0"):
         if not entry:
@@ -52,7 +53,7 @@ def _export_reporter(spec: research.ResearchSpec, destination: Path) -> None:
     if "bench/research.py" not in paths:
         raise RecordIntegrityError("recorded source has no research reporter")
     archive = subprocess.run(["git", "archive", spec.initial_baseline, "--", *paths],
-        cwd=repository, capture_output=True, check=True, timeout=30).stdout
+        cwd=repository, capture_output=True, check=True, timeout=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
         for member in bundle.getmembers():
             if member.isdir() and member.name == "bench":

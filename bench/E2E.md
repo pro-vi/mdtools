@@ -63,11 +63,11 @@ to the historical reporter. A missing dependency is reported using a fixed
 public module label. Child tracebacks and arbitrary exception text are not
 forwarded into accounting diagnostics.
 
-Historical reporter children have an explicit 300-second deadline. The two
-Git-export commands retain their 30-second deadlines, and inspection keeps its
+Historical reporter children have an explicit 3600-second deadline. The two
+Git-export commands have 1800-second deadlines, and inspection keeps its
 1 MiB bound per output stream. A child or export timeout reports only
 `report_replay_timeout`; accounting must hold with unknown available usage and
-no next-run allocation. Other producer inspections retain their 30-second
+no next-run allocation. Other producer inspections use an 1800-second
 default. Virtual slow-producer tests exercise completion inside the historical
 deadline and refusal beyond it without depending on machine load; export
 timeout tests cover both Git commands without exposing their captured text.
@@ -77,6 +77,35 @@ top-level report field, added fields, false controller claims and edited run
 identities. The Cargo boundary tests in `test_research.py` observe the actual
 toolchain child environment for release builds and candidate product tests;
 both must receive `CARGO_BUILD_JOBS=1` regardless of the parent's setting.
+
+## Maintenance hang limits
+
+These limits allow slow local preparation and cleanup. They do not change the
+trial timeout recorded in a campaign, its attempt/spend limits, or grading.
+Short test deadlines that deliberately inject faults remain short.
+
+| Operation | Deadline |
+| --- | ---: |
+| Producer metadata, runner version and subscription status | 1800 seconds |
+| Offline CLI capture and source Git inspection | 1800 seconds |
+| Native launcher warm-up | 1800 seconds |
+| Release build | 14400 seconds |
+| Dependency cache and product checks | 28800 seconds |
+| Historical reporter child | 3600 seconds |
+| Historical reporter Git export, each command | 1800 seconds |
+| Owned-session stop loop and bounded child reaps | 300 seconds |
+
+`test_hang_deadlines.py` checks the values at execution boundaries and injects
+expiry without waiting for the full duration. Existing replay tests check
+completion inside the reporter deadline and refusal beyond it. Timeout remains
+a failure; a longer limit grants no retry and admits no partial evidence.
+
+These are per-operation limits, not a whole-controller wall bound. Process
+creation, final reaps in producer/product-check context managers, registry locks,
+some metadata subprocesses, and same-identity in-process replay still have no
+application deadline. Preparation errors can return a hold without persisting
+its reason for report replay. A larger timeout does not repair these boundaries.
+The subscription check still reports a generic verification error on timeout.
 
 ## Features
 
@@ -166,7 +195,7 @@ both must receive `CARGO_BUILD_JOBS=1` regardless of the parent's setting.
   checks. Accounted turn/cost stops remain unsuccessful workflows, distinct
   from infrastructure errors.
 - **Launcher preparation:** the Claude Code 2.1.283 shell launcher runs once
-  with no arguments before an attempt start is published. Its 120-second
+  with no arguments before an attempt start is published. Its 1800-second
   warm-up must exit 78 without registration. Wrong exit, timeout, spawn failure
   or unexpected registration stops before provider spawn and removes only the
   fresh unstarted directory after process cleanup. The research controller
