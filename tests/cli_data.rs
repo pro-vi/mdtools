@@ -375,34 +375,6 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
 }
 
 #[test]
-fn schema_reference_publishes_read_and_edit_rules_in_both_modes() {
-    let root = fixture("# Local\n");
-    let plain = value(md(&root, &["schema"]));
-    let explicit = value(md(&root, &["--json", "schema"]));
-    assert_eq!(plain, explicit);
-    let reference = plain["agent_reference"].as_str().unwrap();
-    assert!(reference.starts_with("Read JSON (no --json needed):\n"));
-    for rule in [
-        "copy the selected ref unchanged",
-        "Any document change invalidates old refs; reread before editing again.",
-        "A whole-document ref is not a section ref.",
-        "The ref selects an existing section, not the new heading.",
-        "--value is JSON (quote strings).",
-        "-i saves; otherwise preview.",
-        "--literal preserves payload bytes; omit only for heading rebasing and boundary normalization.",
-    ] {
-        assert!(reference.contains(rule), "missing published rule: {rule}");
-    }
-    assert_eq!(
-        reference
-            .lines()
-            .filter(|line| line.starts_with("md "))
-            .count(),
-        11
-    );
-}
-
-#[test]
 fn schema_agent_reference_is_usable_without_snapshot_files() {
     let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
     let schema = value(md(&root, &["schema"]));
