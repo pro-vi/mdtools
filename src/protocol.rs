@@ -21,27 +21,27 @@ pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and t
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 /// Concise executable examples for agents, published with the producer schema.
-pub const AGENT_REFERENCE: &str = r#"Read JSON (no --json needed):
+pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
 md tasks doc.md --status pending
 md links doc.md
 md frontmatter doc.md
 md outline doc.md
 md tables doc.md
-Task fields: line, nearest_heading, text, status, depth. Filter with --contains TEXT or --section HEADING. Section names are exact; duplicates need an exact target.
-Markdown: md read FILE or md read FILE --section HEADING.
-Edits: read with --refs, then copy the selected ref unchanged; no evidence file. Any document change invalidates old refs; reread before editing again.
-Section ref: md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
+Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
+Read original Markdown with md read FILE, or md read FILE --section HEADING.
+For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
+For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
 md patch doc.md insert-section --before REF --from new-section.md --literal -i
-insert-section: --before/--after add a sibling; --into appends a child. The ref selects an existing section, not the new heading.
+For insert-section, --before/--after add a sibling; --into appends a child. The ref selects an existing section, not the new heading.
 md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
-set-frontmatter: use a container ref. --key parent.child is nested; --key-path '["literal.key"]' is literal. --value is JSON (quote strings).
--i saves; otherwise preview. --literal preserves payload bytes; omit only for heading rebasing and boundary normalization.
-Block/row refs:
+For set-frontmatter use a frontmatter container ref. --key parent.child selects nested fields; --key-path '["literal.key"]' selects a literal key. --value is JSON, including quotes for strings.
+--literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.
+Other operations: md patch --help, then md patch FILE ACTION --help. Find exact block or row refs with:
 md query doc.md --kind block --refs
 md query doc.md --kind table_row --refs
-More: md patch --help, then md patch FILE ACTION --help. Structural --json includes full protocol evidence; data reads do not need it."#;
+--json on structural commands exposes full protocol evidence, which ordinary data reads do not need."#;
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct CliCommandMetadata {
