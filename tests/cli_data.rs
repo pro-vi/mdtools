@@ -375,6 +375,19 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
 }
 
 #[test]
+fn schema_reference_starts_with_structured_data_commands() {
+    let root = fixture("# Guide\n");
+    let expected = "For tasks, links, headings, tables or frontmatter, start with the corresponding data command below. Use its parsed JSON fields instead of reconstructing Markdown records with shell text matching.\n";
+    for arguments in [vec!["schema"], vec!["--json", "schema"]] {
+        let schema = value(md(&root, &arguments));
+        let reference = schema["agent_reference"].as_str().unwrap();
+        assert!(reference.starts_with(expected));
+        assert!(reference[expected.len()..]
+            .starts_with("Data reads already return JSON; no --json flag is needed:"));
+    }
+}
+
+#[test]
 fn schema_agent_reference_is_usable_without_snapshot_files() {
     let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
     let schema = value(md(&root, &["schema"]));
