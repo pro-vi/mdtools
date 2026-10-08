@@ -21,8 +21,7 @@ pub const OUTLINE_SUMMARY: &str = "Read heading data: source lines, levels and t
 pub const TABLES_SUMMARY: &str = "Read table data: headers, alignments and rows";
 
 /// Concise executable examples for agents, published with the producer schema.
-pub const AGENT_REFERENCE: &str = r#"For tasks, links, headings, tables or frontmatter, start with the corresponding data command below. Use its parsed JSON fields instead of reconstructing Markdown records with shell text matching.
-Data reads already return JSON; no --json flag is needed:
+pub const AGENT_REFERENCE: &str = r#"Data reads already return JSON; no --json flag is needed:
 md tasks doc.md --status pending
 md links doc.md
 md frontmatter doc.md
