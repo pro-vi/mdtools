@@ -44,6 +44,21 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
+fn agent_reference_explains_edit_modes_before_edit_examples() {
+    let root = fixture("# Config\n\nold\n");
+    let schema = value(md(&root, &["schema"]));
+    let reference = schema["agent_reference"].as_str().unwrap();
+    let modes = "--literal preserves replacement bytes; omit it only when heading rebasing and boundary normalization are intended. -i saves the edit; omit it to preview.";
+    assert_eq!(reference.matches(modes).count(), 1);
+    assert!(
+        reference.find(modes).unwrap() < reference.find("For an edit, add --refs").unwrap(),
+        "publish edit-mode guidance before the edit workflow"
+    );
+    assert!(reference
+        .starts_with("Relative file paths start from the command's current working directory"));
+}
+
+#[test]
 fn agent_reference_explains_current_directory_paths_before_examples() {
     let root = fixture("# Local\n");
     let schema = value(md(&root, &["schema"]));
