@@ -36,9 +36,6 @@ For an edit, add --refs to the relevant data read or md read. Copy the selected 
 For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
 md patch doc.md set-task-status --target REF --status done -i
 md patch doc.md replace-section --target REF --from replacement.md --literal -i
-When the replacement file is prepared and the exact section is known, capture its ref and apply the edit in one Bash call without copying the ref through the conversation:
-set -o pipefail
-ref=$(md read doc.md --section Config --refs | jq -er '.ref') && md patch doc.md replace-section --target "$ref" --from replacement.md --literal -i
 md patch doc.md insert-section --before REF --from new-section.md --literal -i
 For insert-section, --before/--after add a sibling; --into appends a child. The ref selects an existing section, not the new heading.
 md patch doc.md set-frontmatter --target REF --key name --value '"Updated"' -i
