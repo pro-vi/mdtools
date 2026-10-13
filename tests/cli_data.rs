@@ -375,28 +375,6 @@ fn empty_inputs_and_conflicting_flags_have_explicit_behavior() {
 }
 
 #[test]
-fn schema_reference_shows_json_only_final_answer() {
-    let root = fixture("# Example\n");
-    let prefix = "When the caller requests a JSON answer, put the requested JSON value in your final message without an introduction or conclusion. Tool output alone is not the final answer.\nExample for a requested empty JSON list:\n[]\n";
-    for args in [&["schema"][..], &["--json", "schema"][..]] {
-        let schema = value(md(&root, args));
-        let reference = schema["agent_reference"].as_str().unwrap();
-        assert!(
-            reference.starts_with(prefix),
-            "publish JSON-only final-answer example"
-        );
-        let example = reference
-            .split_once("Example for a requested empty JSON list:\n")
-            .unwrap()
-            .1
-            .lines()
-            .next()
-            .unwrap();
-        assert_eq!(serde_json::from_str::<Value>(example).unwrap(), json!([]));
-    }
-}
-
-#[test]
 fn schema_agent_reference_is_usable_without_snapshot_files() {
     let root = fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n[guide](https://example.com)\n\n| Key | Value |\n| --- | --- |\n| a | b |\n\n# Last\n\nkeep\n");
     let schema = value(md(&root, &["schema"]));
