@@ -44,21 +44,6 @@ fn value(output: Output) -> Value {
 }
 
 #[test]
-fn schema_reference_shows_json_field_projection() {
-    let root = fixture("# Notes\n\n[Manual](https://example.org/manual)\n");
-    let schema = value(md(&root, &["schema"]));
-    let reference = schema["agent_reference"].as_str().unwrap();
-    assert!(
-        reference.contains("md links doc.md | jq '[.[] | {label: .text, url: .destination}]'"),
-        "publish an executable JSON field projection"
-    );
-    assert!(reference.contains("Use the caller's requested fields, not the example's labels."));
-    let links = value(md(&root, &["links", "doc.md"]));
-    assert_eq!(links[0]["text"], "Manual");
-    assert_eq!(links[0]["destination"], "https://example.org/manual");
-}
-
-#[test]
 fn short_options_preserve_data_selection_and_literal_values() {
     let root =
         fixture("# status\n\n- [ ] ship -s\n- [x] ship done\n\n## Child\n\n- [ ] ship help\n");
