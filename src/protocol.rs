@@ -27,6 +27,9 @@ md links doc.md
 md frontmatter doc.md
 md outline doc.md
 md tables doc.md
+Use jq to select and rename fields from this JSON output instead of re-parsing Markdown. For example:
+md links doc.md | jq '[.[] | {label: .text, url: .destination}]'
+Use the caller's requested fields, not the example's labels.
 Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
