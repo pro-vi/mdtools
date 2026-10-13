@@ -172,17 +172,23 @@ def test_timeout_stops_owned_descendant_and_preserves_unrelated_process(tmp_path
 def test_start_persisted_before_spawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     original = harness.subprocess.Popen
     starts = []
+    metadata_commands = []
     def spy(*args: object, **kwargs: object):
         store = harness.AttemptStore(tmp_path / "receipt")
         start, final = store.load()
         assert final is None
         assert (tmp_path / "receipt/events.jsonl").exists()
         assert start.reservation_usd is None and start.backend == "synthetic"
-        starts.append(start)
+        frozen_command = json.loads((tmp_path / "receipt/experiment.json").read_bytes())["command"]
+        if list(args[0]) == frozen_command:
+            starts.append(start)
+        else:
+            metadata_commands.append(list(args[0]))
         return original(*args, **kwargs)
     monkeypatch.setattr(harness.subprocess, "Popen", spy)
     offline_exercise(tmp_path / "receipt")
     assert len(starts) == 1
+    assert all(command == ["/bin/ps", "-axo", "pid="] for command in metadata_commands)
 
 
 def test_completed_attempt_finalizes_once(tmp_path: Path) -> None:

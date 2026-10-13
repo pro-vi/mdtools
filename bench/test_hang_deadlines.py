@@ -50,10 +50,10 @@ def test_runner_metadata_timeout_refuses_operation(operation: str, monkeypatch: 
     monkeypatch.setattr(command_policy.ClaudeRunner, "provenance_locators", lambda self: {})
     observed = []
     def expired(argv, **kwargs):
-        observed.append(kwargs["timeout"])
-        assert kwargs["timeout"] == 1800
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-    monkeypatch.setattr(command_policy.subprocess, "run", expired)
+        observed.append(kwargs["timeout_seconds"])
+        assert kwargs["timeout_seconds"] == 1800
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout_seconds"])
+    monkeypatch.setattr(command_policy, "_metadata_command", expired)
     if operation == "version":
         with pytest.raises(subprocess.TimeoutExpired):
             runner.verify()
@@ -66,15 +66,15 @@ def test_runner_metadata_timeout_refuses_operation(operation: str, monkeypatch: 
 def test_release_build_deadline_refuses_pin(research_case: dict, tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     case = research_case
-    execute = subprocess.run
+    execute = command_policy.capture_command
     observed = []
     def expired(argv, **kwargs):
         if len(argv) > 1 and argv[1] == "build":
-            observed.append(kwargs["timeout"])
-            assert kwargs["timeout"] == 14400
-            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            observed.append(kwargs["timeout_seconds"])
+            assert kwargs["timeout_seconds"] == 14400
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout_seconds"])
         return execute(argv, **kwargs)
-    monkeypatch.setattr(command_policy.subprocess, "run", expired)
+    monkeypatch.setattr(command_policy, "capture_command", expired)
     destination = tmp_path / "expired-pin"
     with pytest.raises(subprocess.TimeoutExpired):
         command_policy.build_pinned_condition(case["source"], command_policy.CliCondition.BASELINE,
@@ -85,11 +85,16 @@ def test_release_build_deadline_refuses_pin(research_case: dict, tmp_path: Path,
 def test_product_check_deadline_refuses_success_and_stops_child(tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     observed = []
-    def expired(process, input=None, timeout=None):
+    spawn, capture = subprocess.Popen, research.capture_command
+    def tracked(*args, **kwargs):
+        process = spawn(*args, **kwargs)
         observed.append(process)
-        assert timeout == 28800
-        raise subprocess.TimeoutExpired(process.args, timeout)
-    monkeypatch.setattr(subprocess.Popen, "communicate", expired)
+        return process
+    def expired(argv, **kwargs):
+        assert kwargs["timeout_seconds"] == 28800
+        return capture(argv, **{**kwargs, "timeout_seconds": 0.1})
+    monkeypatch.setattr(subprocess, "Popen", tracked)
+    monkeypatch.setattr(research, "capture_command", expired)
     with pytest.raises(subprocess.TimeoutExpired):
         research._run_product_check([sys.executable, "-I", "-c", "import time; time.sleep(60)"], tmp_path, {})
     assert len(observed) == 1 and observed[0].poll() is not None
@@ -106,6 +111,7 @@ def test_launcher_wait_deadlines_refuse_completion(phase: str, tmp_path: Path,
             raise subprocess.TimeoutExpired(["synthetic-launcher"], timeout)
         return 78
     monkeypatch.setattr(command_policy.subprocess, "Popen", lambda *args, **kwargs: SimpleNamespace(wait=wait))
+    monkeypatch.setattr(command_policy, "wait_for_exit", lambda process, timeout_seconds: wait(timeout=timeout_seconds))
     monkeypatch.setattr(command_policy, "_stop_owned_group", lambda process: None)
     expected = command_policy.NativeWarmupError if phase == "warmup" else subprocess.TimeoutExpired
     with pytest.raises(expected):
@@ -118,10 +124,10 @@ def test_local_inspection_deadlines_fail_closed(operation: str, tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     observed = []
     def expired(argv, **kwargs):
-        observed.append(kwargs["timeout"])
-        assert kwargs["timeout"] == 1800
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-    monkeypatch.setattr(harness.subprocess, "run", expired)
+        observed.append(kwargs["timeout_seconds"])
+        assert kwargs["timeout_seconds"] == 1800
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout_seconds"])
+    monkeypatch.setattr(harness, "capture_command", expired)
     monkeypatch.setattr(harness, "verify_condition", lambda *args, **kwargs: ())
     with pytest.raises(subprocess.TimeoutExpired):
         if operation == "git":

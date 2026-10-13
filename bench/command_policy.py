@@ -5,6 +5,7 @@ PATH staging alone is not containment; the native boundary restricts execution.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from enum import Enum
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
@@ -16,11 +17,13 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import time
-from typing import Sequence
+from typing import Iterator, Sequence
 from typing import Mapping
 from types import MappingProxyType
+from time import monotonic as phase_clock
 import os
 import platform
 import re
@@ -34,6 +37,8 @@ except ModuleNotFoundError:
 from bench.manifest import (DEVELOPMENT_CONDITIONS, canonical_json, producer_bindings,
                             require_git_revision, sha256_file, sha256_text)
 from bench.trial_records import CliCondition, decode_record_json, record_dict
+from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
+    capture_command, child_exited, wait_for_exit, finish_cleanup, stop_group as _stop_owned_group)
 
 
 class ToolGuidance(str, Enum):
@@ -60,26 +65,50 @@ SOURCE_PINS = {
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
 
-def _stop_owned_group(process: subprocess.Popen[bytes]) -> None:
-    """Stop only the session/group created for this subprocess."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    except PermissionError:
-        # Ignore a permission failure only after confirming no live group member.
-        process.poll()
-        observed = subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,stat="], capture_output=True, check=True)
-        members = [line.split() for line in observed.stdout.splitlines()]
-        if any(len(columns) == 3 and columns[1] == str(process.pid).encode()
-               and not columns[2].startswith(b"Z") for columns in members):
-            raise
-
-
 PRODUCER_INSPECTION_TIMEOUT_SECONDS = 1800
 RUNNER_METADATA_TIMEOUT_SECONDS = 1800
 RELEASE_BUILD_TIMEOUT_SECONDS = 14400
 PROCESS_REAP_TIMEOUT_SECONDS = 300
+# Local metadata normally completes in seconds; allow half an hour under load.
+METADATA_TIMEOUT_SECONDS = 1800
+
+
+@contextmanager
+def closing_process_pipes(process: subprocess.Popen[bytes]) -> Iterator[subprocess.Popen[bytes]]:
+    """Close captured pipes without Popen.__exit__'s unbounded implicit wait.
+
+The caller owns termination and a finite reap; closing is not proof of exit.
+"""
+    try:
+        yield process
+    finally:
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def bounded_platform() -> str:
+    """Capture the same platform string with a finite bound around uname too."""
+    return inspect_producer([sys.executable, "-I", "-S", "-c",
+        "import platform; print(platform.platform())"],
+        timeout_seconds=METADATA_TIMEOUT_SECONDS).decode().strip()
+
+
+class ProducerInspectionTimeout(ValueError):
+    """Keep the established refusal while carrying only safe phase measurements."""
+
+    def __init__(self, timings: PhaseTimings) -> None:
+        super().__init__("producer inspection deadline exceeded")
+        self.timings = timings
+        self.phase = "producer_inspection"
+
+
+def _metadata_command(argv: Sequence[str], *, cwd=None, env=None,
+                      timeout_seconds: float = METADATA_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[bytes]:
+    result = capture_command(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, argv)
+    return result
 
 
 def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_INSPECTION_TIMEOUT_SECONDS,
@@ -91,8 +120,14 @@ def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_I
         raise ValueError("invalid producer inspection output limit")
     output: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     deadline = time.monotonic() + timeout_seconds
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env={"PATH": "/usr/bin:/bin"}, start_new_session=True) as process:
+    began = phase_clock()
+    timings = PhaseTimings()
+    outer_timeout = None
+    with closing_process_pipes(subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={"PATH": "/usr/bin:/bin"}, start_new_session=True)) as process:
+        timings.spawn_seconds = phase_clock() - began
+        drain_started = None
         try:
             if process.stdout is None or process.stderr is None:
                 raise ValueError("producer inspection requires output pipes")
@@ -103,28 +138,50 @@ def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_I
                 while selector.get_map():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise ValueError("producer inspection deadline exceeded")
-                    for selected, _ in selector.select(remaining):
+                        raise ProducerInspectionTimeout(timings)
+                    for selected, _ in selector.select(min(0.05, remaining)):
                         captured = output[selected.data]
                         chunk = os.read(selected.fd, min(65536, output_limit + 1 - len(captured)))
                         if not chunk:
                             selector.unregister(selected.fileobj)
                             continue
+                        if timings.first_byte_seconds is None:
+                            timings.first_byte_seconds = phase_clock() - began
                         captured.extend(chunk)
                         if len(captured) > output_limit:
                             raise ValueError(f"producer inspection {selected.data} exceeds {output_limit} bytes")
+                    if drain_started is None and child_exited(process):
+                        drain_started = phase_clock()
             try:
-                code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                wait_for_exit(process, timeout_seconds=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
-                raise ValueError("producer inspection deadline exceeded") from None
-            if code:
-                raise ValueError(f"producer inspection exited {code}")
-            return bytes(output["stdout"])
+                raise ProducerInspectionTimeout(timings) from None
+        except ControllerStepTimeout as error:
+            outer_timeout = error
+            error.timings = timings
+            raise
         finally:
+            timings.drain_seconds = None if drain_started is None else phase_clock() - drain_started
+            cleanup_started = phase_clock()
             try:
-                _stop_owned_group(process)
+                with finish_cleanup(timings):
+                    try:
+                        _stop_owned_group(process)
+                    finally:
+                        process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
+            except BaseException as error:
+                if not isinstance(error, ControllerStepTimeout):
+                    error.cleanup_fault = "step_cleanup_unverified"
+                error.timings = timings
+                if outer_timeout is not None:
+                    outer_timeout.cleanup_fault = "step_cleanup_unverified"
+                    raise outer_timeout from None
+                raise
             finally:
-                process.wait()
+                timings.cleanup_seconds = phase_clock() - cleanup_started
+        if process.returncode:
+            raise ValueError(f"producer inspection exited {process.returncode}")
+        return bytes(output["stdout"])
 
 
 @dataclass(frozen=True)
@@ -335,15 +392,14 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     if compact_source_commit is not None:
         require_git_revision(compact_source_commit)
     source_commit = selected_source(condition, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
-    resolved = subprocess.run(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo, capture_output=True, check=True).stdout.decode().strip()
+    resolved = _metadata_command(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo).stdout.decode().strip()
     if resolved != source_commit:
         raise ValueError("source selection is not the exact resolved commit")
     source_paths = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs") if condition == CliCondition.ORIGINAL_MD else ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
     if condition.value in DEVELOPMENT_CONDITIONS:
         source_paths = (*source_paths, "tests", "bench/inputs/t5_progress.md",
                         "bench/inputs/t19_scale.md", "bench/inputs/t21_frontmatter.md")
-    archive = subprocess.run(["git", "archive", source_commit, *source_paths],
-        cwd=repo, capture_output=True, check=True).stdout
+    archive = _metadata_command(["git", "archive", source_commit, *source_paths], cwd=repo).stdout
     output = output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     source = output / "source"
@@ -360,8 +416,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     command = [str(cargo), "build", "--locked", "--release", "--bin", "md"]
     build_env = {"PATH": f"{cargo.parent}:/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "CARGO_BUILD_JOBS": "1"}
     build = {"argv": ["cargo", *command[1:]], "environment": "cleared; PATH toolchain/system, HOME normal home, LC_ALL C",
-        "cargo": subprocess.run([str(cargo), "--version"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
-        "rustc": subprocess.run([str(rustc), "-vV"], env=build_env, capture_output=True, check=True).stdout.decode().strip(),
+        "cargo": _metadata_command([str(cargo), "--version"], env=build_env).stdout.decode().strip(),
+        "rustc": _metadata_command([str(rustc), "-vV"], env=build_env).stdout.decode().strip(),
         "source_commit": source_commit, "source_sha256": hashlib.sha256(archive).hexdigest(), "lock_sha256": sha256_file(source / "Cargo.lock")}
     if condition.value in DEVELOPMENT_CONDITIONS:
         metadata = tomllib.loads((source / "Cargo.toml").read_text())
@@ -369,8 +425,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         if type(package) is not dict or type(package.get("version")) is not str or not package["version"]:
             raise ValueError("development producer requires explicit package version")
         build["package_version"] = package["version"]
-    completed = subprocess.run(command, cwd=source, env=build_env, capture_output=True,
-                               timeout=RELEASE_BUILD_TIMEOUT_SECONDS)
+    completed = capture_command(command, cwd=source, env=build_env,
+                                timeout_seconds=RELEASE_BUILD_TIMEOUT_SECONDS)
     _write_pin_file(output / "build.stdout", completed.stdout)
     _write_pin_file(output / "build.stderr", completed.stderr)
     if completed.returncode != 0:
@@ -646,8 +702,8 @@ Constructing/verifying this configuration neither reads auth nor calls a model.
         if sha256_file(self.executable) != CLAUDE_SHA256:
             raise ValueError("preserved Claude binary changed; no fallback")
         self.provenance_locators()
-        version = subprocess.run([self.executable, "--version"], env={"PATH": "/usr/bin:/bin", "DISABLE_AUTOUPDATER": "1"},
-            capture_output=True, check=True, timeout=RUNNER_METADATA_TIMEOUT_SECONDS).stdout.decode().strip()
+        version = _metadata_command([self.executable, "--version"], env={"PATH": "/usr/bin:/bin", "DISABLE_AUTOUPDATER": "1"},
+            timeout_seconds=RUNNER_METADATA_TIMEOUT_SECONDS).stdout.decode().strip()
         if version != CLAUDE_VERSION + " (Claude Code)":
             raise ValueError("preserved Claude version mismatch")
 
@@ -681,9 +737,13 @@ can disappear; its saved path is provenance, not a fallback or a read target.
     def verify_subscription(self, environment: dict[str, str]) -> None:
         """Check the environment the model process will actually receive."""
         try:
-            result = subprocess.run([self.executable, "auth", "status", "--json"],
-                env=environment, capture_output=True, check=True, timeout=RUNNER_METADATA_TIMEOUT_SECONDS)
+            result = _metadata_command([self.executable, "auth", "status", "--json"],
+                env=environment, timeout_seconds=RUNNER_METADATA_TIMEOUT_SECONDS)
             state = json.loads(result.stdout)
+        except ProcessDeadline as error:
+            failure = ValueError("Max subscription authentication could not be verified: timeout")
+            failure.timings = error.timings
+            raise failure from None
         except (OSError, subprocess.SubprocessError, ValueError):
             raise ValueError("Max subscription authentication could not be verified") from None
         if (type(state) is not dict or state.get("loggedIn") is not True or
@@ -732,7 +792,7 @@ class NativeBoundary:
         object.__setattr__(self, "modes", MappingProxyType(dict(self.modes)))
 
     def verify(self) -> None:
-        if platform.platform() != self.platform_identity:
+        if bounded_platform() != self.platform_identity:
             raise ValueError("native platform identity changed")
         for name, expected in self.hashes.items():
             path = Path(name)
@@ -779,23 +839,51 @@ NATIVE_WARMUP_TIMEOUT_SECONDS = 1800
 class NativeWarmupError(ValueError):
     """Local launcher preparation failed after its owned process was stopped."""
 
+    def __init__(self, message: str, *, timed_out: bool = False, timings: PhaseTimings | None = None) -> None:
+        super().__init__(message)
+        self.reason_code = "native_launcher_warmup_timeout" if timed_out else "native_launcher_warmup_fault"
+        self.timings = timings
+
 
 def _warm_native_launcher(launcher: Path, registry: Path) -> None:
     # First execution precedes Claude Code 2.1.283's timed shell probes.
+    began = phase_clock()
+    timings = PhaseTimings()
+    outer_timeout = None
     try:
         process = subprocess.Popen([str(launcher)], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env={"PATH": "/usr/bin:/bin"}, start_new_session=True)
     except OSError:
         raise NativeWarmupError("native launcher warm-up could not start") from None
+    timings.spawn_seconds = phase_clock() - began
     try:
-        code = process.wait(timeout=NATIVE_WARMUP_TIMEOUT_SECONDS)
+        wait_for_exit(process, timeout_seconds=NATIVE_WARMUP_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
-        raise NativeWarmupError("native launcher warm-up timed out") from None
+        raise NativeWarmupError("native launcher warm-up timed out", timed_out=True, timings=timings) from None
+    except ControllerStepTimeout as error:
+        outer_timeout = error
+        error.timings = timings
+        raise
     finally:
-        _stop_owned_group(process)
-        process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
-    if code != 78 or {path.name for path in registry.iterdir()} != {".lock"}:
+        cleanup_started = phase_clock()
+        try:
+            with finish_cleanup(timings):
+                try:
+                    _stop_owned_group(process)
+                finally:
+                    process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
+        except BaseException as error:
+            if not isinstance(error, ControllerStepTimeout):
+                error.cleanup_fault = "step_cleanup_unverified"
+            error.timings = timings
+            if outer_timeout is not None:
+                outer_timeout.cleanup_fault = "step_cleanup_unverified"
+                raise outer_timeout from None
+            raise
+        finally:
+            timings.cleanup_seconds = phase_clock() - cleanup_started
+    if process.returncode != 78 or {path.name for path in registry.iterdir()} != {".lock"}:
         raise NativeWarmupError("native launcher warm-up changed registration or exit status")
 
 
@@ -841,7 +929,7 @@ the Bash sandbox without importing agent-writable or third-party Python code.
               workspace / "bin/md", *(Path(p) for p in toolkit.values())]
     boundary = NativeBoundary(workspace, launcher, control / "registry",
         {str(path): sha256_file(path) for path in assets},
-        {str(path): path.stat().st_mode & 0o777 for path in assets}, platform.platform())
+        {str(path): path.stat().st_mode & 0o777 for path in assets}, bounded_platform())
     boundary.verify()
     _write_pin_file(control / "boundary.json", canonical_json({"hashes": dict(boundary.hashes), "modes": dict(boundary.modes),
         "platform_identity": boundary.platform_identity, "profile_template_sha256":

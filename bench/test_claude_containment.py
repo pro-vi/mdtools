@@ -51,7 +51,15 @@ def synthetic_native_runner(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
     monkeypatch.setattr(ClaudeRunner, "provenance_locators", lambda self: {})
     monkeypatch.setattr(ClaudeRunner, "command", lambda self: argv)
     original = subprocess.Popen
+    observe_exit = command_policy.wait_for_exit
     case = {"runner": runner, "failure": None, "warmups": [], "provider_starts": [], "processes": []}
+    observed_warmups = set()
+
+    def checked_observation(process, *, timeout_seconds):
+        if any(process is owned for owned, _ in case["processes"]):
+            assert timeout_seconds == command_policy.NATIVE_WARMUP_TIMEOUT_SECONDS, "warm-up requires its own deadline"
+            observed_warmups.add(process)
+        return observe_exit(process, timeout_seconds=timeout_seconds)
 
     def spawn(command, **kwargs):
         if tuple(command) == tuple(argv):
@@ -88,13 +96,15 @@ def synthetic_native_runner(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
                 nonlocal first_wait
                 if first_wait:
                     first_wait = False
-                    assert not args and options.get("timeout") == command_policy.NATIVE_WARMUP_TIMEOUT_SECONDS, "warm-up requires its own deadline"
+                    assert process in observed_warmups, "warm-up exit must be observed before cleanup"
+                    assert not args and options.get("timeout") == command_policy.PROCESS_REAP_TIMEOUT_SECONDS, "cleanup requires its own deadline"
                 return wait(*args, **options)
             process.wait = checked_wait
             return process
         return original(command, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(command_policy, "wait_for_exit", checked_observation)
     yield case
     for process, identity in case["processes"]:
         observed = process_state(identity.pid)
@@ -372,7 +382,7 @@ def test_subscription_check_uses_exact_launch_environment(monkeypatch: pytest.Mo
         assert kwargs["env"] is environment
         return subprocess.CompletedProcess(argv, 0, json.dumps({"loggedIn": True,
             "authMethod": method, "subscriptionType": subscription}).encode(), b"")
-    monkeypatch.setattr(command_policy.subprocess, "run", status)
+    monkeypatch.setattr(command_policy, "_metadata_command", status)
     if accepted:
         runner.verify_subscription(environment)
     else:
@@ -390,7 +400,7 @@ def test_subscription_check_failure_does_not_echo_auth_payload(monkeypatch: pyte
         if failure == "nonzero":
             raise subprocess.CalledProcessError(1, argv, stderr=b"synthetic-private-payload")
         return subprocess.CompletedProcess(argv, 0, b"synthetic-private-payload" if failure == "malformed" else b"[]", b"")
-    monkeypatch.setattr(command_policy.subprocess, "run", status)
+    monkeypatch.setattr(command_policy, "_metadata_command", status)
     with pytest.raises(ValueError, match="Max subscription") as caught:
         runner.verify_subscription({"PATH": "/synthetic"})
     assert "synthetic-private-payload" not in str(caught.value)

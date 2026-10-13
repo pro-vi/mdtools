@@ -154,15 +154,15 @@ def test_historical_reporter_timeout_is_bounded(replay_case: dict,
 @pytest.mark.parametrize("command", ["ls-tree", "archive"])
 def test_historical_export_timeout_is_bounded(replay_case: dict, command: str,
         monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    execute = subprocess.run
+    execute = research_replay._metadata_command
     observed = []
     def timed_out(argv, **kwargs):
         if list(argv[:2]) == ["git", command]:
-            observed.append(kwargs["timeout"])
-            raise subprocess.TimeoutExpired(["private-command-sentinel"], kwargs["timeout"],
+            observed.append(kwargs["timeout_seconds"])
+            raise subprocess.TimeoutExpired(["private-command-sentinel"], kwargs["timeout_seconds"],
                 output=b"private-output-sentinel", stderr=b"private-stderr-sentinel")
         return execute(argv, **kwargs)
-    monkeypatch.setattr(research_replay.subprocess, "run", timed_out)
+    monkeypatch.setattr(research_replay, "_metadata_command", timed_out)
     with pytest.raises(RecordIntegrityError, match="^report_replay_timeout$"):
         research_replay.replay_research(replay_case["root"])
     monkeypatch.setattr(sys, "argv", ["research_replay", str(replay_case["root"])])

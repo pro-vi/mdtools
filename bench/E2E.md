@@ -94,18 +94,57 @@ Short test deadlines that deliberately inject faults remain short.
 | Historical reporter child | 3600 seconds |
 | Historical reporter Git export, each command | 1800 seconds |
 | Owned-session stop loop and bounded child reaps | 300 seconds |
+| Process inventory, registry acquisition, public-task projection, platform capture | 1800 seconds |
+| Trial pipe drain after forced execution stop | 300 seconds |
+| Controller preparation and advance, each | 172800 seconds |
 
 `test_hang_deadlines.py` checks the values at execution boundaries and injects
 expiry without waiting for the full duration. Existing replay tests check
 completion inside the reporter deadline and refusal beyond it. Timeout remains
 a failure; a longer limit grants no retry and admits no partial evidence.
 
-These are per-operation limits, not a whole-controller wall bound. Process
-creation, final reaps in producer/product-check context managers, registry locks,
-some metadata subprocesses, and same-identity in-process replay still have no
-application deadline. Preparation errors can return a hold without persisting
-its reason for report replay. A larger timeout does not repair these boundaries.
-The subscription check still reports a generic verification error on timeout.
+The controller uses a native main-thread deadline around preparation and advance.
+Nested deadlines cannot extend the enclosing step. Two days is an operating
+allowance for slow serialized work, not permission to extend a trial. Expiry
+unwinds the process owners, stops new owned descendants and uses finite cleanup
+waits. Reaps close pipes explicitly instead of entering an unbounded Popen exit.
+Process creation and uninterruptible kernel calls still depend on the operating
+system delivering cancellation; these are application bounds, not a hard real-time
+guarantee. Cleanup failure remains a fault, never proof that all children exited.
+
+Metadata uses a half-hour window to tolerate cold execution and scheduling delay.
+Child reaps and trial pipe draining after forced cleanup get separate five-minute
+windows; neither permits further trial work. Metadata capture keeps its original
+deadline while draining output after child exit. Replay through `research_replay.py` has a
+one-hour outer bound for both current and historical controllers. No expired
+operation retries or uses a cached report.
+
+New runs write immutable controller-step start and outcome records. Outcomes
+contain a fixed hold/reason code and failed phase, not exception text. An unfinished
+step also holds on replay. A saved fault prevents another advance or proposal;
+an explicit operator stop can continue unattempted schedule entries. Historical
+runs remain interpreted by their original, identity-checked controllers.
+
+An advance with no proposal asks for a proposal without recording a fault. Process
+capture keeps each group leader waitable until group cleanup finishes, preventing
+its PID from being reused during signaling. Completed cleanup is idempotent; an
+already reaped, untracked owner is refused without a signal. CPython 3.9.6 on
+macOS 26.7.1 needs the native `waitid` interface for this non-reaping observation;
+the structure follows macOS SDK 26.5. An outer timeout remains authoritative when
+inner cleanup also fails, and its saved outcome records cleanup uncertainty.
+
+On macOS 26.7.1, denied group signals use libproc's group-only inventory rather
+than starting a whole-host `ps` scan. The leader stays waitable. Query errors,
+malformed or possibly truncated data, a missing leader, and any live member
+refuse completion. Native buffers retain the one-MiB metadata inspection ceiling;
+the existing metadata deadline covers both query calls and member checks.
+
+Timeout diagnostics record spawn, first-byte, drain and cleanup durations without
+argv, environment or stream payloads. A null duration means that phase was not
+observed, not a zero duration. Trial timeouts remain ungraded with incomplete
+usage when no authoritative terminal receipt exists. Tests in
+`test_controller_bounds.py` exercise expired metadata, contested locks, held-open
+pipes, owned child cleanup, saved-hold replay and fixed diagnostic labels.
 
 ## Features
 
@@ -199,21 +238,19 @@ The subscription check still reports a generic verification error on timeout.
   warm-up must exit 78 without registration. Wrong exit, timeout, spawn failure
   or unexpected registration stops before provider spawn and removes only the
   fresh unstarted directory after process cleanup. The research controller
-  returns retry advice only for a typed warm-up fault whose dispatch admitted
-  no attempt and left no evidence fault. Two such faults allow another advance
-  with the same grant; the third holds with the inspect instruction and blocks
-  further dispatch. Immutable records bind the count to the iteration and
-  current admitted-attempt count, so it survives separate advance processes.
-  An admitted attempt begins a new count. This is controller behavior, not a
-  Goal-objective instruction.
+  saves a hold for the first fault. Later advance calls replay that hold without
+  warming up or spawning again, even when the local fault has disappeared.
+  The unstarted directory remains uncharged; a new run needs explicit authority.
+  Old reports keep their original controller's warm-up semantics rather than
+  being rewritten by this lifecycle change.
 - **Missing admission record:** other preparation errors can leave a directory
   without started.json. Campaign and research reporting keep working, expose
   missing_attempt_start, and block admission. The research report marks usage
   unknown; its totals cover only recorded starts/results. No start or usage is
   invented, and the directory stays for inspection. This includes hard process
   interruption and missing-start evidence even when a result file remains.
-  Both changes alter frozen identities: preparation/reporting changes the
-  harness identity and bounded retry changes the controller identity. A new
+  These changes alter frozen identities: preparation/reporting changes the
+  harness identity and persisted holds change the controller identity. A new
   run must freeze both; old measurements are not rewritten or reinterpreted.
 - **Cleanup:** stop only test-owned processes. Never use process-pattern kills
   or remove a shared workspace to recover a test.

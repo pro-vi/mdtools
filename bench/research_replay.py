@@ -13,7 +13,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bench import harness, research
-from bench.command_policy import inspect_producer
+from bench.command_policy import inspect_producer, _metadata_command
+from bench.process_lifecycle import ControllerStepTimeout, operation_deadline
 from bench.manifest import canonical_json, sha256_file
 from bench.trial_records import RecordIntegrityError, decode_record_json
 
@@ -39,8 +40,8 @@ class ReporterDependencyError(RecordIntegrityError):
 
 def _export_reporter(spec: research.ResearchSpec, destination: Path) -> None:
     repository = Path(spec.product_root)
-    listing = subprocess.run(["git", "ls-tree", "-z", spec.initial_baseline + ":bench"],
-        cwd=repository, capture_output=True, check=True, timeout=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
+    listing = _metadata_command(["git", "ls-tree", "-z", spec.initial_baseline + ":bench"],
+        cwd=repository, timeout_seconds=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
     paths = []
     for entry in listing.split(b"\0"):
         if not entry:
@@ -52,8 +53,8 @@ def _export_reporter(spec: research.ResearchSpec, destination: Path) -> None:
             paths.append("bench/" + name.decode("utf-8"))
     if "bench/research.py" not in paths:
         raise RecordIntegrityError("recorded source has no research reporter")
-    archive = subprocess.run(["git", "archive", spec.initial_baseline, "--", *paths],
-        cwd=repository, capture_output=True, check=True, timeout=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
+    archive = _metadata_command(["git", "archive", spec.initial_baseline, "--", *paths],
+        cwd=repository, timeout_seconds=REPORT_EXPORT_TIMEOUT_SECONDS).stdout
     with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
         for member in bundle.getmembers():
             if member.isdir() and member.name == "bench":
@@ -67,6 +68,14 @@ def _export_reporter(spec: research.ResearchSpec, destination: Path) -> None:
 
 def replay_research(root: Path) -> dict[str, object]:
     """Recompute receipts; never substitute a cached report or grant new authority."""
+    try:
+        with operation_deadline("report", HISTORICAL_REPORT_TIMEOUT_SECONDS):
+            return _replay_research(root)
+    except ControllerStepTimeout:
+        raise ReporterTimeoutError() from None
+
+
+def _replay_research(root: Path) -> dict[str, object]:
     with research._locked(root) as root:
         spec = research.load_research(root)
         research._audit_grant(root).assert_scope(spec)

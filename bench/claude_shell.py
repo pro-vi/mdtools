@@ -16,13 +16,24 @@ import json
 import os
 from pathlib import Path
 import signal
+import selectors
 import subprocess
 import sys
 import time
+from typing import BinaryIO
 
 
 class ContainmentError(RuntimeError):
     """Containment or exact process ownership could not be established."""
+
+    def __init__(self, message: str = 'containment failure') -> None:
+        super().__init__(message)
+        self.reason_code = {
+            'registry lock timeout': 'registry_lock_timeout',
+            'process enumeration timeout': 'process_enumeration_timeout',
+            'owned processes remain; preserve workspace': 'owned_process_stop_timeout',
+            'step cleanup timeout': 'step_cleanup_timeout',
+        }.get(message, 'containment_error')
 
 
 class _BsdInfo(ctypes.Structure):
@@ -100,9 +111,12 @@ def _signal_identity(identity: ProcessIdentity, sig: int) -> None:
 
 def _session_members(sessions: set[int]) -> list[ProcessState]:
     # Read fixed kernel metadata only, never commands or process environments.
-    listed = subprocess.run(['/bin/ps', '-axo', 'pid='], capture_output=True, check=True)
+    deadline = time.monotonic() + PROCESS_ENUMERATION_TIMEOUT_SECONDS
+    listed = _process_ids()
     members = []
-    for token in listed.stdout.split():
+    for token in listed.split():
+        if time.monotonic() >= deadline:
+            raise ContainmentError('process enumeration timeout')
         pid = int(token)
         if pid < 2:
             continue
@@ -118,6 +132,80 @@ def _session_members(sessions: set[int]) -> list[ProcessState]:
 
 
 OWNED_PROCESS_STOP_TIMEOUT_SECONDS = 300
+# Registry contention and kernel inventory are metadata, not trial execution.
+# Half an hour permits a heavily delayed controller without waiting forever.
+REGISTRY_LOCK_TIMEOUT_SECONDS = 1800
+PROCESS_ENUMERATION_TIMEOUT_SECONDS = 1800
+
+
+def _process_ids() -> bytes:
+    """Bound ps capture and reap; the copied launcher remains stdlib-only."""
+    began = time.monotonic()
+    timings = {'spawn_seconds': None, 'first_byte_seconds': None,
+               'drain_seconds': None, 'cleanup_seconds': None}
+    process = subprocess.Popen(['/bin/ps', '-axo', 'pid='], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    timings['spawn_seconds'] = time.monotonic() - began
+    deadline = began + PROCESS_ENUMERATION_TIMEOUT_SECONDS
+    output = bytearray()
+    drain_started = None
+    try:
+        os.set_blocking(process.stdout.fileno(), False)
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired([], PROCESS_ENUMERATION_TIMEOUT_SECONDS)
+                for selected, _ in selector.select(min(0.05, remaining)):
+                    chunk = os.read(selected.fd, 65536)
+                    if not chunk:
+                        selector.unregister(selected.fileobj)
+                        continue
+                    if timings['first_byte_seconds'] is None:
+                        timings['first_byte_seconds'] = time.monotonic() - began
+                    output.extend(chunk)
+                if drain_started is None and process.poll() is not None:
+                    drain_started = time.monotonic()
+        code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        if code:
+            raise ContainmentError('process enumeration failed')
+        return bytes(output)
+    except subprocess.TimeoutExpired as error:
+        error.timings = timings
+        raise
+    finally:
+        timings['drain_seconds'] = None if drain_started is None else time.monotonic() - drain_started
+        cleanup_started = time.monotonic()
+        try:
+            if process.poll() is None:
+                process.kill()
+        finally:
+            try:
+                process.wait(timeout=OWNED_PROCESS_STOP_TIMEOUT_SECONDS)
+            finally:
+                process.stdout.close()
+                timings['cleanup_seconds'] = time.monotonic() - cleanup_started
+
+
+def acquire_registry_lock(handle: BinaryIO) -> None:
+    """Wait finitely for ownership serialization; never relaunch failed work."""
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    except BlockingIOError:
+        pass
+    deadline = time.monotonic() + REGISTRY_LOCK_TIMEOUT_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ContainmentError('registry lock timeout')
+        time.sleep(min(0.01, remaining))
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            continue
 
 
 class OwnedShells:
@@ -158,7 +246,7 @@ The native profile denies signals to other processes; cleanup is controller-owne
         # The same lock brackets recording + setsid in the launcher. Closing it
         # prevents an unrecorded session from appearing after this snapshot.
         with (self.registry / '.lock').open('r+b') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            acquire_registry_lock(lock)
             closed = self.registry / 'closed'
             if not closed.exists():
                 _private_json(closed, {'owner': asdict(self.owner)})
@@ -203,7 +291,7 @@ def launch_shell(config_path: Path, argv: list[str]) -> None:
         raise ContainmentError('missing launcher ownership')
     registry = Path(config['registry'])
     with (registry / '.lock').open('r+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire_registry_lock(lock)
         if (registry / 'closed').exists():
             raise ContainmentError('shell launch admission closed')
         identity = own.identity

@@ -34,8 +34,10 @@ if __package__ in (None, ""):
 from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAUDE_SHA256,
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group,
-    NativeWarmupError)
+    NativeWarmupError, bounded_platform)
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
+from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
+                                    PROCESS_REAP_TIMEOUT_SECONDS, capture_command, wait_for_exit, finish_cleanup)
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, DevelopmentPreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json,
     preparation_consent_from_dict, sha256_file, sha256_text, serial_schedule, selected_conditions)
@@ -60,6 +62,10 @@ class BenchTask:
     support_files: list[str] | None = None
 
 
+# Public fixture projection is local metadata, with a generous cold-start window.
+PUBLIC_TASK_TIMEOUT_SECONDS = 1800
+
+
 def public_task(task_id: str) -> BenchTask:
     """Project only the requested public row; no holdout rows enter Python."""
     if task_id not in ("T1", "T2", "T10", "T21", *INTERFACE_TASK_IDS, *KEYWORD_TASK_IDS):
@@ -68,10 +74,13 @@ def public_task(task_id: str) -> BenchTask:
     jq = shutil.which("jq")
     if jq is None:
         raise RuntimeError("public-fixture projection requires jq")
-    projected = subprocess.run([jq, "--arg", "id", task_id,
+    projected = capture_command([jq, "--arg", "id", task_id,
         '.[] | select(.id == $id) | {id,description,input_files,expected_output,expected_artifact,difficulty,scorer,expected_stdout,support_files}',
         str(Path(__file__).resolve().parent / ("grammar/tasks.json" if task_id in KEYWORD_TASK_IDS else
-            "redesign/tasks.json" if task_id in INTERFACE_TASK_IDS else "tasks/tasks.json"))], check=True, capture_output=True)
+            "redesign/tasks.json" if task_id in INTERFACE_TASK_IDS else "tasks/tasks.json"))],
+        env=None, timeout_seconds=PUBLIC_TASK_TIMEOUT_SECONDS)
+    if projected.returncode:
+        raise ValueError("public fixture projection failed")
     record = decode_record_json(projected.stdout)
     record["scorer"] = StructuralDiffPolicy(**record["scorer"])
     return BenchTask(**record)
@@ -429,8 +438,8 @@ def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
     env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(cwd), "LC_ALL": "C"}
     if measure:
         env.update(MD_USAGE_LOG=str(usage_path), MD_USAGE_CALLER="benchmark")
-    completed = subprocess.run(effective, cwd=cwd, input=stdin, env=env,
-        capture_output=True, timeout=CLI_REPLAY_TIMEOUT_SECONDS)
+    completed = capture_command(effective, cwd=cwd, input=stdin, env=env,
+        timeout_seconds=CLI_REPLAY_TIMEOUT_SECONDS)
     streams: dict[str, StreamCapture] = {}
     for name, payload in (("stdout", completed.stdout), ("stderr", completed.stderr)):
         _write_private(output / f"{name}.bin", payload)
@@ -883,14 +892,20 @@ class CapturedProcess:
     stderr: bytes
     exit_code: int
     elapsed_seconds: float
+    timings: PhaseTimings | None = None
+
+
+# Allow delayed pipe EOF after stopping writers, without extending trial work.
+PIPE_DRAIN_TIMEOUT_SECONDS = 300
 
 
 def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                     timeout_seconds: float, decoder: ClaudeStreamDecoder | None = None,
-                    stop_owned: Callable[[], None] | None = None) -> CapturedProcess:
+                    stop_owned: Callable[[], None] | None = None,
+                    spawn_started: float | None = None, spawn_seconds: float | None = None) -> CapturedProcess:
     """Capture one owned lifecycle; interruption at any boundary stops/reaps it.
 
-    U5 supplies cleanup of separately registered Bash groups through stop_owned.
+    The caller supplies cleanup of separately registered Bash groups through stop_owned.
     The Popen group is always stopped independently, even if that callback fails.
     Cleanup/reap failures propagate; they cannot produce a finalized success.
     """
@@ -900,22 +915,50 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
         raise RecordIntegrityError("capture requires prompt bytes and a positive finite deadline")
     started = time.monotonic()
     deadline = started + timeout_seconds
+    timings = PhaseTimings(spawn_seconds=spawn_seconds)
+    first_byte_origin = started if spawn_started is None else spawn_started
+    drain_started = None
+    drain_deadline = None
     execution = ExecutionOutcome("completed")
     output: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     previous_fault = decoder.on_fault if decoder is not None else None
+    cleanup_complete = False
+    outer_timeout = None
 
     def cleanup() -> None:
+        nonlocal cleanup_complete
+        if cleanup_complete:
+            return
+        cleanup_started = time.monotonic()
         try:
-            if stop_owned is not None:
-                stop_owned()
+            with finish_cleanup(timings):
+                try:
+                    # Stop provider work before a registry lock or shell cleanup can wait.
+                    _stop_owned_group(process)
+                finally:
+                    if stop_owned is not None:
+                        stop_owned()
+                cleanup_complete = True
+        except BaseException as error:
+            if not cleanup_complete:
+                error.cleanup_fault = "step_cleanup_unverified"
+            error.timings = timings
+            raise
         finally:
-            _stop_owned_group(process)
+            timings.cleanup_seconds = (timings.cleanup_seconds or 0) + time.monotonic() - cleanup_started
+
+    def begin_drain() -> None:
+        nonlocal drain_started, drain_deadline
+        if drain_started is None:
+            drain_started = time.monotonic()
+            drain_deadline = drain_started + PIPE_DRAIN_TIMEOUT_SECONDS
 
     def close_for_fault(reason: str) -> None:
         nonlocal execution
         if execution.kind == "completed":
             execution = ExecutionOutcome("infrastructure_error", reason)
         cleanup()
+        begin_drain()
         if previous_fault is not None:
             previous_fault(reason)
 
@@ -939,6 +982,9 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                 if remaining <= 0 and execution.kind == "completed":
                     execution = ExecutionOutcome("timed_out", "deadline")
                     cleanup()
+                    begin_drain()
+                if drain_deadline is not None and time.monotonic() >= drain_deadline:
+                    raise ProcessDeadline("drain", PIPE_DRAIN_TIMEOUT_SECONDS, timings)
                 ready = selector.select(max(0, min(0.05, remaining)) if execution.kind == "completed" else 0.05)
                 for selected, _ in ready:
                     pipe, name = selected.fileobj, selected.data
@@ -955,6 +1001,8 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                     if not chunk:
                         selector.unregister(pipe)
                         continue
+                    if timings.first_byte_seconds is None:
+                        timings.first_byte_seconds = time.monotonic() - first_byte_origin
                     output[name].extend(chunk)
                     if name == "stdout" and decoder is not None and decode_open:
                         try:
@@ -963,12 +1011,14 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                             decode_open = False
                             close_for_fault(decoder.permission_fault or decoder.integrity_fault or "trace_integrity")
             try:
-                process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                wait_for_exit(process, timeout_seconds=max(0.01, deadline - time.monotonic())
+                              if execution.kind == "completed" else PROCESS_REAP_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 if execution.kind == "completed":
                     execution = ExecutionOutcome("timed_out", "deadline")
                 cleanup()
-                process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                begin_drain()
+                wait_for_exit(process, timeout_seconds=PROCESS_REAP_TIMEOUT_SECONDS)
         if decoder is not None and decode_open:
             try:
                 decoder.finish(require_receipt=execution.kind == "completed")
@@ -980,16 +1030,16 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                     execution = ExecutionOutcome("infrastructure_error", decoder.permission_fault or decoder.integrity_fault)
                 elif decoder.receipt is not None:
                     execution = decoder.receipt.execution
-            # CLI limit/auth/error receipts normally accompany nonzero exit.
-            # Preserve their validated operational class; a success receipt
-            # cannot turn a contradictory nonzero exit into normal completion.
-            if execution.kind == "completed" and process.returncode != 0:
-                execution = ExecutionOutcome("infrastructure_error", "synthetic_process_exit")
+    except ControllerStepTimeout as error:
+        outer_timeout = error
+        error.timings = timings
+        raise
     except KeyboardInterrupt:
         interrupted = True
         if execution.kind != "timed_out":
             execution = ExecutionOutcome("interrupted", "operator_interrupt")
     finally:
+        timings.drain_seconds = None if drain_started is None else time.monotonic() - drain_started
         try:
             try:
                 cleanup()
@@ -998,26 +1048,48 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                 if execution.kind != "timed_out":
                     execution = ExecutionOutcome("interrupted", "operator_interrupt")
                 cleanup()  # Finish the interrupted idempotent ownership cleanup.
+        except BaseException as error:
+            if isinstance(error, ControllerStepTimeout):
+                outer_timeout = error
+            if outer_timeout is not None:
+                if not cleanup_complete:
+                    outer_timeout.cleanup_fault = "step_cleanup_unverified"
+                raise outer_timeout from None
+            raise
         finally:
             try:
                 try:
-                    process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                    process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
                 except KeyboardInterrupt:
                     interrupted = True
                     if execution.kind != "timed_out":
                         execution = ExecutionOutcome("interrupted", "operator_interrupt")
                     cleanup()
-                    process.wait(timeout=max(0.01, deadline - time.monotonic()))
+                    process.wait(timeout=PROCESS_REAP_TIMEOUT_SECONDS)
+            except BaseException as error:
+                error.cleanup_fault = "step_cleanup_unverified"
+                error.timings = timings
+                if outer_timeout is not None:
+                    outer_timeout.cleanup_fault = "step_cleanup_unverified"
+                    raise outer_timeout from None
+                raise
             finally:
                 if decoder is not None:
                     decoder.on_fault = previous_fault
+    # Preserve validated CLI limit/auth/error receipts on nonzero exit, but a
+    # success receipt cannot override the exit status collected after cleanup.
+    if execution.kind == "completed" and process.returncode != 0:
+        execution = ExecutionOutcome("infrastructure_error", "synthetic_process_exit")
     if interrupted:
         # Retain available pipe bytes after owned writers are stopped/reaped.
         # They remain partial raw evidence and never re-enter grade admission.
         try:
             for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
                 os.set_blocking(pipe.fileno(), False)
+                drain_deadline = time.monotonic() + PIPE_DRAIN_TIMEOUT_SECONDS
                 while True:
+                    if time.monotonic() >= drain_deadline:
+                        raise ProcessDeadline("drain", PIPE_DRAIN_TIMEOUT_SECONDS, timings)
                     try:
                         chunk = os.read(pipe.fileno(), 65536)
                     except BlockingIOError:
@@ -1029,7 +1101,7 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
             if execution.kind != "timed_out":
                 execution = ExecutionOutcome("interrupted", "operator_interrupt")
     return CapturedProcess(execution, bytes(output["stdout"]), bytes(output["stderr"]),
-                           process.returncode, time.monotonic() - started)
+                           process.returncode, time.monotonic() - started, timings)
 
 
 @dataclass(frozen=True)
@@ -1049,7 +1121,7 @@ def harness_source_identity() -> str:
     root = Path(__file__).resolve().parent
     return sha256_text(canonical_json({name: sha256_file(root / name) for name in (
         "harness.py", "manifest.py", "trial_records.py", "agg_util.py", "stats.py", "report.py", "command_policy.py",
-        "prompt_comparison.py")}))
+        "prompt_comparison.py", "process_lifecycle.py")}))
 
 
 def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
@@ -1121,7 +1193,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
             "environment": ("local-scripted-cleared/1" if claude.backend == "synthetic" else "native-parent-auth-child-cleared/1") if claude else "synthetic-cleared/1",
             "dyld_sha256": sha256_file(DYLD_PROFILE) if claude else None})),
         limits={"timeout_seconds": timeout_seconds, "max_turns": claude.max_turns if claude else 30}, retry_allowance=retry_allowance,
-        platform_identity=platform.platform() if claude else "synthetic-portable",
+        platform_identity=bounded_platform() if claude else "synthetic-portable",
         interpreter="python/" + ".".join(str(n) for n in sys.version_info[:3]),
         locators={"fixture_root": str(fixture_root), "expected_root": str(expected_root),
                   "runner": argv[0], **(claude.provenance_locators() if claude else {}),
@@ -1301,12 +1373,19 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
         try:
             if claude is not None and claude.backend == "claude_cli":
                 claude.verify_subscription(child_env)
+            spawn_started = time.monotonic()
             process = subprocess.Popen(argv, cwd=worker, env=child_env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        except ValueError:
+            spawn_seconds = time.monotonic() - spawn_started
+        except ValueError as error:
             stdout, stderr = b"", b""
             execution = ExecutionOutcome("infrastructure_error", "authentication_error")
             evidence_complete = False
+            if isinstance(getattr(error, "timings", None), PhaseTimings):
+                reference = "artifacts/timeout-timings.json"
+                _write_private(results_dir / reference,
+                    (canonical_json({"phase": "authentication", "timings": error.timings.snapshot()}) + "\n").encode())
+                artifacts[reference] = sha256_file(results_dir / reference)
         except OSError:
             stdout, stderr = b"", b""
             execution = ExecutionOutcome("infrastructure_error", "synthetic_spawn_failed")
@@ -1323,8 +1402,19 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
                         process.wait(timeout=STARTUP_REAP_TIMEOUT_SECONDS)
                         raise ContainmentError("Claude exited before ownership registration")
                     owned = OwnedShells(boundary.registry, state.identity)
-                captured = capture_process(process, prompt=prompt.encode(), timeout_seconds=timeout_seconds,
-                    decoder=decoder, stop_owned=owned.stop if owned else None)
+                try:
+                    captured = capture_process(process, prompt=prompt.encode(), timeout_seconds=timeout_seconds,
+                        decoder=decoder, stop_owned=owned.stop if owned else None,
+                        spawn_started=spawn_started, spawn_seconds=spawn_seconds)
+                except ProcessDeadline as error:
+                    _write_private(results_dir / "timeout-timings.json",
+                        (canonical_json({"phase": error.phase, "timings": error.timings.snapshot()}) + "\n").encode())
+                    raise
+                if captured.execution.kind == "timed_out":
+                    timing_path = "artifacts/timeout-timings.json"
+                    _write_private(results_dir / timing_path,
+                        (canonical_json({"phase": "execution", "timings": captured.timings.snapshot()}) + "\n").encode())
+                    artifacts[timing_path] = sha256_file(results_dir / timing_path)
                 execution, stdout, stderr, exit_code = captured.execution, captured.stdout, captured.stderr, captured.exit_code
                 usage = decoder.parsed.usage if decoder is not None and decoder.parsed.usage.source != "unavailable" else Usage(
                     elapsed_seconds=captured.elapsed_seconds, source="controller", completeness="partial")
@@ -1735,8 +1825,8 @@ def offline_campaign(results_dir: Path, pin_root: Path, *, stop_after: int | Non
 
 
 def _core_git(source: Path, *arguments: str) -> bytes:
-    completed = subprocess.run(["git", *arguments], cwd=source, capture_output=True,
-                               timeout=SOURCE_GIT_TIMEOUT_SECONDS)
+    completed = capture_command(["git", *arguments], cwd=source, env=None,
+                               timeout_seconds=SOURCE_GIT_TIMEOUT_SECONDS)
     if completed.returncode != 0:
         raise RecordIntegrityError("core source Git identity check failed")
     return completed.stdout

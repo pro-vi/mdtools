@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 import fcntl
 import hashlib
+import math
 import os
 from pathlib import Path
 import platform
@@ -24,16 +26,20 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bench import harness
+from bench.claude_shell import ContainmentError
 from bench.agg_util import estimated_usd_total
 from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
-    DYLD_PROFILE, NativeWarmupError, _stop_owned_group, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
+    DYLD_PROFILE, NativeWarmupError, ProducerInspectionTimeout, PROCESS_REAP_TIMEOUT_SECONDS, _stop_owned_group,
+    bounded_platform, build_pinned_condition, resolve_toolkit, tool_reference, verify_condition)
+from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
+                                    capture_command, operation_deadline)
 from bench.manifest import (CampaignConfig, CampaignSpec, DevelopmentPreparationConsent,
     DEVELOPMENT_CONDITIONS, LiveRunGrant, canonical_json, require_git_revision,
     sha256_file, sha256_text)
 from bench.report import report_campaign, trial_views
 from bench.trial_records import (SCHEMA, AttemptResult, AttemptStart, RecordIntegrityError,
     ToolCall, admission_fault, decode_record_json, record_dict, require_digest,
-    require_index, require_quantity, require_text)
+    require_index, require_quantity, require_text, ADMISSION_FAULTS, INFRASTRUCTURE_REASONS)
 
 
 TASKS = ("T1", "T2", "T9", "T10", "T17", "T22")
@@ -50,6 +56,143 @@ POLICY = {
     "qualification_sha256": "79c5c646df7c8c667c64179c107fb2bbcf2713ad4fe3093028ded2842423f8e3",
 }
 POLICY_SHA256 = sha256_text(canonical_json(POLICY))
+# Two days is a generous operating allowance for serialized preparation and
+# advance work. Owned-child shutdown has separate finite allowances; neither
+# allowance extends the frozen per-trial execution deadline.
+CONTROLLER_STEP_TIMEOUT_SECONDS = 172800
+_STEP_PHASES = frozenset(("advance", "validation", "preparation", "canary", "assessment"))
+_HOLD_CODES = frozenset((*ADMISSION_FAULTS, *INFRASTRUCTURE_REASONS,
+    "controller_fault", "controller_step_timeout", "controller_step_interrupted", "process_timeout",
+    "producer_inspection_timeout", "operator_stop", "preflight_required", "proposal_required",
+    "native_launcher_warmup_timeout", "registry_lock_timeout", "process_enumeration_timeout",
+    "owned_process_stop_timeout", "step_cleanup_timeout", "containment_error",
+    "preparation_or_evidence_fault", "unfinished_attempt", "unknown_estimated_cost",
+    "unknown_resource_measurement", "incomplete_evidence", "missing_attempt_start",
+    "native_launcher_warmup_fault", "native_launcher_warmup_limit", "research_allocation_exceeded",
+    "allocation_exceeded", "usage_allocation_exceeded", "attempt_allowance_exhausted",
+    "usage_allowance_exhausted", "child_did_not_start_exactly_one_attempt", "canary_failed",
+    "live_attempt_limit", "grant_exhausted", "incomplete_contract_prefix", "capture_unavailable", "grader_unavailable",
+    "permission_denied", "model_identity_unavailable", "model_mismatch"))
+
+
+@dataclass
+class _ControllerStep:
+    root: Path
+    directory: Path
+    phase: str = "validation"
+    hold: str | None = None
+    timings: dict[str, float | None] | None = None
+    reason_code: str | None = None
+    cleanup_fault: str | None = None
+
+
+_active_step: ContextVar[_ControllerStep | None] = ContextVar("active_research_step", default=None)
+
+
+def _hold_code(value: object) -> str:
+    return value if type(value) is str and value in _HOLD_CODES else "controller_fault"
+
+
+def _failure_reason(error: BaseException) -> str:
+    if isinstance(error, ControllerStepTimeout):
+        return "controller_step_timeout"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "process_timeout"
+    if isinstance(error, ProducerInspectionTimeout):
+        return "producer_inspection_timeout"
+    if isinstance(error, (NativeWarmupError, ContainmentError)):
+        return _hold_code(error.reason_code)
+    return "controller_fault"
+
+
+def _failure_timings(error: BaseException) -> dict[str, float | None] | None:
+    value = getattr(error, "timings", None)
+    if isinstance(value, PhaseTimings):
+        return value.snapshot()
+    if value is not None:
+        return PhaseTimings.from_dict(value).snapshot()
+    return None
+
+
+def _last_step(root: Path, spec: ResearchSpec) -> dict[str, object] | None:
+    # Historical readers are frozen separately. Never reinterpret their runs here.
+    if spec.controller_sha256 != sha256_file(__file__):
+        return None
+    directory = root / "controller-steps"
+    if not directory.exists():
+        return None
+    harness._assert_no_symlinks(directory)
+    paths = sorted(directory.iterdir())
+    if [path.name for path in paths] != [f"{number:04d}" for number in range(1, len(paths) + 1)]:
+        raise RecordIntegrityError("invalid controller step sequence")
+    last = None
+    active = _active_step.get()
+    for number, path in enumerate(paths, 1):
+        if last and last["hold"] not in (None, "operator_stop"):
+            raise RecordIntegrityError("controller advanced past a fault")
+        start = _read(path, "started.json")
+        if start != {"research_id": spec.identity, "controller_sha256": spec.controller_sha256, "number": number}:
+            raise RecordIntegrityError("controller step identity changed")
+        if active is not None and active.directory == path:
+            last = None
+            continue
+        if not (path / "finished.json").exists():
+            if path != paths[-1]:
+                raise RecordIntegrityError("controller advanced past an unfinished step")
+            last = {"hold": "controller_step_interrupted", "phase": "advance", "timings": None,
+                    "reason_code": "controller_step_interrupted", "cleanup_fault": None}
+            continue
+        finished = _read(path, "finished.json")
+        if (type(finished) is not dict or set(finished) != {"start_sha256", "hold", "phase", "timings", "reason_code", "cleanup_fault"} or
+                finished["start_sha256"] != sha256_file(path / "started.json") or
+                type(finished["phase"]) is not str or finished["phase"] not in _STEP_PHASES or
+                (finished["hold"] is not None and finished["hold"] not in _HOLD_CODES) or
+                (finished["reason_code"] is not None and finished["reason_code"] not in _HOLD_CODES) or
+                finished["cleanup_fault"] not in (None, "step_cleanup_unverified")):
+            raise RecordIntegrityError("invalid controller step outcome")
+        timing = finished["timings"]
+        if timing is not None and (type(timing) is not dict or set(timing) != set(PhaseTimings().snapshot()) or
+                any(value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value < 0)
+                    for value in timing.values())):
+            raise RecordIntegrityError("invalid controller timeout timing")
+        if last and last["hold"] not in (None, "operator_stop"):
+            raise RecordIntegrityError("controller advanced past a fault")
+        last = finished
+    return last
+
+
+@contextmanager
+def _controller_step(root: Path, spec: ResearchSpec) -> Iterator[_ControllerStep]:
+    if spec.controller_sha256 != sha256_file(__file__) or spec.harness_sha256 != harness.harness_source_identity():
+        raise RecordIntegrityError("frozen evaluator or research policy changed")
+    parent = root / "controller-steps"
+    number = len(list(parent.iterdir())) + 1 if parent.exists() else 1
+    directory = parent / f"{number:04d}"
+    _publish(directory, "started.json", {"research_id": spec.identity,
+        "controller_sha256": spec.controller_sha256, "number": number})
+    step = _ControllerStep(root, directory)
+    token = _active_step.set(step)
+    try:
+        with operation_deadline("advance", CONTROLLER_STEP_TIMEOUT_SECONDS):
+            yield step
+    except BaseException as error:
+        step.hold = "controller_step_timeout" if isinstance(error, ControllerStepTimeout) else "controller_fault"
+        step.reason_code = _failure_reason(error)
+        error.research_phase = step.phase
+        if getattr(error, "cleanup_fault", None) == "step_cleanup_unverified":
+            step.cleanup_fault = error.cleanup_fault
+        if isinstance(error, ControllerStepTimeout):
+            if error.phase == "preparation":
+                step.phase = "preparation"
+            error.phase = step.phase
+            error.research_id = spec.identity
+        step.timings = _failure_timings(error)
+        raise
+    finally:
+        _active_step.reset(token)
+        _publish(directory, "finished.json", {"start_sha256": sha256_file(directory / "started.json"),
+            "hold": step.hold, "phase": step.phase, "timings": step.timings,
+            "reason_code": step.reason_code, "cleanup_fault": step.cleanup_fault})
 
 
 def runtime_identity(config: CampaignConfig) -> str:
@@ -60,7 +203,7 @@ def runtime_identity(config: CampaignConfig) -> str:
         "toolkit":{name:sha256_file(path) for name,path in resolve_toolkit().items()}}
     if config.claude_executable is not None:
         content.update(runner_sha256=sha256_file(config.claude_executable),
-                       native_profile_sha256=sha256_file(DYLD_PROFILE),platform=platform.platform())
+                       native_profile_sha256=sha256_file(DYLD_PROFILE),platform=bounded_platform())
     return sha256_text(canonical_json(content))
 
 
@@ -295,7 +438,7 @@ def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict
     _current(spec)
     with _locked(Path(spec.config.output_root), create=True) as root:
         allowed = {".research.lock", "research.json", "authorization-evidence.json", "iterations", "pins",
-                   "preflight-start.json", "preflight.json"}
+                   "preflight-start.json", "preflight.json", "controller-steps"}
         if any(path.name not in allowed for path in root.iterdir()):
             raise RecordIntegrityError("research destination contains unrelated state")
         if (root/"research.json").exists() or (root/"authorization-evidence.json").exists():
@@ -374,6 +517,9 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
         spec = load_research(root)
         grant = _authority(root, spec, grant)
         _current(spec)
+        stopped = _last_step(root, spec)
+        if stopped and stopped["hold"] not in (None, "operator_stop"):
+            raise RecordIntegrityError("controller hold forbids new proposal preparation")
         _require_preflight(root, spec, grant, goal_reading)
         items = _iterations(root, spec)
         _check_decisions(root, spec, items)
@@ -508,19 +654,16 @@ PRODUCT_CHECK_TIMEOUT_SECONDS = 28800
 
 def _run_product_check(command: list[str], source: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
     """Own Cargo and its descendants, including on timeout or interruption."""
-    with subprocess.Popen(command, cwd=source, env=environment, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as process:
-        try:
-            stdout, stderr = process.communicate(timeout=PRODUCT_CHECK_TIMEOUT_SECONDS)
-            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-        finally:
-            try:
-                _stop_owned_group(process)
-            finally:
-                process.wait()
+    return capture_command(command, cwd=source, env=environment,
+                           timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
 
 
 def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
+    with operation_deadline("preparation", CONTROLLER_STEP_TIMEOUT_SECONDS):
+        _prepare_iteration(root, spec, item)
+
+
+def _prepare_iteration(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
     directory = _iteration_root(root, item)
     if _prepared(root, spec, item) is not None or _decision(root, item) is not None:
         return
@@ -812,109 +955,155 @@ def _record_warmup_fault(root: Path, item: ResearchIteration, started: int) -> i
 
 def advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None,
                      goal_reading: object = None) -> dict[str, object]:
+    try:
+        return _advance_research(root, grant=grant, stop_after=stop_after, goal_reading=goal_reading)
+    except ControllerStepTimeout as error:
+        return {"research_id": getattr(error, "research_id", None), "state": "held", "exit_code": 1,
+                "hold": "controller_step_timeout", "failed_phase": error.phase, "usage_known": False,
+                "next_action": "inspect the hold; do not retry unfinished attempts"}
+
+
+def _advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: int | None = None,
+                     goal_reading: object = None) -> dict[str, object]:
     if stop_after is not None:
         require_index(stop_after, "stop_after")
     with _locked(root) as root:
         spec = load_research(root)
         grant = _authority(root, spec, grant)
-        _current(spec)
-        items = _iterations(root, spec)
-        _check_decisions(root, spec, items)
-        _retained(root, spec, items)
-        if not items:
-            return _status(root, spec, grant, items, "proposal_required")
-        item = items[-1]
-        if _decision(root, item) is not None:
+        previous = _last_step(root, spec)
+        if previous and previous["hold"] not in (None, "operator_stop"):
+            _current(spec)
+            items = _iterations(root, spec)
+            _check_decisions(root, spec, items)
             return _status(root, spec, grant, items)
-        launched = 0
-        dispatch_started = None
-        try:
-            _require_preflight(root, spec, grant, goal_reading)
-            _prepare(root, spec, item)
+        with _controller_step(root, spec) as step:
+            _current(spec)
+            items = _iterations(root, spec)
+            _check_decisions(root, spec, items)
+            _retained(root, spec, items)
+            existing_faults = _account(root, spec, items)["faults"]
+            if existing_faults:
+                if previous:
+                    step.phase = previous["phase"]
+                return _status(root, spec, grant, items, existing_faults[0])
+            if not items:
+                return _status(root, spec, grant, items)
+            item = items[-1]
             if _decision(root, item) is not None:
                 return _status(root, spec, grant, items)
-            while True:
-                _current(spec)
-                account = _account(root, spec, items)
-                if account["faults"]:
-                    return _status(root, spec, grant, items, account["faults"][0])
-                if _warmup_fault_count(root, item, account["started"]) >= MAX_CONSECUTIVE_WARMUP_FAULTS:
-                    return _status(root, spec, grant, items, "native_launcher_warmup_limit")
-                if account["spent"] > Decimal(str(grant.max_usd)) or account["started"] > grant.max_attempts:
-                    return _status(root, spec, grant, items, "research_allocation_exceeded")
-                canary, starts, results, faults = _child(root, spec, item, "canary")
-                if faults:
-                    return _status(root, spec, grant, items, faults[0])
-                canary_done = len(results) == len(canary.schedule)
-                if canary_done:
-                    views = trial_views(tuple((canary.identity, *entry) for entry in canary.schedule), starts, results, campaign=canary)
-                    if any(not view.workflow_success for view in views):
-                        return _status(root, spec, grant, items, "canary_failed")
-                    verdict, reason, digest = _assessment(root, spec, item)
-                    if verdict is not None:
-                        if verdict == "retained" and not report_campaign((Path(_configs(spec,item)["assessment"].output_root)/"campaign",))["complete"]:
-                            raise RecordIntegrityError("retention requires complete independent campaign replay")
-                        _publish(_iteration_root(root,item), "decision.json", ResearchDecision(item.identity,
-                            item.baseline, item.candidate, verdict, reason, digest))
-                        return _status(root, spec, grant, items)
-                if stop_after is not None and launched >= stop_after:
-                    return _status(root, spec, grant, items, "operator_stop")
-                if account["started"] >= grant.max_attempts:
-                    return _status(root, spec, grant, items, "attempt_allowance_exhausted")
-                if account["spent"] + account["reserved"] + Decimal(str(spec.config.attempt_usd)) > Decimal(str(grant.max_usd)):
-                    return _status(root, spec, grant, items, "usage_allowance_exhausted")
-                name = "assessment" if canary_done else "canary"
-                config = _configs(spec, item)[name]
-                child, _, _, _ = _child(root, spec, item, name)
-                child_grant = _child_grant(child, config, grant, canary if canary_done else None) if spec.live else None
-                _require_preflight(root, spec, grant, goal_reading)
-                dispatch_started = account["started"]
-                summary = harness.configured_campaign(config, stop_after=1, preparation_consent=_consent(spec,config),
-                    live_grant=child_grant,
-                    prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
-                dispatch_started = None
-                after = _account(root, spec, items)
-                if summary.get("admission_hold") not in (None, "operator_stop"):
-                    return _status(root, spec, grant, items, summary["admission_hold"])
-                if after["started"] != account["started"] + 1:
-                    return _status(root, spec, grant, items, "child_did_not_start_exactly_one_attempt")
-                launched += 1
-        except (RecordIntegrityError, OSError, ValueError, subprocess.SubprocessError) as error:
-            # An unresolved build/inspection fault is not evidence against an idea.
+            launched = 0
+            dispatch_started = None
             try:
-                hold = "preparation_or_evidence_fault"
-                if isinstance(error, NativeWarmupError) and dispatch_started is not None:
+                _require_preflight(root, spec, grant, goal_reading)
+                step.phase = "preparation"
+                _prepare(root, spec, item)
+                if _decision(root, item) is not None:
+                    return _status(root, spec, grant, items)
+                while True:
+                    step.phase = "validation"
+                    _current(spec)
+                    account = _account(root, spec, items)
+                    if account["faults"]:
+                        return _status(root, spec, grant, items, account["faults"][0])
+                    if _warmup_fault_count(root, item, account["started"]) >= MAX_CONSECUTIVE_WARMUP_FAULTS:
+                        return _status(root, spec, grant, items, "native_launcher_warmup_limit")
+                    if account["spent"] > Decimal(str(grant.max_usd)) or account["started"] > grant.max_attempts:
+                        return _status(root, spec, grant, items, "research_allocation_exceeded")
+                    canary, starts, results, faults = _child(root, spec, item, "canary")
+                    if faults:
+                        return _status(root, spec, grant, items, faults[0])
+                    canary_done = len(results) == len(canary.schedule)
+                    if canary_done:
+                        views = trial_views(tuple((canary.identity, *entry) for entry in canary.schedule), starts, results, campaign=canary)
+                        if any(not view.workflow_success for view in views):
+                            return _status(root, spec, grant, items, "canary_failed")
+                        verdict, reason, digest = _assessment(root, spec, item)
+                        if verdict is not None:
+                            if verdict == "retained" and not report_campaign((Path(_configs(spec,item)["assessment"].output_root)/"campaign",))["complete"]:
+                                raise RecordIntegrityError("retention requires complete independent campaign replay")
+                            _publish(_iteration_root(root,item), "decision.json", ResearchDecision(item.identity,
+                                item.baseline, item.candidate, verdict, reason, digest))
+                            return _status(root, spec, grant, items)
+                    if stop_after is not None and launched >= stop_after:
+                        return _status(root, spec, grant, items, "operator_stop")
+                    if account["started"] >= grant.max_attempts:
+                        return _status(root, spec, grant, items, "attempt_allowance_exhausted")
+                    if account["spent"] + account["reserved"] + Decimal(str(spec.config.attempt_usd)) > Decimal(str(grant.max_usd)):
+                        return _status(root, spec, grant, items, "usage_allowance_exhausted")
+                    name = "assessment" if canary_done else "canary"
+                    step.phase = name
+                    config = _configs(spec, item)[name]
+                    child, _, _, _ = _child(root, spec, item, name)
+                    child_grant = _child_grant(child, config, grant, canary if canary_done else None) if spec.live else None
+                    _require_preflight(root, spec, grant, goal_reading)
+                    dispatch_started = account["started"]
+                    summary = harness.configured_campaign(config, stop_after=1, preparation_consent=_consent(spec,config),
+                        live_grant=child_grant,
+                        prerequisite_bundle=Path(_configs(spec,item)["canary"].output_root)/"campaign" if spec.live and canary_done else None)
+                    dispatch_started = None
                     after = _account(root, spec, items)
-                    if not after["faults"] and after["started"] == dispatch_started:
-                        count = _record_warmup_fault(root, item, dispatch_started)
-                        hold = ("native_launcher_warmup_fault" if count < MAX_CONSECUTIVE_WARMUP_FAULTS
-                                else "native_launcher_warmup_limit")
-                held = _status(root, spec, grant, items, hold)
-            except (RecordIntegrityError, OSError, ValueError):
-                held = {"research_id": spec.identity, "state": "held", "exit_code": 1,
-                        "hold": "preparation_or_evidence_fault", "usage_known": False,
-                        "next_action": "inspect evidence; no new attempts are authorized"}
-            held["error"] = str(error)
-            return held
+                    if summary.get("admission_hold") not in (None, "operator_stop"):
+                        return _status(root, spec, grant, items, summary["admission_hold"])
+                    if after["started"] != account["started"] + 1:
+                        return _status(root, spec, grant, items, "child_did_not_start_exactly_one_attempt")
+                    launched += 1
+            except (RecordIntegrityError, OSError, ValueError, subprocess.SubprocessError) as error:
+                # An unresolved build/inspection fault is not evidence against an idea.
+                step.reason_code = _failure_reason(error)
+                step.timings = _failure_timings(error)
+                if getattr(error, "cleanup_fault", None) == "step_cleanup_unverified":
+                    step.cleanup_fault = error.cleanup_fault
+                try:
+                    hold = "preparation_or_evidence_fault"
+                    if isinstance(error, NativeWarmupError) and dispatch_started is not None:
+                        after = _account(root, spec, items)
+                        if not after["faults"] and after["started"] == dispatch_started:
+                            count = _record_warmup_fault(root, item, dispatch_started)
+                            hold = ("native_launcher_warmup_fault" if count < MAX_CONSECUTIVE_WARMUP_FAULTS
+                                    else "native_launcher_warmup_limit")
+                    held = _status(root, spec, grant, items, hold)
+                except (RecordIntegrityError, OSError, ValueError):
+                    step.hold = "preparation_or_evidence_fault"
+                    held = {"research_id": spec.identity, "state": "held", "exit_code": 1,
+                            "hold": "preparation_or_evidence_fault", "usage_known": False,
+                            "next_action": "inspect evidence; no new attempts are authorized"}
+                held["error"] = step.reason_code
+                held["failed_phase"] = step.phase
+                return held
 
 
 def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequence[ResearchIteration],
             hold: str | None = None) -> dict[str, object]:
+    saved = _last_step(root, spec)
+    active = _active_step.get()
+    owned = active if active is not None and active.root == root else None
     account = _account(root, spec, items)
     decisions = [_decision(root, item) for item in items]
     finished = len(items) == grant.max_iterations and all(decisions)
     warmup_faults = (_warmup_fault_count(root, items[-1], account["started"])
                      if items and decisions[-1] is None else 0)
-    hold = hold or (account["faults"][0] if account["faults"] else None)
+    hold = hold or (account["faults"][0] if account["faults"] else None) or (saved["hold"] if saved else None)
     if not hold and warmup_faults >= MAX_CONSECUTIVE_WARMUP_FAULTS:
         hold = "native_launcher_warmup_limit"
     if account["spent"] > Decimal(str(grant.max_usd)):
         hold = "usage_allocation_exceeded"
     if spec.live and not (root / "preflight.json").is_file():
         hold = hold or "preflight_required"
+    if owned is not None:
+        owned.hold = _hold_code(hold) if hold is not None else None
+        hold = owned.hold
+    phase = owned.phase if owned else saved["phase"] if saved else None
+    reason = owned.reason_code if owned else saved["reason_code"] if saved else None
+    timings = owned.timings if owned else saved["timings"] if saved else None
+    cleanup_fault = owned.cleanup_fault if owned else saved["cleanup_fault"] if saved else None
+    durable_fault = bool((owned or saved) and hold not in (None, "operator_stop"))
     current = _retained(root, spec, items)
     return {"research_id": spec.identity, "state": "held" if hold else "finished" if finished else "ready",
         "exit_code": 1 if hold else 0, "hold": hold, "baseline": current,
+        **({"failed_phase": phase} if durable_fault else {}),
+        **({"error": reason} if reason is not None else {}),
+        **({"timeout_timings": timings} if timings is not None else {}),
+        **({"cleanup_fault": cleanup_fault} if cleanup_fault is not None else {}),
         "candidate": items[-1].candidate if items and decisions[-1] is None else None,
         "task_ids": list(TASKS), "iterations": len(items), "max_iterations": grant.max_iterations,
         "started_attempts": account["started"], "completed_attempts": account["completed"], "max_attempts": grant.max_attempts,
@@ -923,8 +1112,8 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
         "spent_api_equivalent_usd": str(account["spent"]), "reserved_api_equivalent_usd": str(account["reserved"]),
         "allocation_api_equivalent_usd": str(grant.max_usd),
         "decisions": [record_dict(decision) for decision in decisions if decision is not None],
-        "next_action": "complete zero-trial native preflight with the supplied grant" if hold == "preflight_required" else
-                       "call advance again with the same supplied grant" if hold == "native_launcher_warmup_fault" and 0 < warmup_faults < MAX_CONSECUTIVE_WARMUP_FAULTS else
+        "next_action": "inspect the hold; do not retry unfinished attempts" if durable_fault else
+                       "complete zero-trial native preflight with the supplied grant" if hold == "preflight_required" else
                        "inspect the hold; do not retry unfinished attempts" if hold else "write readiness report" if finished else
                        "advance the registered proposal with the supplied grant" if items and decisions[-1] is None else
                        "register the next scoped hypothesis with the supplied grant",
@@ -1132,7 +1321,7 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
 def _preflight_bindings(spec: ResearchSpec, grant: ResearchGrant) -> dict[str, str]:
     return {"research_id": spec.identity, "grant_id": grant.identity,
         "controller_sha256": spec.controller_sha256, "runtime_sha256": spec.runtime_sha256,
-        "host_sha256": sha256_text(canonical_json({"node": socket.gethostname(), "platform": platform.platform()}))}
+        "host_sha256": sha256_text(canonical_json({"node": socket.gethostname(), "platform": bounded_platform()}))}
 
 
 def _unused_preflight(root: Path, spec: ResearchSpec) -> None:
@@ -1377,8 +1566,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = report_research(args.root)
     except BlockingIOError:
         result = {"state": "held", "exit_code": 1, "hold": "research_busy", "next_action": "wait for the active controller"}
-    except (RecordIntegrityError, OSError, ValueError, TypeError, KeyError) as error:
-        result = {"state": "invalid", "exit_code": 2, "error": str(error),
+    except (RecordIntegrityError, OSError, ValueError, TypeError, KeyError, ContainmentError, subprocess.SubprocessError) as error:
+        result = {"state": "invalid", "exit_code": 2, "error": _failure_reason(error) if args.action == "advance" else str(error),
                   "help": "Check the explicit root, frozen definition and operator grant; do not edit saved evidence."}
     print(canonical_json(result))
     return result.get("exit_code", 0)
