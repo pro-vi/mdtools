@@ -29,9 +29,6 @@ md outline doc.md
 md tables doc.md
 Tasks include line, nearest_heading, text, status and depth. Use --contains TEXT or --section HEADING to narrow tasks. Section names match exactly; duplicates require choosing an exact target.
 Read original Markdown with md read FILE, or md read FILE --section HEADING.
-To choose an unfamiliar or repeated section heading, inspect heading, level and line in the outline, then read the chosen ref:
-md outline doc.md --refs
-md read doc.md --ref REF
 For an edit, add --refs to the relevant data read or md read. Copy the selected ref unchanged into the edit. No evidence file is needed. Any document change invalidates old refs; inspect a fresh read before editing again.
 For a section ref, run md read doc.md --section HEADING --refs. A whole-document ref is not a section ref.
 md patch doc.md set-task-status --target REF --status done -i
