@@ -314,7 +314,7 @@ def test_protected_rename_source_is_not_hidden_by_git(research_case: dict) -> No
     detected = subprocess.check_output(["git", "diff", "--name-status", "--find-renames",
         case["spec"].initial_baseline, changed], cwd=case["source"]).decode()
     assert "R100\tsrc/guard.rs\tsrc/cli/moved.rs" in detected
-    assert research._scope_fault(case["spec"], changed) == "protected_product_path_changed"
+    assert research.scope_fault(case["spec"], changed) == "protected_product_path_changed"
     research.initialize_research(case["spec"], case["grant"])
     research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": changed, "hypothesis": "A rename must include its protected source."}, grant=case["grant"])
@@ -479,3 +479,90 @@ def test_dependency_preflight_timeout_is_a_closed_failure(research_case: dict, m
     with pytest.raises(RecordIntegrityError, match="dependency cache preflight"):
         research.initialize_research(case["spec"], case["grant"])
     assert not (case["root"] / "research.json").exists()
+
+
+@pytest.mark.parametrize("path,change", [
+    ("src/cli/read.rs", "new"), ("src/cli/deep/more.rs", "new"), ("src/data.rs", "new"), ("src/protocol.rs", "edit"),
+    ("tests/cli.rs", "edit"), ("tests/cli_output.rs", "new"), ("src/lib.rs", "new"), ("src/guard.rs", "edit"),
+    ("tests/smoke.rs", "new"), ("tests/cli.txt", "new"), ("Cargo.toml", "edit"), ("src/cli.rs", "new")])
+def test_the_scope_rule_is_one_predicate_that_a_brief_and_the_fault_check_share(research_case: dict, path: str, change: str) -> None:
+    case = research_case
+    (case["source"] / path).parent.mkdir(parents=True, exist_ok=True)
+    (case["source"] / path).write_text("edited\n" if change == "edit" else "new file\n")
+    changed = case["commit"]()
+    allowed = research.path_in_scope(path)
+    assert (research.scope_fault(case["spec"], changed) is None) is allowed
+    assert allowed is (path.startswith("src/cli/") or path in ("src/data.rs", "src/protocol.rs") or
+                       (path.startswith("tests/cli") and path.endswith(".rs")))
+
+
+@pytest.mark.parametrize("path", ["LICENSE", "CHANGELOG.md", "src/cli", "src/data.rs.bak", "src/protocol.rs/x", "tests", "tests/cli",
+                                  "tests/cli.txt", "docs/plan.md", "", "src/cli.rs"])
+def test_a_path_outside_the_scope_is_not_in_scope(path: str) -> None:
+    assert research.path_in_scope(path) is False
+
+
+def test_the_current_check_is_built_on_the_identity_mapping(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = research_case["spec"]
+    current = research.current_identities(spec)
+    assert set(current) == {"harness", "controller", "policy", "runtime"} and research.frozen_identities(spec) == current
+    research._current(spec)
+    monkeypatch.setattr(research, "current_identities", lambda value: {**current, "export_policy": "x" * 64})
+    with pytest.raises(RecordIntegrityError, match="frozen evaluator"):
+        research._current(spec)  # an identity added to the mapping reaches the check without another edit to it
+    monkeypatch.setattr(research, "current_identities", lambda value: {**current, "harness": "0" * 64})
+    with pytest.raises(RecordIntegrityError, match="frozen evaluator"):
+        research._current(spec)
+    monkeypatch.undo()
+    for name, field in (("controller", "controller_sha256"), ("runtime", "runtime_sha256"), ("harness", "harness_sha256")):
+        changed = replace(spec, **{field: "9" * 64})
+        assert research.frozen_identities(changed)[name] == "9" * 64
+        with pytest.raises(RecordIntegrityError, match="frozen evaluator"):
+            research._current(changed)
+
+
+def test_hold_codes_are_public_and_closed() -> None:
+    assert isinstance(research.HOLD_CODES, frozenset) and {"operator_stop", "controller_fault", "canary_failed"} <= research.HOLD_CODES
+    assert research._hold_code("canary_failed") == "canary_failed"
+    assert research._hold_code("made_up") == research._hold_code(None) == research._hold_code(5) == "controller_fault"
+    assert "made_up" not in research.HOLD_CODES
+
+
+def test_measurement_keys_are_unique_metric_and_unit_names() -> None:
+    keys = research.MEASUREMENT_KEYS
+    assert len(set(keys)) == len(keys) and all(key.count(":") == 1 and all(key.split(":")) for key in keys)
+
+
+def test_a_growing_rollout_is_bounded_at_its_last_complete_record(tmp_path: Path) -> None:
+    trace = tmp_path / "rollout.jsonl"
+    trace.write_bytes(b"")
+    assert research.complete_trace_size(trace) == 0
+    trace.write_bytes(b'{"a": 1}\n{"b": 2}\n{"c"')
+    assert research.complete_trace_size(trace) == len(b'{"a": 1}\n{"b": 2}\n')
+    trace.write_bytes(b"x" * 3_000_000 + b"\ntail")
+    assert research.complete_trace_size(trace) == 3_000_001
+    trace.write_bytes(b"no newline at all")
+    assert research.complete_trace_size(trace) == 0
+
+
+def test_the_goal_reading_check_is_public_and_returns_what_the_proof_binds(research_case: dict) -> None:
+    identity = research_case["spec"].identity
+    goal = {"status": "active", "objective": "Research " + identity, "threadId": "thread-1", "createdAt": 4}
+    assert research.native_goal(goal, identity) == ("thread-1", 4, research.sha256_text("Research " + identity))
+    for change in ({"status": "paused"}, {"objective": "Research another"}, {"objective": "Research " + identity + " & more"},
+                   {"objective": "<" + identity + ">"}, {"threadId": ""}, {"threadId": 5}, {"createdAt": -1}, {"createdAt": True}):
+        with pytest.raises(RecordIntegrityError):
+            research.native_goal({**goal, **change}, identity)
+    for bad in (None, "active", [], {}):
+        with pytest.raises(RecordIntegrityError):
+            research.native_goal(bad, identity)
+
+
+def test_a_saved_record_is_read_by_name_and_never_through_a_symlink(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real/a.json").write_text('{"key": 1}')
+    (tmp_path / "alias").symlink_to(tmp_path / "real", target_is_directory=True)
+    assert research.read_record(tmp_path / "real", "a.json") == {"key": 1}
+    for root, name in ((tmp_path / "alias", "a.json"), (tmp_path / "real", "missing.json"), (tmp_path / "real", "../real/a.json")):
+        with pytest.raises(ValueError):
+            research.read_record(root, name)

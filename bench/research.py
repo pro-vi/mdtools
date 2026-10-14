@@ -57,12 +57,17 @@ POLICY = {
     "qualification_sha256": "79c5c646df7c8c667c64179c107fb2bbcf2713ad4fe3093028ded2842423f8e3",
 }
 POLICY_SHA256 = sha256_text(canonical_json(POLICY))
+# The names a research report gives its measurements, ``<metric>:<units>``. A brief writes its forecast and falsifier in these names
+# and they are evaluated from the report that carries them. A later change makes reports emit the values; until it does, every
+# forecast and falsifier stays unknown.
+MEASUREMENT_KEYS = ("success_difference:points", "cost_difference:percent", "cost_difference:usd", "token_difference:percent",
+                    "token_difference:tokens", "tool_call_difference:percent", "tool_call_difference:count")
 # Two days is a generous operating allowance for serialized preparation and
 # advance work. Owned-child shutdown has separate finite allowances; neither
 # allowance extends the frozen per-trial execution deadline.
 CONTROLLER_STEP_TIMEOUT_SECONDS = 172800
 _STEP_PHASES = frozenset(("advance", "validation", "preparation", "canary", "assessment"))
-_HOLD_CODES = frozenset((*ADMISSION_FAULTS, *INFRASTRUCTURE_REASONS,
+HOLD_CODES = frozenset((*ADMISSION_FAULTS, *INFRASTRUCTURE_REASONS,
     "controller_fault", "controller_step_timeout", "controller_step_interrupted", "process_timeout",
     "producer_inspection_timeout", "operator_stop", "preflight_required", "proposal_required",
     "native_launcher_warmup_timeout", "registry_lock_timeout", "process_enumeration_timeout",
@@ -91,7 +96,7 @@ _active_step: ContextVar[_ControllerStep | None] = ContextVar("active_research_s
 
 
 def _hold_code(value: object) -> str:
-    return value if type(value) is str and value in _HOLD_CODES else "controller_fault"
+    return value if type(value) is str and value in HOLD_CODES else "controller_fault"
 
 
 def _failure_reason(error: BaseException) -> str:
@@ -131,7 +136,7 @@ def _last_step(root: Path, spec: ResearchSpec) -> dict[str, object] | None:
     for number, path in enumerate(paths, 1):
         if last and last["hold"] not in (None, "operator_stop"):
             raise RecordIntegrityError("controller advanced past a fault")
-        start = _read(path, "started.json")
+        start = read_record(path, "started.json")
         if start != {"research_id": spec.identity, "controller_sha256": spec.controller_sha256, "number": number}:
             raise RecordIntegrityError("controller step identity changed")
         if active is not None and active.directory == path:
@@ -143,12 +148,12 @@ def _last_step(root: Path, spec: ResearchSpec) -> dict[str, object] | None:
             last = {"hold": "controller_step_interrupted", "phase": "advance", "timings": None,
                     "reason_code": "controller_step_interrupted", "cleanup_fault": None}
             continue
-        finished = _read(path, "finished.json")
+        finished = read_record(path, "finished.json")
         if (type(finished) is not dict or set(finished) != {"start_sha256", "hold", "phase", "timings", "reason_code", "cleanup_fault"} or
                 finished["start_sha256"] != sha256_file(path / "started.json") or
                 type(finished["phase"]) is not str or finished["phase"] not in _STEP_PHASES or
-                (finished["hold"] is not None and finished["hold"] not in _HOLD_CODES) or
-                (finished["reason_code"] is not None and finished["reason_code"] not in _HOLD_CODES) or
+                (finished["hold"] is not None and finished["hold"] not in HOLD_CODES) or
+                (finished["reason_code"] is not None and finished["reason_code"] not in HOLD_CODES) or
                 finished["cleanup_fault"] not in (None, "step_cleanup_unverified")):
             raise RecordIntegrityError("invalid controller step outcome")
         timing = finished["timings"]
@@ -377,7 +382,7 @@ class ResearchDecision:
         return cls(**_closed(raw, cls))
 
 
-def _read(root: Path, name: str) -> object:
+def read_record(root: Path, name: str) -> object:
     return decode_record_json(harness._read_source(root, name))
 
 
@@ -404,10 +409,20 @@ def _locked(root: Path, *, create: bool = False) -> Iterator[Path]:
         yield root
 
 
+def frozen_identities(spec: ResearchSpec) -> dict[str, str]:
+    """The identities a research definition froze."""
+    return {"harness": spec.harness_sha256, "controller": spec.controller_sha256, "policy": spec.policy_sha256,
+            "runtime": spec.runtime_sha256}
+
+
+def current_identities(spec: ResearchSpec) -> dict[str, str]:
+    """The same identities as they are now, computed from the sources and the toolchain and never from a record."""
+    return {"harness": harness.harness_source_identity(), "controller": sha256_file(__file__), "policy": POLICY_SHA256,
+            "runtime": runtime_identity(spec.config)}
+
+
 def _current(spec: ResearchSpec) -> None:
-    if (spec.harness_sha256 != harness.harness_source_identity() or
-            spec.controller_sha256 != sha256_file(__file__) or spec.policy_sha256 != POLICY_SHA256 or
-            spec.runtime_sha256 != runtime_identity(spec.config)):
+    if frozen_identities(spec) != current_identities(spec):
         raise RecordIntegrityError("frozen evaluator or research policy changed")
     harness._core_tasks(spec.config, spec.preparation_consent)
 
@@ -423,7 +438,7 @@ def _authority(root: Path, spec: ResearchSpec, grant: ResearchGrant | None) -> R
 
 
 def _audit_grant(root: Path) -> ResearchGrant:
-    raw = _read(root,"authorization-evidence.json")
+    raw = read_record(root,"authorization-evidence.json")
     if type(raw) is not dict or set(raw) != {"grant","grant_id","launch_authority"} or raw["launch_authority"] is not False:
         raise RecordIntegrityError("invalid research authorization evidence")
     grant = ResearchGrant.from_dict(raw["grant"])
@@ -460,7 +475,7 @@ def initialize_research(spec: ResearchSpec, grant: ResearchGrant | None) -> dict
 
 
 def load_research(root: Path) -> ResearchSpec:
-    spec = ResearchSpec.from_dict(_read(root, "research.json"))
+    spec = ResearchSpec.from_dict(read_record(root, "research.json"))
     if harness._root(Path(spec.config.output_root)) != harness._root(root):
         raise RecordIntegrityError("research root contradicts frozen definition")
     return spec
@@ -474,7 +489,7 @@ def _iterations(root: Path, spec: ResearchSpec) -> list[ResearchIteration]:
         harness._assert_no_symlinks(path)
         if not path.is_dir():
             raise RecordIntegrityError("unexpected iteration entry")
-        item = ResearchIteration.from_dict(_read(path, "iteration.json"))
+        item = ResearchIteration.from_dict(read_record(path, "iteration.json"))
         if item.research_id != spec.identity or item.number != len(result)+1 or path.name != f"{item.number:04d}":
             raise RecordIntegrityError("iteration registry is not a canonical sequence")
         result.append(item)
@@ -489,7 +504,7 @@ def _decision(root: Path, item: ResearchIteration) -> ResearchDecision | None:
     directory = _iteration_root(root, item)
     if not (directory / "decision.json").exists():
         return None
-    decision = ResearchDecision.from_dict(_read(directory, "decision.json"))
+    decision = ResearchDecision.from_dict(read_record(directory, "decision.json"))
     if (decision.iteration_id, decision.baseline, decision.candidate) != (item.identity, item.baseline, item.candidate):
         raise RecordIntegrityError("decision contradicts its immutable proposal")
     return decision
@@ -547,12 +562,19 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
         return item, True
 
 
-def _scope_fault(spec: ResearchSpec, candidate: str) -> str | None:
+def path_in_scope(path: str) -> bool:
+    """Whether a candidate may change ``path``: the CLI and its tests, the data projection and the protocol text. ``scope_fault``
+    applies this to every product path a candidate changes, and a brief may name only paths that pass it."""
+    return (path.startswith("src/cli/") or path in ("src/data.rs", "src/protocol.rs") or
+            (path.startswith("tests/cli") and path.endswith(".rs")))
+
+
+def scope_fault(spec: ResearchSpec, candidate: str) -> str | None:
+    """``protected_product_path_changed`` when ``candidate`` changes any product path outside ``path_in_scope``, else None."""
     changed = harness._core_git(Path(spec.product_root), "diff", "--no-renames", "--name-only", "-z", spec.initial_baseline,
                                candidate, "--", *PRODUCT_PATHS).decode().split("\0")
     for path in filter(None, changed):
-        if not (path.startswith("src/cli/") or path in ("src/data.rs", "src/protocol.rs") or
-                (path.startswith("tests/cli") and path.endswith(".rs"))):
+        if not path_in_scope(path):
             return "protected_product_path_changed"
     return None
 
@@ -581,7 +603,7 @@ def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[s
     directory = _iteration_root(root, item)
     if not (directory / "prepared.json").exists():
         return None
-    raw = _read(directory, "prepared.json")
+    raw = read_record(directory, "prepared.json")
     if type(raw) is not dict or set(raw) != {"iteration_id", "pins", "campaigns", "verification"} or raw["iteration_id"] != item.identity:
         raise RecordIntegrityError("invalid prepared iteration")
     bindings = {"baseline": item.baseline, "candidate": item.candidate}
@@ -599,7 +621,7 @@ def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[s
         raise RecordIntegrityError("prepared child inventory changed")
     for name, config in _configs(spec, item).items():
         child = CampaignSpec.from_dict(raw["campaigns"][name])
-        saved = _read(Path(config.output_root), "proposal.json")
+        saved = read_record(Path(config.output_root), "proposal.json")
         if saved != {"authorization": "not granted", "identity": child.identity, "spec": record_dict(child)}:
             raise RecordIntegrityError("prepared child proposal changed")
         if dict(child.producer_commits) != bindings:
@@ -610,7 +632,7 @@ def _prepared(root: Path, spec: ResearchSpec, item: ResearchIteration) -> dict[s
 
 
 def _product_verification(directory: Path, spec: ResearchSpec, *, exit_code: int) -> dict[str, object]:
-    verification = _read(directory, "product-check.json")
+    verification = read_record(directory, "product-check.json")
     if (type(verification) is not dict or set(verification) != {"argv", "exit_code", "artifacts"} or
             type(verification["exit_code"]) is not int or verification["exit_code"] != exit_code):
         raise RecordIntegrityError("required product verification unavailable")
@@ -677,7 +699,7 @@ def _prepare_iteration(root: Path, spec: ResearchSpec, item: ResearchIteration) 
         return
     if (directory / "preparing.json").exists():
         raise RecordIntegrityError("interrupted iteration preparation requires inspection")
-    fault = _scope_fault(spec, item.candidate)
+    fault = scope_fault(spec, item.candidate)
     if fault is not None:
         evidence = {"iteration_id": item.identity, "reason": fault}
         _publish(directory, "precheck.json", evidence)
@@ -894,9 +916,9 @@ def _check_decisions(root: Path, spec: ResearchSpec, items: Sequence[ResearchIte
             continue
         directory = _iteration_root(root, item)
         if (directory / "precheck.json").exists():
-            evidence = _read(directory, "precheck.json")
+            evidence = read_record(directory, "precheck.json")
             if decision.reason == "protected_product_path_changed":
-                expected = {"iteration_id":item.identity,"reason":_scope_fault(spec,item.candidate)}
+                expected = {"iteration_id":item.identity,"reason":scope_fault(spec,item.candidate)}
             elif decision.reason == "unchanged_producer":
                 config = _configs(spec,item)["assessment"]
                 pins = harness.load_condition_pins(Path(config.pin_root),conditions=DEVELOPMENT_CONDITIONS,
@@ -948,7 +970,7 @@ def _warmup_fault_count(root: Path, item: ResearchIteration, started: int) -> in
         raise RecordIntegrityError("incoherent warm-up fault sequence")
     for number in range(1, count + 1):
         expected = {"iteration_id": item.identity, "started_attempts": started, "ordinal": number}
-        if canonical_json(_read(directory, f"{number}.json")) != canonical_json(expected):
+        if canonical_json(read_record(directory, f"{number}.json")) != canonical_json(expected):
             raise RecordIntegrityError("warm-up fault does not match pending dispatch")
     return count
 
@@ -1146,7 +1168,7 @@ def _report_locked(root: Path) -> dict[str, object]:
     return _status(root, spec, grant, items)
 
 
-def _complete_trace_size(path: Path) -> int:
+def complete_trace_size(path: Path) -> int:
     """Bound a growing rollout at its last complete record; keep frozen reads strict."""
     with path.open("rb") as stream:
         stop = os.fstat(stream.fileno()).st_size
@@ -1193,7 +1215,7 @@ def _trace_prefix_digest(path: Path, size: int) -> str:
     return digest.hexdigest()
 
 
-def _native_goal(goal: object, research_id: str) -> tuple[str, int, str]:
+def native_goal(goal: object, research_id: str) -> tuple[str, int, str]:
     if (type(goal) is not dict or goal.get("status") != "active" or
             type(goal.get("objective")) is not str or research_id not in goal["objective"]):
         raise RecordIntegrityError("native Goal is not active for this research identity")
@@ -1210,7 +1232,7 @@ def _native_checkpoint_context(trace: Path, size: int, research_id: str,
     # The caller supplies the separate Goal API response, not a rollout guess.
     if type(goal_reading) is not dict:
         raise RecordIntegrityError("native checkpoint requires a Goal API reading")
-    goal_thread, created, objective_digest = _native_goal(goal_reading.get("goal"), research_id)
+    goal_thread, created, objective_digest = native_goal(goal_reading.get("goal"), research_id)
     reading_json = canonical_json(goal_reading)
     thread, turn = None, None
     active_turn = False
@@ -1247,7 +1269,7 @@ def capture_continuation_checkpoint(root: Path, trace: Path, *, goal_reading: ob
         return {"schema": SCHEMA, "record": "research_continuation_checkpoint",
             "research_id": report["research_id"], "first_iteration_id": report["decisions"][0]["iteration_id"],
             "first_decision_sha256": sha256_text(canonical_json(report["decisions"][0])),
-            **_native_checkpoint_context(trace, _complete_trace_size(trace), report["research_id"], goal_reading)}
+            **_native_checkpoint_context(trace, complete_trace_size(trace), report["research_id"], goal_reading)}
 
 
 def _native_execution_receipts(payload: dict[str, object]) -> Iterator[dict[str, object]]:
@@ -1297,7 +1319,7 @@ def _native_continuation_records(context: Mapping[str, object], research_id: str
                     raise RecordIntegrityError("native continuation requires a distinct turn after completion")
                 current_turn, ended, automatic = new_turn, False, False
             elif kind == "thread_goal_updated":
-                if _native_goal(payload.get("goal"), research_id) != expected_goal:
+                if native_goal(payload.get("goal"), research_id) != expected_goal:
                     raise RecordIntegrityError("native Goal changed after checkpoint")
             elif str(kind).startswith("thread_goal"):
                 raise RecordIntegrityError("native Goal lifecycle changed after checkpoint")
@@ -1349,7 +1371,7 @@ def begin_preflight(root: Path, *, trace: Path, goal_reading: object,
         grant = _authority(root, spec, grant)
         _current(spec)
         _unused_preflight(root, spec)
-        context = _native_checkpoint_context(trace, _complete_trace_size(trace), spec.identity, goal_reading)
+        context = _native_checkpoint_context(trace, complete_trace_size(trace), spec.identity, goal_reading)
         start = {"schema": SCHEMA, "record": "research_preflight_start",
                  "bindings": _preflight_bindings(spec, grant), "context": context, "provider_calls": 0}
         _publish(root, "preflight-start.json", start)
@@ -1406,22 +1428,22 @@ def complete_preflight(root: Path, *, goal_reading: object,
         grant = _authority(root, spec, grant)
         _current(spec)
         _unused_preflight(root, spec)
-        start = _read(root, "preflight-start.json")
+        start = read_record(root, "preflight-start.json")
         if type(start) is not dict or type(start.get("context")) is not dict:
             raise RecordIntegrityError("invalid preflight start")
         require_text(start["context"].get("trace_path"), "preflight trace")
         trace = harness._root(Path(start["context"]["trace_path"]))
-        finish = _native_checkpoint_context(trace, _complete_trace_size(trace), spec.identity, goal_reading)
+        finish = _native_checkpoint_context(trace, complete_trace_size(trace), spec.identity, goal_reading)
         receipt = _preflight_receipt(spec, grant, start, finish)
         _publish(root, "preflight.json", receipt)
         return receipt
 
 
 def _replay_preflight(root: Path, spec: ResearchSpec, grant: ResearchGrant) -> dict[str, object]:
-    receipt = _read(root, "preflight.json")
+    receipt = read_record(root, "preflight.json")
     if type(receipt) is not dict:
         raise RecordIntegrityError("invalid preflight receipt")
-    expected = _preflight_receipt(spec, grant, _read(root, "preflight-start.json"), receipt.get("finish"))
+    expected = _preflight_receipt(spec, grant, read_record(root, "preflight-start.json"), receipt.get("finish"))
     if canonical_json(receipt) != canonical_json(expected):
         raise RecordIntegrityError("preflight receipt does not replay")
     return expected
@@ -1436,7 +1458,7 @@ def _require_preflight(root: Path, spec: ResearchSpec, grant: ResearchGrant, goa
     if type(goal_reading) is not dict:
         raise RecordIntegrityError("live admission requires a current Goal API reading")
     context = receipt["finish"]
-    if _native_goal(goal_reading.get("goal"), spec.identity) != (
+    if native_goal(goal_reading.get("goal"), spec.identity) != (
             context["thread_id"], context["goal_created_at"], context["goal_objective_sha256"]):
         raise RecordIntegrityError("live admission Goal differs from passing preflight")
 
@@ -1470,7 +1492,7 @@ def verify_continuation(root: Path, checkpoint: object) -> dict[str, object]:
                                              checkpoint["goal_reading"])
         if any(checkpoint[name] != value for name, value in context.items()):
             raise RecordIntegrityError("checkpoint metadata does not replay from the native trace prefix")
-        stop = _complete_trace_size(trace)
+        stop = complete_trace_size(trace)
         verified_bytes = checkpoint["prefix_bytes"]
         registered, completed = False, False
         registration_turn = None
@@ -1551,13 +1573,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     continuation.add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        grant = ResearchGrant.from_dict(_read(args.grant.parent,args.grant.name)) if hasattr(args,"grant") else None
+        grant = ResearchGrant.from_dict(read_record(args.grant.parent,args.grant.name)) if hasattr(args,"grant") else None
         reading_path = getattr(args, "goal_reading", None)
-        goal_reading = _read(reading_path.parent, reading_path.name) if reading_path is not None else None
+        goal_reading = read_record(reading_path.parent, reading_path.name) if reading_path is not None else None
         if args.action == "init":
-            result = initialize_research(ResearchSpec.from_dict(_read(args.spec.parent,args.spec.name)), grant)
+            result = initialize_research(ResearchSpec.from_dict(read_record(args.spec.parent,args.spec.name)), grant)
         elif args.action == "register":
-            item, created = register_proposal(args.root, _read(args.proposal.parent,args.proposal.name),
+            item, created = register_proposal(args.root, read_record(args.proposal.parent,args.proposal.name),
                                              grant=grant, goal_reading=goal_reading)
             result = {"iteration_id": item.identity, "number": item.number, "created": created, "provider_calls": 0,
                       "next_action": "advance with the same supplied grant"}
@@ -1570,7 +1592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.action == "checkpoint":
             result = capture_continuation_checkpoint(args.root, args.trace, goal_reading=goal_reading)
         elif args.action == "verify-continuation":
-            result = verify_continuation(args.root, _read(args.checkpoint.parent, args.checkpoint.name))
+            result = verify_continuation(args.root, read_record(args.checkpoint.parent, args.checkpoint.name))
         else:
             result = report_research(args.root)
     except BlockingIOError:

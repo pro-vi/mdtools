@@ -29,6 +29,11 @@ refusals, and scans every `bench/*.py` for process-starting calls outside the sa
 Its two cargo tests build tiny crates offline: run them with `CARGO_BUILD_JOBS=1`. The run agent's
 product export and Codex profile are checked by `loops/research-supervisor/test_containment.py`;
 its Codex tests need the `codex` executable (0.162.0) and start no model session.
+The research-run launch and close controller `loops/research-supervisor/control.py` and its durable
+records and stop path `records.py` are checked by `test_control.py` and `test_records.py` with doubles
+for the accounting replay, the quota read and the sandbox qualification, and real processes where the
+check is about a process. `test_control_research.py` runs admit, preflight, submit, advance and close
+through `bench/research.py` on the synthetic product of `bench/test_research.py` and starts no provider.
 
 Native fixture tests require `MDTOOLS_U5_RUNNER` to name the explicit preserved
 executable. `local_test_research_cli_scripted_campaign_and_retention` runs the

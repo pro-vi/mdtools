@@ -594,7 +594,7 @@ def test_every_candidate_site_refuses_without_a_sandbox_and_never_runs(world: Wo
 
 
 def test_every_refusal_reason_is_a_registered_hold_code() -> None:
-    assert {reason.value for reason in Reason} <= research._HOLD_CODES
+    assert {reason.value for reason in Reason} <= research.HOLD_CODES
     assert issubclass(SandboxRefused, ContainmentError)
     for reason in Reason:
         assert research._failure_reason(SandboxRefused(reason, "cause")) == reason.value

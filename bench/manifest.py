@@ -7,7 +7,7 @@ proves native containment.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 import hashlib
 import json
 import random
@@ -43,7 +43,12 @@ def selected_conditions(value: object) -> tuple[str, ...]:
 
 
 def sha256_file(path: str | Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    """SHA-256 of a file, read in 1 MiB blocks so a large binary is never held in memory."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(partial(handle.read, 1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def sha256_text(text: str) -> str:

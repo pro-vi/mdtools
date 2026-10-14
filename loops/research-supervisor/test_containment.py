@@ -242,3 +242,25 @@ def test_run_agent_can_build_a_crate_in_its_export_with_the_profile(world: World
                                env={"PATH": "/usr/bin:/bin", "HOME": home, "CODEX_HOME": home}, capture_output=True, text=True, timeout=300)
     assert build.returncode == 0, build.stderr[-2000:]
     assert (agent["scratch"] / "target/debug/agent").exists() and not (world.export / "target").exists()
+
+
+@pytest.mark.parametrize("name", ["src/lib.rs", "Cargo.toml", "tests/cli.rs", "LICENSE", "CHANGELOG.md", "bench/inputs/t5_progress.md",
+                                  "src/cli/read.rs"])
+def test_a_product_path_inside_the_allowlist_is_accepted(name: str) -> None:
+    containment.check_product_path(name)
+
+
+@pytest.mark.parametrize("name", ["", "/etc/passwd", "../src/lib.rs", "src/../Cargo.toml", "src//lib.rs", "./src/lib.rs", ".git/config",
+                                  "src/.git/x", "bench/expected/t1.json", "target/debug/x", "docs/plan.md", "src/results/a",
+                                  "bench", "bench/inputs"])
+def test_a_path_outside_the_product_allowlist_is_refused_by_name(name: str) -> None:
+    with pytest.raises(SandboxRefused) as error:
+        containment.check_product_path(name)
+    assert error.value.reason is Reason.EXPORT_INVALID
+
+
+def test_a_directory_that_only_leads_to_the_allowlist_is_a_directory_not_a_file() -> None:
+    containment.check_product_path("bench", directory=True)
+    containment.check_product_path("bench/inputs", directory=True)
+    with pytest.raises(SandboxRefused):
+        containment.check_product_path("bench/expected", directory=True)

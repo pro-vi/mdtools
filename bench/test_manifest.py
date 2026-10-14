@@ -254,3 +254,44 @@ def test_keyword_grid_preserves_pairs_repetitions_and_existing_defaults() -> Non
     assert CONDITIONS == ("no-md", "legacy", "current-compact")
     with pytest.raises(RecordIntegrityError):
         selected_conditions((*conditions, "original-md"))
+
+
+def test_a_file_digest_reads_in_one_mebibyte_blocks_and_equals_the_whole_file_digest(tmp_path, monkeypatch) -> None:
+    import hashlib
+    from pathlib import Path
+    from bench import manifest
+    requests: list = []
+
+    class Spy:
+        def __init__(self, handle) -> None:
+            self.handle = handle
+
+        def read(self, size=-1):
+            requests.append(size)
+            return self.handle.read(size)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exception) -> None:
+            self.handle.close()
+
+    monkeypatch.setattr(manifest, "open", lambda path, mode="r": Spy(open(path, mode)), raising=False)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("a file was read whole"))
+    block = 1 << 20
+    for size in (0, 1, block - 1, block, block + 1, 3 * block + 17):
+        path = tmp_path / f"file-{size}"
+        data = bytes(index % 251 for index in range(size))
+        path.write_bytes(data)
+        requests.clear()
+        assert manifest.sha256_file(path) == hashlib.sha256(data).hexdigest()
+        # A block per megabyte, then the empty read that ends it.
+        assert requests and set(requests) == {block} and len(requests) == -(-size // block) + 1
+
+
+def test_a_file_digest_of_a_missing_file_or_a_directory_is_an_error(tmp_path) -> None:
+    from bench import manifest
+    with pytest.raises(FileNotFoundError):
+        manifest.sha256_file(tmp_path / "missing")
+    with pytest.raises(IsADirectoryError):
+        manifest.sha256_file(tmp_path)

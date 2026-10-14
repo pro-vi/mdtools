@@ -50,10 +50,11 @@ def _listed(relative: str, *, directory: bool) -> bool:
                for entry in PRODUCT_ALLOWLIST)
 
 
-def _check_name(relative: str, *, directory: bool = False) -> None:
+def check_product_path(relative: str, *, directory: bool = False) -> None:
+    """Refuse a path that is not a clean relative name inside the product allowlist."""
     parts = relative.split("/")
-    if (not relative or relative.startswith("/") or any(part in ("", ".", "..") for part in parts) or
-            FORBIDDEN_COMPONENTS.intersection(parts) or not _listed(relative, directory=directory)):
+    if (any(part in ("", ".", "..") for part in parts) or FORBIDDEN_COMPONENTS.intersection(parts) or
+            not _listed(relative, directory=directory)):
         raise SandboxRefused(Reason.EXPORT_INVALID, "an entry is outside the product allowlist")
 
 
@@ -76,7 +77,7 @@ def _extract(archive: bytes, destination: Path) -> None:
     try:
         with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
             for member in bundle.getmembers():
-                _check_name(member.name.rstrip("/"), directory=member.isdir())
+                check_product_path(member.name.rstrip("/"), directory=member.isdir())
                 target = destination / member.name
                 if member.isdir():
                     target.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -103,11 +104,11 @@ def verify_export(root: Path) -> dict[str, str]:
             info = os.lstat(path)
             relative = path.relative_to(root).as_posix()
             if stat.S_ISDIR(info.st_mode):
-                _check_name(relative, directory=True)
+                check_product_path(relative, directory=True)
                 continue
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise SandboxRefused(Reason.EXPORT_INVALID, "an export entry is a link or special file")
-            _check_name(relative)
+            check_product_path(relative)
             manifest[relative] = sha256_file(path)
     return manifest
 
