@@ -34,6 +34,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
+from bench.candidate_sandbox import CandidateSandbox, candidate_sandbox, cargo_policy, run_contained
 from bench.manifest import (DEVELOPMENT_CONDITIONS, canonical_json, producer_bindings,
                             require_git_revision, sha256_file, sha256_text)
 from bench.trial_records import CliCondition, decode_record_json, record_dict
@@ -65,6 +66,12 @@ SOURCE_PINS = {
 UNAVAILABLE_MD = b'#!/bin/sh\nprintf "%s\\n" "md: unavailable here; use standard unix tools." >&2\nexit 1\n'
 
 
+# What a pinned build exports. These tuples feed the archive digest in every pin's
+# source_sha256, so their values and order never change.
+ORIGINAL_SOURCE_PATHS = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs")
+PACKAGE_SOURCE_PATHS = ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
+DEVELOPMENT_EXTRA_PATHS = ("tests", "bench/inputs/t5_progress.md", "bench/inputs/t19_scale.md",
+                           "bench/inputs/t21_frontmatter.md")
 PRODUCER_INSPECTION_TIMEOUT_SECONDS = 1800
 RUNNER_METADATA_TIMEOUT_SECONDS = 1800
 RELEASE_BUILD_TIMEOUT_SECONDS = 14400
@@ -111,13 +118,35 @@ def _metadata_command(argv: Sequence[str], *, cwd=None, env=None,
     return result
 
 
-def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_INSPECTION_TIMEOUT_SECONDS,
-                     output_limit: int = 1024 * 1024) -> bytes:
-    """Read bounded metadata on the trusted host, without changing its bytes."""
+def _check_inspection_limits(timeout_seconds: float, output_limit: int) -> None:
     if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("invalid producer inspection deadline")
     if type(output_limit) is not int or output_limit < 0:
         raise ValueError("invalid producer inspection output limit")
+
+
+def inspect_candidate(sandbox: CandidateSandbox, argv: Sequence[str], *,
+                      timeout_seconds: float = PRODUCER_INSPECTION_TIMEOUT_SECONDS,
+                      output_limit: int = 1024 * 1024) -> bytes:
+    """Read bounded metadata from a binary built from candidate source, inside ``sandbox``.
+
+    A caller opens one sandbox per binary and passes it to each probe of that binary.
+    """
+    _check_inspection_limits(timeout_seconds, output_limit)
+    try:
+        completed = sandbox.run(argv, env={"PATH": "/usr/bin:/bin"}, timeout_seconds=timeout_seconds,
+                                output_limit=output_limit)
+    except ProcessDeadline as error:
+        raise ProducerInspectionTimeout(error.timings) from None
+    if completed.returncode:
+        raise ValueError(f"producer inspection exited {completed.returncode}")
+    return completed.stdout
+
+
+def inspect_producer(argv: Sequence[str], *, timeout_seconds: float = PRODUCER_INSPECTION_TIMEOUT_SECONDS,
+                     output_limit: int = 1024 * 1024) -> bytes:
+    """Read bounded metadata from a trusted program on the host, without changing its bytes."""
+    _check_inspection_limits(timeout_seconds, output_limit)
     output: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     deadline = time.monotonic() + timeout_seconds
     began = phase_clock()
@@ -228,11 +257,12 @@ def _original_command_names(top_level: str) -> tuple[str, ...]:
 
 
 def _capture_original_help(executable: str) -> bytes:
-    def read(*arguments: str) -> str:
-        return inspect_producer([executable, *arguments, "--help"]).decode("utf-8")
-    top_level = read()
-    return canonical_json({"top_level": top_level,
-        "commands": {name: read(name) for name in _original_command_names(top_level)}}).encode()
+    with candidate_sandbox(read=[Path(executable)]) as sandbox:
+        def read(*arguments: str) -> str:
+            return inspect_candidate(sandbox, [executable, *arguments, "--help"]).decode("utf-8")
+        top_level = read()
+        return canonical_json({"top_level": top_level,
+            "commands": {name: read(name) for name in _original_command_names(top_level)}}).encode()
 
 
 def _decode_original_help(payload: bytes) -> tuple[CommandMetadata, ...]:
@@ -365,10 +395,12 @@ def verify_condition(pin: ConditionPin, *, compact_source_commit: str | None = N
         if _capture_original_help(str(executable)) != payload:
             raise ValueError("runtime original help mismatch")
         return commands
-    actual = inspect_producer([str(executable), *(["schema"] if pin.condition == CliCondition.KEYWORD else ["--json", "schema"])])
-    if actual != payload:
-        raise ValueError("runtime schema mismatch")
-    version = inspect_producer([str(executable), "version" if pin.condition == CliCondition.KEYWORD else "--version"]).decode().strip()
+    keyword = pin.condition == CliCondition.KEYWORD
+    with candidate_sandbox(read=[executable]) as sandbox:
+        actual = inspect_candidate(sandbox, [str(executable), *(["schema"] if keyword else ["--json", "schema"])])
+        if actual != payload:
+            raise ValueError("runtime schema mismatch")
+        version = inspect_candidate(sandbox, [str(executable), "version" if keyword else "--version"]).decode().strip()
     if pin.condition.value in DEVELOPMENT_CONDITIONS:
         package_version = build.get("package_version")
         if type(package_version) is not str or not package_version:
@@ -395,10 +427,9 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
     resolved = _metadata_command(["git", "rev-parse", f"{source_commit}^{{commit}}"], cwd=repo).stdout.decode().strip()
     if resolved != source_commit:
         raise ValueError("source selection is not the exact resolved commit")
-    source_paths = ("Cargo.toml", "Cargo.lock", "src", "benches/core.rs") if condition == CliCondition.ORIGINAL_MD else ("Cargo.toml", "Cargo.lock", "README.crate.md", "src", "benches")
+    source_paths = ORIGINAL_SOURCE_PATHS if condition == CliCondition.ORIGINAL_MD else PACKAGE_SOURCE_PATHS
     if condition.value in DEVELOPMENT_CONDITIONS:
-        source_paths = (*source_paths, "tests", "bench/inputs/t5_progress.md",
-                        "bench/inputs/t19_scale.md", "bench/inputs/t21_frontmatter.md")
+        source_paths = (*source_paths, *DEVELOPMENT_EXTRA_PATHS)
     archive = _metadata_command(["git", "archive", source_commit, *source_paths], cwd=repo).stdout
     output = output.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -425,8 +456,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
         if type(package) is not dict or type(package.get("version")) is not str or not package["version"]:
             raise ValueError("development producer requires explicit package version")
         build["package_version"] = package["version"]
-    completed = capture_command(command, cwd=source, env=build_env,
-                                timeout_seconds=RELEASE_BUILD_TIMEOUT_SECONDS)
+    completed = run_contained(cargo_policy(cargo, source, repo), command, cwd=source, env=build_env,
+                              timeout_seconds=RELEASE_BUILD_TIMEOUT_SECONDS)
     _write_pin_file(output / "build.stdout", completed.stdout)
     _write_pin_file(output / "build.stderr", completed.stderr)
     if completed.returncode != 0:
@@ -443,7 +474,8 @@ def build_pinned_condition(repo: Path, condition: CliCondition, output: Path,
             sha256_text(canonical_json(build)), sha256_file(executable), None, None,
             hashlib.sha256(help_payload).hexdigest(), str(output / "help.json"))
     else:
-        schema = inspect_producer([str(executable), *(["schema"] if condition == CliCondition.KEYWORD else ["--json", "schema"])])
+        with candidate_sandbox(read=[executable]) as sandbox:
+            schema = inspect_candidate(sandbox, [str(executable), *(["schema"] if condition == CliCondition.KEYWORD else ["--json", "schema"])])
         decode_schema(schema, condition)
         _write_pin_file(output / "schema.json", schema)
         pin = ConditionPin(condition, str(executable), source_commit, build["source_sha256"],
@@ -561,56 +593,57 @@ def tool_reference(pin: ConditionPin, *, guidance: ToolGuidance = ToolGuidance.F
     if not concise:
         json_option = "json" if pin.condition == CliCondition.KEYWORD else "--json"
         lines.append(f"CLI condition: {pin.condition.value}; explicit {json_option} is available.")
-    if pin.condition == CliCondition.KEYWORD:
-        producer = decode_record_json(Path(pin.schema_path).read_bytes())
-        syntax = producer.get("cli_syntax")
-        if type(syntax) is not dict or syntax.get("style") != "keywords" or type(syntax.get("commands")) is not list:
-            raise ValueError("keyword producer requires reflected syntax metadata")
-        for entry in syntax["commands"]:
-            path = entry.get("path") if type(entry) is dict else None
-            if type(path) is not list or not path or any(type(word) is not str or not word for word in path):
-                raise ValueError("invalid keyword help path")
-            help_output = inspect_producer([pin.executable, "help", *path]).decode()
-            lines.append(help_output.rstrip())
-        return "\n".join([*lines, *context])
-    for command in commands:
-        help_output = inspect_producer([pin.executable, command.name, "--help"]).decode()
-        if not concise:
-            lines.extend([f"md {command.name} ({command.kind}): {command.summary}", help_output.rstrip()])
-            continue
-        usage = next((line.removeprefix("Usage: ") for line in help_output.splitlines()
-            if line.startswith("Usage: ")), None)
-        if usage is None:
-            raise ValueError("producer help lacks a command synopsis")
-        lines.append(usage + (f" — {command.summary}" if command.summary else ""))
-        if command.name == "query":
-            examples = help_output.partition("\nExamples:\n")[2].split("\n\n", 1)[0]
-            if examples:
-                lines.extend(["Query examples:", examples.rstrip()])
-        if command.name == "read" and "--save-snapshot" in help_output:
-            lines.append("For edits, save the selected read's observation: "
-                "md read FILE --section HEADING --save-snapshot NEW_PATH. "
-                "The snapshot path must not already exist. Use --address JSON or --query JSON for other targets; "
-                "pass the saved snapshot to an edit action.")
-        if command.name == "patch":
-            actions = help_output.partition("\nCommands:\n")[2].split("\n\n", 1)[0]
-            if actions:
-                lines.append("Patch action syntax:")
-                for row in actions.splitlines():
-                    action = row.split()[0]
-                    action_help = inspect_producer([pin.executable, "patch", "REFERENCE.md", action, "--help"]).decode()
-                    action_usage = next((line.removeprefix("Usage: ") for line in action_help.splitlines()
-                        if line.startswith("Usage: ")), None)
-                    if action_usage is None:
-                        raise ValueError("producer help lacks a patch-action synopsis")
-                    lines.append(action_usage)
-                lines.extend([
-                    "Read action arguments with md patch FILE ACTION --help. "
-                    "Actions consume saved observations; add --in-place to commit. "
-                    "Prefer a matching action over assembling raw Patch JSON."])
-            else:
-                lines.append("For edits, md read --json supplies current snapshot/guard evidence. "
-                    "md patch consumes Patch JSON; consult md patch --help and md schema for the exact format.")
+    with candidate_sandbox(read=[Path(pin.executable)]) as sandbox:
+        if pin.condition == CliCondition.KEYWORD:
+            producer = decode_record_json(Path(pin.schema_path).read_bytes())
+            syntax = producer.get("cli_syntax")
+            if type(syntax) is not dict or syntax.get("style") != "keywords" or type(syntax.get("commands")) is not list:
+                raise ValueError("keyword producer requires reflected syntax metadata")
+            for entry in syntax["commands"]:
+                path = entry.get("path") if type(entry) is dict else None
+                if type(path) is not list or not path or any(type(word) is not str or not word for word in path):
+                    raise ValueError("invalid keyword help path")
+                help_output = inspect_candidate(sandbox, [pin.executable, "help", *path]).decode()
+                lines.append(help_output.rstrip())
+            return "\n".join([*lines, *context])
+        for command in commands:
+            help_output = inspect_candidate(sandbox, [pin.executable, command.name, "--help"]).decode()
+            if not concise:
+                lines.extend([f"md {command.name} ({command.kind}): {command.summary}", help_output.rstrip()])
+                continue
+            usage = next((line.removeprefix("Usage: ") for line in help_output.splitlines()
+                if line.startswith("Usage: ")), None)
+            if usage is None:
+                raise ValueError("producer help lacks a command synopsis")
+            lines.append(usage + (f" — {command.summary}" if command.summary else ""))
+            if command.name == "query":
+                examples = help_output.partition("\nExamples:\n")[2].split("\n\n", 1)[0]
+                if examples:
+                    lines.extend(["Query examples:", examples.rstrip()])
+            if command.name == "read" and "--save-snapshot" in help_output:
+                lines.append("For edits, save the selected read's observation: "
+                    "md read FILE --section HEADING --save-snapshot NEW_PATH. "
+                    "The snapshot path must not already exist. Use --address JSON or --query JSON for other targets; "
+                    "pass the saved snapshot to an edit action.")
+            if command.name == "patch":
+                actions = help_output.partition("\nCommands:\n")[2].split("\n\n", 1)[0]
+                if actions:
+                    lines.append("Patch action syntax:")
+                    for row in actions.splitlines():
+                        action = row.split()[0]
+                        action_help = inspect_candidate(sandbox, [pin.executable, "patch", "REFERENCE.md", action, "--help"]).decode()
+                        action_usage = next((line.removeprefix("Usage: ") for line in action_help.splitlines()
+                            if line.startswith("Usage: ")), None)
+                        if action_usage is None:
+                            raise ValueError("producer help lacks a patch-action synopsis")
+                        lines.append(action_usage)
+                    lines.extend([
+                        "Read action arguments with md patch FILE ACTION --help. "
+                        "Actions consume saved observations; add --in-place to commit. "
+                        "Prefer a matching action over assembling raw Patch JSON."])
+                else:
+                    lines.append("For edits, md read --json supplies current snapshot/guard evidence. "
+                        "md patch consumes Patch JSON; consult md patch --help and md schema for the exact format.")
     return "\n".join([*lines, *context])
 
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bench import claude_shell, command_policy, harness, research, research_replay
+from bench import candidate_sandbox, claude_shell, command_policy, harness, research, research_replay
 from bench.test_research import research_case
 from bench.test_claude_containment import NATIVE, synthetic_native_runner
 from bench.test_harness_run_artifacts import synthetic_task
@@ -66,15 +66,15 @@ def test_runner_metadata_timeout_refuses_operation(operation: str, monkeypatch: 
 def test_release_build_deadline_refuses_pin(research_case: dict, tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     case = research_case
-    execute = command_policy.capture_command
+    execute = candidate_sandbox.capture_command
     observed = []
     def expired(argv, **kwargs):
-        if len(argv) > 1 and argv[1] == "build":
+        if candidate_sandbox.inner_argv(argv)[1:2] == ["build"]:
             observed.append(kwargs["timeout_seconds"])
             assert kwargs["timeout_seconds"] == 14400
             raise subprocess.TimeoutExpired(argv, kwargs["timeout_seconds"])
         return execute(argv, **kwargs)
-    monkeypatch.setattr(command_policy, "capture_command", expired)
+    monkeypatch.setattr(candidate_sandbox, "capture_command", expired)
     destination = tmp_path / "expired-pin"
     with pytest.raises(subprocess.TimeoutExpired):
         command_policy.build_pinned_condition(case["source"], command_policy.CliCondition.BASELINE,
@@ -123,11 +123,16 @@ def test_launcher_wait_deadlines_refuse_completion(phase: str, tmp_path: Path,
 def test_local_inspection_deadlines_fail_closed(operation: str, tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch) -> None:
     observed = []
+    binary = str(Path(sys.executable).resolve())
+    patched = harness if operation == "git" else candidate_sandbox
+    execute = patched.capture_command
     def expired(argv, **kwargs):
+        if operation == "cli" and candidate_sandbox.inner_argv(argv)[:1] != [binary]:
+            return execute(argv, **kwargs)  # the sandbox's own probes
         observed.append(kwargs["timeout_seconds"])
         assert kwargs["timeout_seconds"] == 1800
         raise subprocess.TimeoutExpired(argv, kwargs["timeout_seconds"])
-    monkeypatch.setattr(harness, "capture_command", expired)
+    monkeypatch.setattr(patched, "capture_command", expired)
     monkeypatch.setattr(harness, "verify_condition", lambda *args, **kwargs: ())
     with pytest.raises(subprocess.TimeoutExpired):
         if operation == "git":

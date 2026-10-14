@@ -26,6 +26,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bench import harness
+from bench.candidate_sandbox import Reason, cargo_policy, run_contained
 from bench.claude_shell import ContainmentError
 from bench.agg_util import estimated_usd_total
 from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
@@ -72,7 +73,7 @@ _HOLD_CODES = frozenset((*ADMISSION_FAULTS, *INFRASTRUCTURE_REASONS,
     "allocation_exceeded", "usage_allocation_exceeded", "attempt_allowance_exhausted",
     "usage_allowance_exhausted", "child_did_not_start_exactly_one_attempt", "canary_failed",
     "live_attempt_limit", "grant_exhausted", "incomplete_contract_prefix", "capture_unavailable", "grader_unavailable",
-    "permission_denied", "model_identity_unavailable", "model_mismatch"))
+    "permission_denied", "model_identity_unavailable", "model_mismatch", *(reason.value for reason in Reason)))
 
 
 @dataclass
@@ -658,6 +659,13 @@ def _run_product_check(command: list[str], source: Path, environment: dict[str, 
                            timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
 
 
+def _run_candidate_check(command: list[str], source: Path, environment: dict[str, str],
+                         *, repo: Path) -> subprocess.CompletedProcess[bytes]:
+    """Run candidate-controlled product tests in a kernel-enforced sandbox, never on the host."""
+    return run_contained(cargo_policy(Path(command[0]), source, repo), command, cwd=source, env=environment,
+                         timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
+
+
 def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
     with operation_deadline("preparation", CONTROLLER_STEP_TIMEOUT_SECONDS):
         _prepare_iteration(root, spec, item)
@@ -717,8 +725,9 @@ def _prepare_iteration(root: Path, spec: ResearchSpec, item: ResearchIteration) 
         return
     command = [spec.cargo, "test", "--locked", "--offline", "--all-targets"]
     source = Path(configs["assessment"].pin_root) / "candidate/source"
-    checked = _run_product_check(command, source,
-        {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "CARGO_BUILD_JOBS": "1"})
+    checked = _run_candidate_check(command, source,
+        {"PATH": str(Path(spec.cargo).parent) + ":/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C", "CARGO_BUILD_JOBS": "1"},
+        repo=Path(spec.product_root))
     artifacts = {}
     for name, payload in (("product-check.stdout", checked.stdout), ("product-check.stderr", checked.stderr)):
         _publish_bytes = directory / name

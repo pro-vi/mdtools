@@ -3,6 +3,10 @@
 Run as a module with explicit baseline and candidate executables. Only synthetic
 documents are used. Both strategies are authored successful paths; model mistakes
 and reasoning are deliberately not simulated.
+
+The named executables run on the host through /bin/sh, outside the candidate sandbox, so
+run this only on binaries you trust. The research controller never calls it;
+bench/test_candidate_sandbox.py lists it as an explicit exemption.
 """
 from __future__ import annotations
 

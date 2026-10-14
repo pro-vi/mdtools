@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 import signal
 import selectors
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
     CLAUDE_VERSION, DYLD_PROFILE, build_runner_command, native_profile, prepare_native_boundary,
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group,
     NativeWarmupError, bounded_platform)
+from bench.candidate_sandbox import SandboxPolicy, discard, run_contained
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
 from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
                                     PROCESS_REAP_TIMEOUT_SECONDS, capture_command, wait_for_exit, finish_cleanup)
@@ -429,25 +431,71 @@ SOURCE_GIT_TIMEOUT_SECONDS = 1800
 STARTUP_REAP_TIMEOUT_SECONDS = 300
 
 
+def _stage_fixtures(source: Path, destination: Path, *, recorded: Path) -> None:
+    """Copy a replay directory's fixtures, leaving out every recorded call."""
+    def skip(directory: str, names: list[str]) -> list[str]:
+        return [name for name in names if (Path(directory) / name).resolve() == recorded.resolve() or
+                (Path(directory) / name / "stdout.bin").exists()]
+    shutil.copytree(source, destination, symlinks=True, ignore=skip)
+
+
+def _read_regular(path: Path) -> bytes | None:
+    """Read a file a contained call wrote; a link or special file is refused, never followed."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("contained call left a link or special file") from None
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("contained call left a link or special file")
+        return handle.read()
+
+
+def _return_fixtures(work: Path, destination: Path) -> None:
+    """Copy back the staged fixtures a call changed; new files, deletions and links stay behind."""
+    for directory, _, files in os.walk(work, followlinks=False):
+        for name in files:
+            target = destination / Path(directory, name).relative_to(work)
+            if not target.is_file() or target.is_symlink():
+                continue
+            data = _read_regular(Path(directory, name))
+            if data is not None and data != target.read_bytes():
+                target.write_bytes(data)
+
+
 def _capture_cli(pin: ConditionPin, argv: Sequence[str], *, cwd: Path,
                  stdin: bytes, output: Path, measure: bool = False, compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> CliInvocation:
     verify_condition(pin, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    effective = [str(Path(pin.executable).resolve(strict=True)), *argv]
-    usage_path = output / "usage.jsonl"
-    env = {"PATH": "/usr/bin:/bin", "TMPDIR": str(cwd), "LC_ALL": "C"}
-    if measure:
-        env.update(MD_USAGE_LOG=str(usage_path), MD_USAGE_CALLER="benchmark")
-    completed = capture_command(effective, cwd=cwd, input=stdin, env=env,
-        timeout_seconds=CLI_REPLAY_TIMEOUT_SECONDS)
+    executable = Path(pin.executable).resolve(strict=True)
+    effective = [str(executable), *argv]
+    # The binary is candidate-built. It runs in a fresh directory holding a copy of the
+    # fixtures, so nothing it can write is, or sits beside, a record the controller keeps;
+    # a process it leaves behind cannot reach a later call's streams.
+    call = Path(os.path.realpath(tempfile.mkdtemp(prefix="mdtools-call-")))
+    try:
+        _stage_fixtures(cwd, call / "work", recorded=output)
+        env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+        if measure:
+            env.update(MD_USAGE_LOG=str(call / "usage.jsonl"), MD_USAGE_CALLER="benchmark")
+        completed = run_contained(SandboxPolicy(read=(executable,), write=(call,)), effective, cwd=call / "work",
+                                  env=env, input=stdin, timeout_seconds=CLI_REPLAY_TIMEOUT_SECONDS)
+        _return_fixtures(call / "work", cwd)
+        usage_bytes = _read_regular(call / "usage.jsonl") if measure else None
+    finally:
+        discard(call)
+    if usage_bytes is not None:
+        _write_private(output / "usage.jsonl", usage_bytes)
     streams: dict[str, StreamCapture] = {}
     for name, payload in (("stdout", completed.stdout), ("stderr", completed.stderr)):
         _write_private(output / f"{name}.bin", payload)
         streams[name] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(),
                          "tokens": None, "unavailable": "measurement_not_supplied"}
     tokenizer = None
-    if usage_path.exists():
-        rows = [json.loads(line) for line in usage_path.read_bytes().splitlines()]
+    if usage_bytes is not None:
+        rows = [json.loads(line) for line in usage_bytes.splitlines()]
         if len(rows) != 1:
             raise ValueError("replay usage must contain exactly one invocation")
         usage = rows[0]
@@ -1121,7 +1169,7 @@ def harness_source_identity() -> str:
     root = Path(__file__).resolve().parent
     return sha256_text(canonical_json({name: sha256_file(root / name) for name in (
         "harness.py", "manifest.py", "trial_records.py", "agg_util.py", "stats.py", "report.py", "command_policy.py",
-        "prompt_comparison.py", "process_lifecycle.py")}))
+        "prompt_comparison.py", "process_lifecycle.py", "candidate_sandbox.py")}))
 
 
 def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,

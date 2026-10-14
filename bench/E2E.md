@@ -22,6 +22,14 @@ pytest discovery runs the offline tests, never the `local_test_*` native fixture
 python -m pytest bench/test_research.py bench/test_campaign_config.py bench/test_command_policy.py
 ```
 
+Candidate source (pinned builds, product tests, the md binaries they yield) runs only in the
+macOS Seatbelt sandbox of `bench/candidate_sandbox.py`. `bench/test_candidate_sandbox.py` plants a
+fake answer and fake receipts and requires the kernel's refusal, covers replay calls and the typed
+refusals, and scans every `bench/*.py` for process-starting calls outside the sandbox entry point.
+Its two cargo tests build tiny crates offline: run them with `CARGO_BUILD_JOBS=1`. The run agent's
+product export and Codex profile are checked by `loops/research-supervisor/test_containment.py`;
+its Codex tests need the `codex` executable (0.162.0) and start no model session.
+
 Native fixture tests require `MDTOOLS_U5_RUNNER` to name the explicit preserved
 executable. `local_test_research_cli_scripted_campaign_and_retention` runs the
 real research CLI in subprocesses through a complete local-fixture campaign.

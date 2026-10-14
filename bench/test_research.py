@@ -113,7 +113,7 @@ if sys.argv[1]=='fetch':
  Path(__file__).with_name('fetch-invoked.json').write_text(json.dumps(sys.argv[1:]))
  raise SystemExit(int(marker.read_text()) if marker.exists() else 0)
 if sys.argv[1] in ('build','test'):
- with Path(__file__).with_name('cargo-environments.jsonl').open('a') as stream:
+ with Path('cargo-environments.jsonl').open('a') as stream:
   stream.write(json.dumps({'action':sys.argv[1],'jobs':os.environ.get('CARGO_BUILD_JOBS')})+'\\n')
 if sys.argv[1]=='test':
  guide=Path('src/protocol.rs').read_text()
@@ -145,7 +145,7 @@ target.chmod(0o700)
 '''
     for name in ("cargo","rustc"):
         path = toolchain/name
-        path.write_text("#!"+sys.executable+"\n"+program)
+        path.write_text("#!/usr/bin/python3\n"+program)
         path.chmod(0o700)
     root = tmp_path / "run"
     config = CampaignConfig(research.TASKS,str(root/"pins"),str(source),str(root),
@@ -256,8 +256,9 @@ def test_controller_cargo_children_receive_one_job(synthetic_execution: dict,
     research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": changed, "hypothesis": "Exercise producer preparation."}, grant=case["grant"])
     research.advance_research(case["root"], grant=case["grant"], stop_after=1)
-    rows = [json.loads(line) for line in Path(case["spec"].cargo).with_name(
-        "cargo-environments.jsonl").read_text().splitlines()]
+    # Builds and tests run contained in a pin's source tree, where the toolchain double logs.
+    rows = [json.loads(line) for log in (case["root"] / "pins").glob("*/*/source/cargo-environments.jsonl")
+            for line in log.read_text().splitlines()]
     selected = [row for row in rows if row["action"] == action]
     assert len(selected) == count
     assert all(row["jobs"] == "1" for row in selected), selected

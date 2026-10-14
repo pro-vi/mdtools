@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -243,11 +244,11 @@ def test_original_condition_pin(original_pin, tmp_path: Path) -> None:
 def test_original_inspection_does_not_call_schema_or_version(original_pin, monkeypatch: pytest.MonkeyPatch) -> None:
     from bench import command_policy
     calls = []
-    run = command_policy.inspect_producer
-    def observe(argv, *args, **kwargs):
+    run = command_policy.inspect_candidate
+    def observe(sandbox, argv, *args, **kwargs):
         calls.append(argv)
-        return run(argv, *args, **kwargs)
-    monkeypatch.setattr(command_policy, "inspect_producer", observe)
+        return run(sandbox, argv, *args, **kwargs)
+    monkeypatch.setattr(command_policy, "inspect_candidate", observe)
     assert verify_condition(original_pin)
     assert calls and all(argv[-1] == "--help" for argv in calls)
     assert not any("schema" in argv or "--version" in argv for argv in calls)
@@ -498,12 +499,16 @@ def test_native_frontmatter_format_spelling_is_semantic(cli_pins: dict, tmp_path
     task = public_task("T21")
     repo = Path(__file__).resolve().parent.parent
     expected = (repo / task.expected_output).read_bytes()
+    # The binary runs contained in a working directory the test makes, never in the checkout.
+    work = tmp_path.resolve() / "work"
+    (work / task.input_files[0]).parent.mkdir(parents=True)
+    shutil.copyfile(repo / task.input_files[0], work / task.input_files[0])
     observed = []
     for condition, pin in cli_pins.items():
         output = tmp_path.resolve() / condition.value
         argv = (["--json", "frontmatter", task.input_files[0]] if condition == CliCondition.LEGACY else
                 ["--json", "read", task.input_files[0], "--address", '{"kind":"frontmatter"}'])
-        assert _capture_cli(pin, argv, cwd=repo, stdin=b"", output=output)["exit_code"] == 0
+        assert _capture_cli(pin, argv, cwd=work, stdin=b"", output=output)["exit_code"] == 0
         native = json.loads((output / "stdout.bin").read_bytes())
         payload = native["frontmatter"] if condition == CliCondition.LEGACY else native
         observed.append(payload["format"])

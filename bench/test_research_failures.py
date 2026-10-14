@@ -12,7 +12,7 @@ import sys
 
 import pytest
 
-from bench import harness, research
+from bench import candidate_sandbox, harness, research
 from bench import command_policy
 from bench.claude_shell import process_state
 from bench.test_claude_containment import NATIVE, synthetic_native_runner
@@ -385,12 +385,12 @@ def test_child_admission_hold_keeps_its_cause(research_case: dict, monkeypatch: 
 @pytest.mark.skipif(sys.platform != "darwin", reason="process identity oracle uses native macOS metadata")
 def test_product_test_timeout_stops_descendants_not_sentinel(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     case = research_case
-    capture = research.capture_command
+    capture = candidate_sandbox.capture_command
     def bounded(argv, **kwargs):
-        if len(argv) > 1 and argv[1] == "test":
+        if candidate_sandbox.inner_argv(argv)[1:2] == ["test"]:
             kwargs["timeout_seconds"] = 0.5
         return capture(argv, **kwargs)
-    monkeypatch.setattr(research, "capture_command", bounded)
+    monkeypatch.setattr(candidate_sandbox, "capture_command", bounded)
     sentinel = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
     survivor = None
     try:
