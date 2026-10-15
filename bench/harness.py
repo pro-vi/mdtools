@@ -64,6 +64,30 @@ class BenchTask:
     support_files: list[str] | None = None
 
 
+# The artifact kinds whose graded answer is a file the harness reads back from the worker tree.
+CAPTURED_ARTIFACTS = ("file_contents", "stdout_and_file")
+
+
+def staged_references(task: BenchTask) -> list[str]:
+    """Every file staged into a worker tree, in staging order."""
+    return [*task.input_files, *(task.support_files or [])]
+
+
+def captured_references(task: BenchTask) -> list[str]:
+    """The staged files read back after an attempt: the first input file, and
+    only for the artifact kinds that grade a file."""
+    return task.input_files[:1] if task.expected_artifact in CAPTURED_ARTIFACTS else []
+
+
+def task_from_row(row: Mapping[str, object]) -> BenchTask:
+    """Decode one registry row into a validated task; keys that are not task fields are ignored."""
+    selected = {entry.name: row[entry.name] for entry in fields(BenchTask) if entry.name in row}
+    selected["scorer"] = StructuralDiffPolicy(**selected["scorer"])
+    task = BenchTask(**selected)
+    _validate_task(task)
+    return task
+
+
 # Public fixture projection is local metadata, with a generous cold-start window.
 PUBLIC_TASK_TIMEOUT_SECONDS = 1800
 
@@ -83,9 +107,7 @@ def public_task(task_id: str) -> BenchTask:
         env=None, timeout_seconds=PUBLIC_TASK_TIMEOUT_SECONDS)
     if projected.returncode:
         raise ValueError("public fixture projection failed")
-    record = decode_record_json(projected.stdout)
-    record["scorer"] = StructuralDiffPolicy(**record["scorer"])
-    return BenchTask(**record)
+    return task_from_row(decode_record_json(projected.stdout))
 
 
 @dataclass(frozen=True)
@@ -1201,7 +1223,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     fixture_root, expected_root, results_dir = map(_root, (fixture_root, expected_root, results_dir))
     if any((_overlaps(fixture_root, expected_root), _overlaps(results_dir, fixture_root), _overlaps(results_dir, expected_root))):
         raise ValueError("fixture, expected and result roots must be disjoint")
-    references = [*task.input_files, *(task.support_files or [])]
+    references = staged_references(task)
     relative_paths = [_relative_path(reference) for reference in references]
     if len(set(relative_paths)) != len(relative_paths) or any(
         left in right.parents for left in relative_paths for right in relative_paths if left != right
@@ -1314,6 +1336,45 @@ def campaign_admission(spec: CampaignSpec, starts: Sequence[AttemptStart], resul
     return CampaignAdmission("launch", key=AttemptKey(*pending.trial, pending.disposition.next_ordinal))
 
 
+@dataclass(frozen=True)
+class CapturedAttempt:
+    actual_file: bytes | None
+    grade: Grade
+    evidence_complete: bool
+
+
+def capture_and_grade(task: BenchTask, *, worker: Path, execution: ExecutionOutcome, evidence_complete: bool,
+                      final_text: bytes, expected: bytes, expected_stdout: bytes | None,
+                      persist: Callable[[bytes | None], None] = lambda actual_file: None) -> CapturedAttempt:
+    """Read back what the harness captures from a finished worker tree and grade it.
+
+    ``persist`` receives the captured file before any grading, so a grade is
+    never produced for evidence that failed to persist.
+    """
+    grade = Grade("not_run", "not_started")
+    actual = None
+    captured = captured_references(task)
+    if captured:
+        try:
+            actual = _read_source(worker, captured[0])
+        except ValueError:
+            evidence_complete = False
+            if execution.kind == "completed":
+                grade = Grade("unavailable", "capture_unavailable")
+    persist(actual)
+    if execution.kind == "completed" and evidence_complete:
+        try:
+            grade = grade_submission(task.scorer, artifact=task.expected_artifact,
+                final_text=final_text, actual_file=actual, expected=expected, expected_stdout=expected_stdout)
+            if not isinstance(grade, Grade) or grade.kind not in ("pass", "fail"):
+                raise RecordIntegrityError("grader did not return an authoritative grade")
+        except (ValueError, RuntimeError):
+            grade = Grade("unavailable", "grader_unavailable")
+    elif execution.kind != "completed":
+        grade = Grade("not_run", execution.reason)
+    return CapturedAttempt(actual, grade, evidence_complete)
+
+
 def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
               command: Sequence[str], results_dir: Path, runner: str = "synthetic",
               timeout_seconds: float = 10, condition: ConditionPin | None = None,
@@ -1379,7 +1440,6 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     store = AttemptStore(results_dir)
     artifacts: dict[str, str] = {}
     execution, exit_code = ExecutionOutcome("completed"), None
-    grade = Grade("not_run", "not_started")
     evidence_complete = True
     decoder = ClaudeStreamDecoder(backend=spec.backend, on_raw=store.append_event, requested_model=spec.requested_model) if event_format == "claude_stream" else None
     usage = Usage()
@@ -1487,33 +1547,21 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
         for name, content in (("stdout.bin", stdout), ("stderr.bin", stderr)):
             _write_private(results_dir / "artifacts" / name, content)
             artifacts[f"artifacts/{name}"] = hashlib.sha256(content).hexdigest()
-        actual = None
-        if task.expected_artifact in ("file_contents", "stdout_and_file"):
-            try:
-                actual = _read_source(worker, task.input_files[0])
-            except ValueError:
-                evidence_complete = False
-                if execution.kind == "completed":
-                    grade = Grade("unavailable", "capture_unavailable")
-            else:
+        final_text = stdout if decoder is None else (decoder.receipt.final_text.encode("utf-8") if decoder.receipt is not None else b"")
+
+        def persist(actual: bytes | None) -> None:
+            if actual is not None:
                 final_reference = "artifacts/final/" + task.input_files[0]
                 _write_private(results_dir / final_reference, actual)
                 artifacts[final_reference] = hashlib.sha256(actual).hexdigest()
-        final_text = stdout if decoder is None else (decoder.receipt.final_text.encode("utf-8") if decoder.receipt is not None else b"")
-        if task.expected_artifact != "file_contents":
-            final_reference = "artifacts/final_submission.bin"
-            _write_private(results_dir / final_reference, final_text)
-            artifacts[final_reference] = hashlib.sha256(final_text).hexdigest()
-        if execution.kind == "completed" and evidence_complete:
-            try:
-                grade = grade_submission(task.scorer, artifact=task.expected_artifact,
-                    final_text=final_text, actual_file=actual, expected=expected, expected_stdout=expected_stdout)
-                if not isinstance(grade, Grade) or grade.kind not in ("pass", "fail"):
-                    raise RecordIntegrityError("grader did not return an authoritative grade")
-            except (ValueError, RuntimeError):
-                grade = Grade("unavailable", "grader_unavailable")
-        elif execution.kind != "completed":
-            grade = Grade("not_run", execution.reason)
+            if task.expected_artifact != "file_contents":
+                final_reference = "artifacts/final_submission.bin"
+                _write_private(results_dir / final_reference, final_text)
+                artifacts[final_reference] = hashlib.sha256(final_text).hexdigest()
+
+        graded = capture_and_grade(task, worker=worker, execution=execution, evidence_complete=evidence_complete,
+            final_text=final_text, expected=expected, expected_stdout=expected_stdout, persist=persist)
+        grade, evidence_complete = graded.grade, graded.evidence_complete
         if grade.kind in ("pass", "fail"):
             observed = SubmissionFormat.observe(task.scorer, task.expected_artifact, final_text)
             reference = "artifacts/submission_format.json"
@@ -1880,17 +1928,77 @@ def _core_git(source: Path, *arguments: str) -> bytes:
     return completed.stdout
 
 
-def _read_core_source(source: Path, consent: CorePreparationConsent, reference: str) -> bytes:
+def check_pinned_commit(source: Path, commit: str) -> None:
+    """Refuse a source that is not a repository root, or a commit not named in full."""
+    if _core_git(source, "rev-parse", "--show-toplevel").decode().strip() != str(source):
+        raise RecordIntegrityError("core source must be its repository root")
+    if _core_git(source, "rev-parse", f"{commit}^{{commit}}").decode().strip() != commit:
+        raise RecordIntegrityError("core source identity must name a commit")
+
+
+def check_corpus_at_commit(source: Path, commit: str) -> None:
+    """Refuse a working tree whose corpus paths differ from the commit."""
+    _core_git(source, "diff", "--quiet", commit, "--", *CORPUS_PATHS)
+
+
+def read_pinned_source(source: Path, commit: str, reference: str) -> bytes:
+    """The bytes of a corpus file, verified to be the blob the commit names."""
     relative = _relative_path(reference)
     if not any(Path(prefix) in relative.parents for prefix in CORPUS_PATHS):
         raise RecordIntegrityError("core reference outside consented corpus")
-    # Git blobs, not the index or a timestamp, bind each read to the consent.
-    oid = _core_git(source, "rev-parse", f"{consent.source_commit}:{reference}").decode().strip()
+    # Git blobs, not the index or a timestamp, bind each read to the commit.
+    oid = _core_git(source, "rev-parse", f"{commit}:{reference}").decode().strip()
     content = _read_source(source, reference)
     blob = b"blob " + str(len(content)).encode() + b"\0" + content
     if hashlib.sha1(blob).hexdigest() != oid:
         raise RecordIntegrityError("core source bytes changed after consent")
     return content
+
+
+def _read_core_source(source: Path, consent: CorePreparationConsent, reference: str) -> bytes:
+    return read_pinned_source(source, consent.source_commit, reference)
+
+
+class RegistryError(ValueError):
+    """A task registry that breaks its contract: a fixed code for callers and a
+    context for diagnostics. Neither carries task text or expected values."""
+
+    def __init__(self, code: str, context: str) -> None:
+        super().__init__(code)
+        self.code, self.context = code, context
+
+
+def tasks_from_registry(rows: object, task_ids: Sequence[str]) -> dict[str, BenchTask]:
+    """Decode the named tasks of a registry, refusing duplicates, a missing task
+    and any worker file that aliases an expected answer."""
+    if type(rows) is not list:
+        raise RegistryError("registry_not_an_array", "registry")
+    tasks = {}
+    for row in rows:
+        if type(row) is not dict or type(row.get("id")) is not str:
+            raise RegistryError("invalid_task_identity", "registry")
+        if row["id"] not in task_ids:
+            continue
+        if row["id"] in tasks:
+            raise RegistryError("duplicate_task", row["id"] + ": task_shape")
+        try:
+            task = task_from_row(row)
+        except (ValueError, TypeError, KeyError):
+            raise RegistryError("task_shape_invalid", row["id"] + ": task_shape") from None
+        try:
+            validate_policy(task.scorer, artifact=task.expected_artifact)
+        except ValueError:
+            raise RegistryError("answer_policy_invalid", task.id + ": answer_policy") from None
+        tasks[task.id] = task
+    if set(tasks) != set(task_ids):
+        raise RegistryError("task_missing_from_registry", "registry: task_inventory")
+    expected_paths = {row["expected_output"] for row in rows
+                      if type(row) is dict and type(row.get("expected_output")) is str}
+    for task in tasks.values():
+        if any(reference in expected_paths and not reference == task.expected_output == task.input_files[0]
+               for reference in staged_references(task)):
+            raise RegistryError("worker_reference_aliases_expected_answer", task.id + ": worker_references")
+    return tasks
 
 
 def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) -> list[BenchTask]:
@@ -1901,49 +2009,19 @@ def _core_tasks(config: CampaignConfig, consent: CorePreparationConsent | None) 
     source, output = _root(Path(config.source_root)), _root(Path(config.output_root))
     if output == source or output in source.parents or any(_overlaps(output, source / path) for path in CORPUS_PATHS):
         raise RecordIntegrityError("core destination overlaps consented source")
-    if _core_git(source, "rev-parse", "--show-toplevel").decode().strip() != str(source):
-        raise RecordIntegrityError("core source must be its repository root")
-    if _core_git(source, "rev-parse", f"{consent.source_commit}^{{commit}}").decode().strip() != consent.source_commit:
-        raise RecordIntegrityError("core source identity must name a commit")
+    check_pinned_commit(source, consent.source_commit)
     for path, oid in consent.corpus_objects.items():
         if _core_git(source, "rev-parse", f"{consent.source_commit}:{path}").decode().strip() != oid:
             raise RecordIntegrityError("core corpus identity contradicts consent")
-    _core_git(source, "diff", "--quiet", consent.source_commit, "--", *CORPUS_PATHS)
-    context = "registry"
+    check_corpus_at_commit(source, consent.source_commit)
     try:
         rows = decode_record_json(_read_core_source(source, consent, "bench/tasks/tasks.json"))
-        if type(rows) is not list:
-            raise ValueError("registry is not an array")
-        tasks = {}
-        for row in rows:
-            context = "registry"
-            if type(row) is not dict or type(row.get("id")) is not str:
-                raise ValueError("invalid task identity")
-            if row["id"] not in (config.task_ids if config.development_study else CORE_TASK_IDS):
-                continue
-            context = row["id"] + ": task_shape"
-            if row["id"] in tasks:
-                raise ValueError("duplicate task")
-            selected = {field.name: row[field.name] for field in fields(BenchTask) if field.name in row}
-            selected["scorer"] = StructuralDiffPolicy(**selected["scorer"])
-            task = BenchTask(**selected)
-            _validate_task(task)
-            context = task.id + ": answer_policy"
-            validate_policy(task.scorer, artifact=task.expected_artifact)
-            tasks[task.id] = task
-        context = "registry: task_inventory"
-        if set(tasks) != set(config.task_ids if config.development_study else CORE_TASK_IDS):
-            raise ValueError("incomplete core corpus")
-        expected_paths = {row["expected_output"] for row in rows
-                          if type(row) is dict and type(row.get("expected_output")) is str}
-        for task in tasks.values():
-            context = task.id + ": worker_references"
-            if any(reference in expected_paths and not reference == task.expected_output == task.input_files[0]
-                   for reference in [*task.input_files, *(task.support_files or [])]):
-                raise ValueError("worker reference aliases expected answer")
-    except (ValueError, TypeError, KeyError, RecordIntegrityError):
+        tasks = tasks_from_registry(rows, config.task_ids if config.development_study else CORE_TASK_IDS)
+    except RegistryError as error:
         # Task text and expected values must never escape via parser errors.
-        raise RecordIntegrityError("invalid or unsupported core task contract (" + context + ")") from None
+        raise RecordIntegrityError("invalid or unsupported core task contract (" + error.context + ")") from None
+    except (ValueError, TypeError, KeyError, RecordIntegrityError):
+        raise RecordIntegrityError("invalid or unsupported core task contract (registry)") from None
     return [tasks[task_id] for task_id in config.task_ids]
 
 

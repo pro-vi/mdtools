@@ -91,6 +91,48 @@ identities. The Cargo boundary tests in `test_research.py` observe the actual
 toolchain child environment for release builds and candidate product tests;
 both must receive `CARGO_BUILD_JOBS=1` regardless of the parent's setting.
 
+## Grader audit
+
+`python -I bench/grader_audit.py [--root DIR] [--tasks T1,T2] [--commit SHA] [--output-dir DIR]` audits the
+frozen task graders without editing them or regrading any record. It reads the registry, inputs and expected
+outputs through the harness's pinned reader at one commit (`HEAD` of the root unless `--commit` names a full
+commit id) and refuses to start when the root is a symlink, the commit is not named in full, or the corpus paths
+of the working tree differ from the commit. For each task it stages disposable worker trees outside the checkout
+and passes every artifact through the harness's own `capture_and_grade`, so the audit reads back the same file
+and reaches the same `grade_submission` call as an attempt does. Four artifacts are graded. The oracle is the
+expected output and must pass. Wrong artifacts undo, corrupt or partly keep each required edit (or corrupt,
+retype, drop or reorder JSON values). No submission is an untouched input or an empty response. Unintended
+changes alter, delete or append outside the edit, empty the file, add a JSON item or key, or wrap the answer in
+prose. All but the oracle must fail. A task whose correct outcome leaves the input unchanged keeps its
+no-submission check: doing nothing differs from the correct response by the response alone.
+
+The full report goes to a new file under `bench/results/grader-audit/` (git-ignored; an existing report is never
+replaced). It records the commit, the harness identity, `grader_sha256` and `dependency_lock_sha256` as
+`ExperimentSpec` names them, the layout disposition table, and per check the grades, reason codes, probe labels
+and coverage counts. Stdout holds a projection: task id, artifact family, one verdict per check, counts, the
+report path and `exit_code`. Every reason, probe label, verdict, artifact kind and error code must come from a
+closed vocabulary before anything is printed or written, and a grader reason outside the scorer's own reasons
+becomes `unrecognized_reason`; a final scan also refuses a document that repeats an expected line of ten
+characters or more, as written or as JSON escapes it.
+
+Verdicts are `ok`, `weak` (a grader accepted a wrong artifact, rejected the oracle or could not grade a probe,
+including a probe that documents a limit), `not_derivable` (nothing to corrupt), `not_required` and
+`not_observed`. `limits` list what a grader cannot see by construction: staged files the harness never reads
+back, extra keys that a required-key list projects away, and blank-line layout under parsed-block comparison.
+`LAYOUT_DISPOSITIONS` in the audit module records, per parsed-block task, whether the task text requires a
+blank-line change. A layout-only probe that is accepted is `weak` for a `required` task, a documented limit for
+an `unconstrained` task, and `not_observed` for a task with no disposition; `not_observed` is listed in the
+summary and does not set exit status 1. Exit status: 1 when any check is `weak`; 2 when the audit could not
+finish (invalid or unreadable fixture, an artifact it could not derive, an unpinned or drifted corpus, a report
+it would not print or could not write); 0 otherwise.
+
+`test_grader_audit.py` builds synthetic tasks in temporary Git repositories. It plants graders that accept
+wrong artifacts, accept no submission, ignore outside changes or crash on one probe, corrupts fixtures, and
+removes each audit guard in turn. It compares the audit's staging and grading with real `run_agent` attempts
+(a chatty final text, an edit to a second file, several inputs), checks that `harness.py` calls the grader from
+one place, and checks the audit's reason and error vocabularies against the literals in `neutral_scorer.py`,
+`harness.py` and the audit module.
+
 ## Maintenance hang limits
 
 These limits allow slow local preparation and cleanup. They do not change the
