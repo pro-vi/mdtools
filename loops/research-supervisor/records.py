@@ -36,6 +36,7 @@ from bench.claude_shell import (ContainmentError, OWNED_PROCESS_STOP_TIMEOUT_SEC
                                 _session_members, _signal_identity, process_state)
 from bench.manifest import canonical_json, sha256_file, sha256_text
 from bench.process_lifecycle import _descendants
+from bench.stats import LABELS, ROUTES
 from bench.trial_records import SCHEMA, RecordIntegrityError, decode_record_json, require_digest
 
 STUDY_SLOTS = 10  # proposal slots per study
@@ -288,6 +289,7 @@ class Refusal(str, Enum):
     AUTHORITY_EXPIRED = "authority_expired"
     IDENTITY_CHANGED = "identity_changed"
     SOURCE_MISMATCH = "source_mismatch"
+    CONTROLLER_SOURCE_MISMATCH = "controller_source_mismatch"
     TEXT_TARGET_MISMATCH = "text_target_mismatch"
     REPEAT_UNLABELLED = "repeat_unlabelled"
     REPEAT_LABEL_UNMATCHED = "repeat_label_unmatched"
@@ -392,17 +394,22 @@ class Operational:
 
 @dataclass(frozen=True)
 class Scientific:
-    """The scientific result. Unmeasured stays unknown; a run without a verdict has no label."""
+    """The scientific result. Unmeasured stays unknown; a run without a verdict has no label (None). The label is one of
+    the research rule's (``stats.LABELS``) and the route is the one the run was judged by (``stats.ROUTES``); a record
+    that predates a close has neither."""
 
     label: str | None = None
     forecast: str = "unknown"
     falsifier: str = "unknown"
+    route: str | None = None
 
     def __post_init__(self) -> None:
         if self.label is not None:
-            text(self.label, "scientific label", limit=100)
+            choice(self.label, LABELS, "scientific label")
         choice(self.forecast, FORECASTS, "forecast outcome")
         choice(self.falsifier, FALSIFIER_RESULTS, "falsifier result")
+        if self.route is not None:
+            choice(self.route, ROUTES, "scientific route")
 
 
 @dataclass(frozen=True)

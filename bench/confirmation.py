@@ -22,7 +22,7 @@ from bench.manifest import (CORE_TASK_IDS, DEVELOPMENT_CONDITIONS, CampaignConfi
     DevelopmentPreparationConsent, LiveRunGrant, canonical_json, sha256_file, sha256_text, require_git_revision, serial_schedule)
 from bench.process_lifecycle import ControllerStepTimeout, operation_deadline
 from bench.report import report_campaign, trial_views
-from bench.research_replay import (HISTORICAL_REPORT_TIMEOUT_SECONDS, REPORT_EXPORT_TIMEOUT_SECONDS,
+from bench.research_replay import (HISTORICAL_CONTROLLERS, HISTORICAL_REPORT_TIMEOUT_SECONDS, REPORT_EXPORT_TIMEOUT_SECONDS,
                                   ReporterTimeoutError)
 from bench.trial_records import (CliCondition, RecordIntegrityError, admission_fault,
     decode_record_json, record_dict, require_digest, require_text)
@@ -460,6 +460,8 @@ def _replay_confirmation(root: Path) -> dict[str, object]:
             spec.harness_sha256 == harness.harness_source_identity() and
             spec.research_sha256 == sha256_file(research.__file__)):
         return report_confirmation(root)
+    if (spec.implementation_sha256, spec.implementation_commit) not in HISTORICAL_CONTROLLERS:
+        raise RecordIntegrityError("confirmation implementation was never recorded")
     with operation_deadline("report", HISTORICAL_REPORT_TIMEOUT_SECONDS), tempfile.TemporaryDirectory(prefix="mdtools_confirmation_") as temporary:
         destination = Path(temporary)
         paths = _metadata_command(["git", "ls-tree", "--name-only", spec.implementation_commit + ":bench"],

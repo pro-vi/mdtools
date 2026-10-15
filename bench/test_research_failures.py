@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ from bench import candidate_sandbox, harness, research
 from bench import command_policy
 from bench.claude_shell import process_state
 from bench.test_claude_containment import NATIVE, synthetic_native_runner
-from bench.test_research import candidate, observations, research_case, synthetic_execution
+from bench.test_research import assessed, candidate, research_case, synthetic_execution
 from bench.trial_records import RecordIntegrityError
 
 
@@ -34,7 +33,8 @@ def native_research_case(research_case: dict, synthetic_native_runner: dict) -> 
     config = replace(case["spec"].config, command=(), claude_executable=runner.executable,
         endpoint=runner.endpoint, model=runner.model, effort=runner.effort, thinking_policy=runner.thinking_policy)
     spec = research.ResearchSpec.create(config, case["spec"].preparation_consent,
-        case["source"], case["spec"].initial_baseline, Path(case["spec"].cargo))
+        case["source"], case["spec"].initial_baseline, Path(case["spec"].cargo),
+        controller_source_commit=case["spec"].controller_source_commit, route=case["spec"].route)
     case.update(spec=spec, grant=replace(case["grant"], research_id=spec.identity))
     research.initialize_research(spec, case["grant"])
     case["iteration"] = register(case, "warm-up recovery")
@@ -234,7 +234,7 @@ def test_hard_interruption_before_start_remains_reportable(native_research_case:
     research.advance_research(case["root"], grant=case["grant"], stop_after=0)
     config = research._configs(case["spec"], case["iteration"])["canary"]
     harness.configured_campaign(config, stop_after=0)
-    child, _, _, _ = research._child(case["root"], case["spec"], case["iteration"], "canary")
+    child = research._Evidence(case["root"], case["spec"], [case["iteration"]]).campaign(case["iteration"], "canary").spec
     key = harness.AttemptKey(child.identity, *child.schedule[0], 0)
     directory = Path(config.output_root) / "campaign/attempts" / harness.campaign_attempt_name(key)
     payload = harness.record_dict(harness.AttemptStart(key, "synthetic", reservation_usd=child.reservation_usd,
@@ -262,7 +262,7 @@ def test_transient_transport_holds_instead_of_scoring_candidate(synthetic_execut
     assert result["hold"] == "transient_transport" and result["started_attempts"] == 3, result
     assert not result["decisions"]
     with pytest.raises(RecordIntegrityError, match="operational failure"):
-        research._assessment(case["root"], case["spec"], item)
+        assessed(case, item)
     assert research.advance_research(case["root"], grant=case["grant"])["hold"] == "transient_transport"
     assert len(case["counts"]) == 3
     assert research.report_research(case["root"])["hold"] == "transient_transport"
@@ -275,20 +275,23 @@ def test_accounted_turn_limit_remains_an_unsuccessful_workflow(synthetic_executi
     item = register(case, "accounted turn limit")
     result = research.advance_research(case["root"], grant=case["grant"], stop_after=3)
     assert result["hold"] == "operator_stop" and result["started_attempts"] == 3, result
-    assert research._assessment(case["root"], case["spec"], item)[1] == "awaiting_assessment_block"
+    waiting = assessed(case, item)
+    assert (waiting.verdict, waiting.reason) == (None, research.AWAITING_SCHEDULE)
 
 
-def test_failed_product_tests_reject_and_allow_next_proposal(research_case: dict) -> None:
+def test_failed_product_tests_reject_and_consume_the_only_slot(research_case: dict) -> None:
     case = research_case
     research.initialize_research(case["spec"], case["grant"])
     register(case, "test exit 101")
     result = research.advance_research(case["root"], grant=case["grant"])
-    assert result["state"] == "ready" and result["started_attempts"] == 0, result
+    assert result["state"] == "finished" and result["started_attempts"] == 0, result
     assert result["decisions"][0]["reason"] == "product_tests_failed"
     assert result["decisions"][0]["verdict"] == "rejected"
+    assert "assessment" not in result and "measurements" not in result  # nothing was measured, so nothing is reported
     assert research.report_research(case["root"]) == result
     assert research.advance_research(case["root"], grant=case["grant"]) == result
-    assert register(case, "next hypothesis after failed tests").number == 2
+    with pytest.raises(RecordIntegrityError, match="iteration allowance exhausted"):
+        register(case, "next hypothesis after failed tests")
     artifact = case["root"] / "iterations/0001/product-check.stdout"
     artifact.write_bytes(b"altered test evidence")
     with pytest.raises(RecordIntegrityError):
@@ -334,16 +337,15 @@ def test_research_attempt_limit_stops_before_another_child(synthetic_execution: 
     assert len(case["counts"]) == 3
 
 
-def test_research_iteration_limit_refuses_third_proposal(research_case: dict) -> None:
+def test_research_iteration_limit_refuses_a_second_proposal(research_case: dict) -> None:
     case = research_case
     research.initialize_research(case["spec"], case["grant"])
-    for number in (1, 2):
-        register(case, f"protected proposal {number}", protected=True)
-        research.advance_research(case["root"], grant=case["grant"])
+    register(case, "protected proposal", protected=True)
+    research.advance_research(case["root"], grant=case["grant"])
     assert research.report_research(case["root"])["state"] == "finished"
     with pytest.raises(RecordIntegrityError, match="iteration allowance exhausted"):
-        register(case, "third protected proposal", protected=True)
-    assert len(list((case["root"] / "iterations").iterdir())) == 2
+        register(case, "second protected proposal", protected=True)
+    assert len(list((case["root"] / "iterations").iterdir())) == 1
 
 
 def test_failed_canary_holds_before_assessment(synthetic_execution: dict) -> None:
@@ -357,17 +359,6 @@ def test_failed_canary_holds_before_assessment(synthetic_execution: dict) -> Non
     before = len(case["counts"])
     assert research.advance_research(case["root"], grant=case["grant"])["hold"] == "canary_failed"
     assert len(case["counts"]) == before == 2
-
-
-@pytest.mark.parametrize("policy,rows,verdict", [
-    ({"success_loss_tolerance": 12}, observations(candidate_success=0), "inconclusive"),
-    ({"strict_success_gain": 0}, observations(baseline_success=11, candidate_success=12,
-        baseline=(100, 100, 1), candidate=(100, 100, 1)), "retained"),
-    ({"resource_worsening": (1, 2)}, observations(candidate=(14000, 14000, Decimal("1.4"))), "inconclusive"),
-    ({"strict_resource_gain": (1, 10)}, observations(candidate=(8000, 8000, Decimal("0.8"))), "retained")])
-def test_selection_reads_declared_policy(monkeypatch: pytest.MonkeyPatch, policy: dict, rows: list, verdict: str) -> None:
-    monkeypatch.setattr(research, "POLICY", {**research.POLICY, **policy})
-    assert research.assess_blocks(rows)[0] == verdict
 
 
 def test_child_admission_hold_keeps_its_cause(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -430,16 +421,21 @@ def test_coded_rustc_diagnostic_is_a_demonstrated_precheck_failure(research_case
     assert research.report_research(case["root"]) == result
 
 
-def test_dependency_cache_failure_precedes_admission(research_case: dict) -> None:
+def test_dependency_cache_failure_precedes_admission(research_case: dict, tmp_path: Path) -> None:
     case = research_case
     marker = Path(case["spec"].cargo).with_name("fetch-exit")
     marker.write_text("101")
     with pytest.raises(RecordIntegrityError, match="dependency cache preflight"):
-        research.initialize_research(case["spec"], case["grant"])
+        research.prefetch_dependencies(case["spec"])
+    # The command line fetches before it freezes anything, so a failed fetch leaves no root behind.
+    spec_path, grant_path = tmp_path / "spec.json", tmp_path / "grant.json"
+    spec_path.write_text(research.canonical_json(research.record_dict(case["spec"])))
+    grant_path.write_text(research.canonical_json(research.record_dict(case["grant"])))
+    assert research.main(["init", str(spec_path), "--grant", str(grant_path)]) == 2
     assert not (case["root"] / "research.json").exists()
     assert not (case["root"] / "iterations").exists()
     marker.unlink()
-    research.initialize_research(case["spec"], case["grant"])
+    assert research.main(["init", str(spec_path), "--grant", str(grant_path)]) == 0
     args = json.loads(marker.with_name("fetch-invoked.json").read_bytes())
     assert args == ["fetch", "--locked", "--offline"]
     assert register(case, "first admitted idea after cache repair").number == 1
@@ -449,7 +445,7 @@ def test_dependency_preflight_refuses_unpinned_manifest(research_case: dict) -> 
     case = research_case
     (case["source"] / "Cargo.lock").write_text("uncommitted dependency drift")
     with pytest.raises(RecordIntegrityError, match="dependency manifest"):
-        research.initialize_research(case["spec"], case["grant"])
+        research.prefetch_dependencies(case["spec"])
     assert not Path(case["spec"].cargo).with_name("fetch-invoked.json").exists()
 
 
@@ -477,7 +473,7 @@ def test_dependency_preflight_timeout_is_a_closed_failure(research_case: dict, m
         raise subprocess.TimeoutExpired([case["spec"].cargo, "fetch"], 600)
     monkeypatch.setattr(research, "_run_product_check", timeout)
     with pytest.raises(RecordIntegrityError, match="dependency cache preflight"):
-        research.initialize_research(case["spec"], case["grant"])
+        research.prefetch_dependencies(case["spec"])
     assert not (case["root"] / "research.json").exists()
 
 

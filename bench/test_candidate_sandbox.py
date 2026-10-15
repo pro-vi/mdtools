@@ -691,7 +691,7 @@ TRUSTED = {
     "harness:_core_git": "git on the original checkout",
     "process_lifecycle:_descendants": "/bin/ps listing",
     "process_lifecycle:capture_command": "the capture primitive itself",
-    "research:_prefetch_dependencies": "cargo fetch on the frozen baseline manifests, which run no build or test code",
+    "research:prefetch_dependencies": "cargo fetch on the frozen baseline manifests, which run no build or test code",
     "research:_run_product_check": "the capture wrapper behind the fetch above",
     "research_replay:_export_reporter": "git archive of the recorded baseline",
     "research_replay:_replay_research": "the recorded reporter under python -I",

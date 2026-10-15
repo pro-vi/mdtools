@@ -56,6 +56,9 @@ GUIDE = 'pub const GUIDE: &str = "Use md read to fetch a section.";\n'
 ANCHOR = "Use md read to fetch a section."
 REPLACEMENT = "Use md read --section HEADING to fetch one section."
 ACCEPTED = records.Outcome.AWAITING_GOAL.value
+# What admission asks of the research port, in order: the read-only checks and the dependency fetch come before the claim,
+# the write after it.
+ADMISSION = ["check", "prefetch", "initialize"]
 
 
 def hexed(label: str) -> str:
@@ -91,6 +94,9 @@ class FakeResearch:
         self.scope_fault_value = None
         self.report_value = None
         self.proof_value = None
+        self.source_fault: str | None = None
+        self.prefetch_fault = False
+        self.registered = False
         self.hooks: dict[str, Callable[[], object]] = {}
 
     def hook(self, name: str) -> None:
@@ -98,15 +104,29 @@ class FakeResearch:
             self.hooks[name]()
 
     def decode(self, spec, grant):
-        if set(spec) != {"research_id", "output_root", "baseline", "fingerprints"} or set(grant) != {"grant_id", "max_usd", "max_attempts"}:
+        if (set(spec) != {"research_id", "output_root", "baseline", "fingerprints", "route", "controller_source_commit"} or
+                set(grant) != {"grant_id", "max_usd", "max_attempts"}):
             raise RecordIntegrityError("invalid records")
         return control.RunRecords(
-            research_id=spec["research_id"], grant_id=grant["grant_id"], output_root=Path(spec["output_root"]),
-            product_root=self.repo, baseline=spec["baseline"], corpus_commit=spec["baseline"], max_usd=Decimal(grant["max_usd"]),
-            max_attempts=grant["max_attempts"], expected=dict(spec["fingerprints"]), spec=spec, grant=grant)
+            research_id=spec["research_id"], grant_id=grant["grant_id"], route=spec["route"], output_root=Path(spec["output_root"]),
+            product_root=self.repo, baseline=spec["baseline"], controller_source_commit=spec["controller_source_commit"],
+            corpus_commit=spec["baseline"], max_usd=Decimal(grant["max_usd"]), max_attempts=grant["max_attempts"],
+            expected=dict(spec["fingerprints"]), spec=spec, grant=grant)
 
     def current(self, records_):
         return dict(self.fingerprints)
+
+    def check(self, records_):
+        self.calls.append("check")
+        self.hook("check")
+        if self.source_fault is not None:
+            raise records.Refused(Refusal.CONTROLLER_SOURCE_MISMATCH, [self.source_fault])
+
+    def prefetch(self, records_):
+        self.calls.append("prefetch")
+        self.hook("prefetch")
+        if self.prefetch_fault:
+            raise RecordIntegrityError("dependency cache preflight failed before admission")
 
     def initialize(self, records_):
         self.calls.append("initialize")
@@ -134,7 +154,13 @@ class FakeResearch:
     def register(self, records_, proposal, *, goal_reading):
         self.calls.append("register")
         self.hook("register")
-        return True
+        created, self.registered = not self.registered, True
+        return {"iteration_id": hexed("iteration"), "number": 1, "created": created, "provider_calls": 0,
+                "next_action": "advance with the same supplied grant"}
+
+    def terminal_receipt(self, records_):
+        """Research's receipt for the report as it stands; a test that has set none gets the receipt of a bare finished report."""
+        return research.terminal_receipt(self.report_value or {"research_id": records_.research_id, "state": "finished"})
 
     def scope_fault(self, records_, candidate):
         return self.scope_fault_value
@@ -319,10 +345,15 @@ def second_brief(world: World, **overrides) -> control.Brief:
     return make_brief(world, **{"mechanism_class": "output_shape", "text_only": None, "allowed_files": ("src/cli/read.rs",), **overrides})
 
 
+def fake_spec(world: World, research_id: str, output_root: Path, *, route: str = "resource") -> dict:
+    """The research definition the fake port decodes: the incumbent is both the product baseline and the controller commit."""
+    return {"research_id": research_id, "output_root": str(output_root), "baseline": world.incumbent, "route": route,
+            "controller_source_commit": world.incumbent, "fingerprints": dict(world.research.fingerprints)}
+
+
 def make_request(world: World, brief: control.Brief, *, slot: int = 1, label: str = "a", authority=None,
                  **overrides) -> control.AdmissionRequest:
-    spec = {"research_id": hexed(label + " research"), "output_root": str(world.runs / f"run-{label}"),
-            "baseline": world.incumbent, "fingerprints": dict(world.research.fingerprints)}
+    spec = fake_spec(world, hexed(label + " research"), world.runs / f"run-{label}", route=brief.route)
     grant = {"grant_id": hexed(label + " grant"), "max_usd": "10", "max_attempts": 100}
     body = dict(study_id="study-a", slot=slot, route=brief.route, brief_sha256=brief.identity, policy_sha256=world.binding.policy_sha256,
                 authority=authority or control.StartAuthority("explicit", f"start {label}", "study-a", "env-a", None),
@@ -369,6 +400,13 @@ def send(world: World, run: records.Run, sequence: int, verb: str, payload: dict
 
 def stop(world: World, run: records.Run, *, sequence: int = 1, reason: str = "agent_stop", ports=None) -> records.Response:
     return records.request_stop(run, reason=reason, sequence=sequence, ending=ports or world.ports)
+
+
+def candidate_refs(world: World) -> list[str]:
+    """The references that hold an imported candidate. Admission pins the controller commit under the same prefix; that
+    reference is not a candidate."""
+    listed = git("for-each-ref", "--format=%(refname)", "refs/mdtools-research", cwd=world.repo).split()
+    return [name for name in listed if not name.endswith("-controller")]
 
 
 def files_payload(files: dict[str, bytes]) -> dict[str, object]:
@@ -524,11 +562,18 @@ def test_the_measurement_vocabulary_has_one_owner(world: World) -> None:
         metric, units = key.split(":")
         assert control.Forecast(metric, units, 0, 1).metric == metric and control.Falsifier(metric, units, "lt", 0).units == units
     assert {key.split(":")[0] for key in research.MEASUREMENT_KEYS} == {
-        "success_difference", "cost_difference", "token_difference", "tool_call_difference"}
+        "success_difference", "cost_difference", "token_difference", "bash_call_difference"}
+    with pytest.raises(RecordIntegrityError):  # the old name counted every tool call; it counted only Bash calls, and is gone
+        control.Forecast("tool_call_difference", "count", 0, 1)
+    # The frozen vocabulary a binding names covers the measurement names, so renaming one is a different vocabulary.
+    assert control.VOCABULARY_SHA256 == sha256_text(canonical_json({
+        "classes": control.MECHANISM_CLASSES, "surfaces": control.PRODUCT_SURFACES, "directions": control.DIRECTIONS,
+        "routes": research.stats.ROUTES, "measurements": list(research.MEASUREMENT_KEYS), "operators": sorted(control.FALSIFIER_OPERATORS)}))
+    assert "bash_call_difference:count" in research.MEASUREMENT_KEYS and control.stats.ROUTES == research.stats.ROUTES
 
 
 def test_brief_round_trips_with_a_stable_identity(world: World) -> None:
-    prior = (control.PriorResult(1, Scientific("inconclusive", "inside", "false")),)
+    prior = (control.PriorResult(1, Scientific("inconclusive", "inside", "false", "resource")),)
     for brief in (make_brief(world), open_brief(world), open_brief(world, prior_results=prior, repeat_of=(1,))):
         again = control.Brief.from_dict(json.loads(canonical_json(records.jsonable(brief))))
         assert again == brief and again.identity == brief.identity
@@ -616,7 +661,7 @@ def test_valid_start_through_close(world: World) -> None:
     assert result.objective == (run.dir / "objective.txt").read_text()
     assert run.claim.research_id in result.objective and run.id in result.objective and brief.identity in result.objective
     assert not any(character in result.objective for character in "&<>")
-    assert world.research.calls == ["initialize"] and len(world.qualified) == 1 and world.qualified[0][2] == world.binding.codex
+    assert world.research.calls == ADMISSION and len(world.qualified) == 1 and world.qualified[0][2] == world.binding.codex
     export = control.work_directory(world.binding, request.identity) / "export"
     assert containment.verify_export(export) and not (export / ".git").exists()
     assert (export.parent / "config.toml").is_file() and (export.parent / "view/brief.json").is_file()
@@ -630,7 +675,7 @@ def test_valid_start_through_close(world: World) -> None:
     assert run.current().outcome is Outcome.AWAITING_GOAL
     world.tick()
     preflight(world, run)
-    assert world.research.calls == ["initialize", "begin_preflight", "complete_preflight"]
+    assert world.research.calls == [*ADMISSION, "begin_preflight", "complete_preflight"]
     binding = loaded(run, "session-binding.json")
     assert binding == {"run": run.id, "role": "run", "model": "model-x", "effort": "xhigh", "session_id": "thread-1",
                        "brief": brief.identity}
@@ -645,17 +690,27 @@ def test_valid_start_through_close(world: World) -> None:
     assert git("diff", "--name-only", world.incumbent, candidate, cwd=world.repo).split() == ["src/protocol.rs"]
 
     world.tick(30)
-    assert advance(world, run, 2).accepted and len(world.spawner.argvs) == 1
+    first = advance(world, run, 2)
+    assert first.accepted and len(world.spawner.argvs) == 1
+    # The advance that registered the proposal shows research's registration receipt, verbatim; a run still going has no terminal one.
+    assert first.detail["registration"] == {"iteration_id": hexed("iteration"), "number": 1, "created": True, "provider_calls": 0,
+                                            "next_action": "advance with the same supplied grant"}
+    assert "terminal" not in first.detail and first.detail["finished"] is False
     world.spawner.prints("finished")
-    world.tick(30)
-    assert advance(world, run, 3).accepted
-
     finish_report(run, candidate, world, verdict="inconclusive")
+    world.tick(30)
+    last = advance(world, run, 3)
+    assert last.accepted
+    # The finishing advance shows only the compact terminal receipt: the digest of the replayed report, not the report.
+    assert last.detail["terminal"] == research.terminal_receipt(world.research.report_value) and "registration" not in last.detail
+    assert set(last.detail["terminal"]) == {"schema", "record", "research_id", "report_sha256"}
+    assert "inconclusive" not in canonical_json(records.jsonable(last)) and "measurements" not in canonical_json(records.jsonable(last))
+    assert len(canonical_json(records.jsonable(last))) < 1024
     world.tick(5)
     closed = close(world, run)
     assert closed.accepted and closed.outcome is Outcome.CLOSED and closed.detail["terminal"] == "completed"
     record = loaded(run, "close.json")
-    assert record["scientific"] == {"label": "inconclusive", "forecast": "inside", "falsifier": "false"}
+    assert record["scientific"] == {"label": "inconclusive", "forecast": "inside", "falsifier": "false", "route": "resource"}
     assert record["scan"]["flagged"] is False and record["review_hold"] is False
     assert record["scope"] == {"candidate": candidate, "paths": ["src/protocol.rs"], "within_allowed": True, "text_exact": True}
     diff = (run.dir / "archive/diff.patch").read_bytes()
@@ -666,7 +721,7 @@ def test_valid_start_through_close(world: World) -> None:
     chain = run.outcomes()
     final = chain.last
     assert final.outcome is Outcome.CLOSED and final.evidence_sha256 == digest_of((run.dir / "close.json").read_bytes())
-    assert final.scientific == Scientific("inconclusive", "inside", "false") and final.accounting.usage_known is False
+    assert final.scientific == Scientific("inconclusive", "inside", "false", "resource") and final.accounting.usage_known is False
     assert [item.outcome.value for item in chain.records] == ["awaiting_goal", "awaiting_preflight", "active", "active", "active",
                                                               "active", "active", "closed"]
     assert [item.operational.phase.value for item in chain.records] == [
@@ -836,8 +891,7 @@ def test_a_research_id_or_grant_id_that_a_run_already_holds_is_not_fresh(world: 
 
     def request(research: str, grant: str) -> control.AdmissionRequest:
         return make_request(world, brief, slot=2, label="b",
-                            spec={"research_id": hexed(research), "output_root": str(world.runs / "run-b"), "baseline": world.incumbent,
-                                  "fingerprints": dict(world.research.fingerprints)},
+                            spec=fake_spec(world, hexed(research), world.runs / "run-b"),
                             grant={"grant_id": hexed(grant), "max_usd": "10", "max_attempts": 100})
 
     refused(world, request("a research", "b grant"), brief, Refusal.ROOT_NOT_FRESH)
@@ -849,8 +903,7 @@ def test_a_research_id_or_grant_id_that_a_run_already_holds_is_not_fresh(world: 
 def test_a_research_root_must_sit_where_the_scans_of_later_admissions_look(world: World, tmp_path: Path) -> None:
     brief = make_brief(world)
     for elsewhere in (world.root / "elsewhere" / "run-a", world.runs / "nested" / "run-a", world.root / "run-a"):
-        request = make_request(world, brief, spec={"research_id": hexed("a research"), "output_root": str(elsewhere),
-                                                   "baseline": world.incumbent, "fingerprints": dict(world.research.fingerprints)})
+        request = make_request(world, brief, spec=fake_spec(world, hexed("a research"), elsewhere))
         refused(world, request, brief, Refusal.ROOT_OUTSIDE_RUNS)
     assert admit(world, brief)[0].outcome is Outcome.AWAITING_GOAL
     assert (world.runs / "run-a").is_dir()  # a root under the runs root is found by the lock and survivor scans
@@ -884,7 +937,7 @@ def test_duplicate_admission_replays_one_claim(world: World) -> None:
     second = control.admit(request, brief, binding=world.binding, ports=world.ports)
     assert second.replayed and second.run_id == first.run_id and second.outcome is Outcome.AWAITING_GOAL
     assert second.objective == first.objective
-    assert len(world.store().claims()) == 1 and world.research.calls == ["initialize"] and len(world.qualified) == 1
+    assert len(world.store().claims()) == 1 and world.research.calls == ADMISSION and len(world.qualified) == 1
     other = make_request(world, brief, label="b")
     assert control.admit(other, brief, binding=world.binding, ports=world.ports).reason == "slot_consumed"
     assert len(world.store().claims()) == 1
@@ -1116,8 +1169,8 @@ def test_repeat_relabelling_cannot_bypass_the_registry(world: World) -> None:
                           forecast=control.Forecast("success_difference", "points", 1, 4), allowed_files=("src/protocol.rs",))
     assert reworded.registry_key == first.claim.registry_key
     refused(world, make_request(world, reworded, slot=2, label="b"), reworded, Refusal.REPEAT_UNLABELLED, detail="slot:1")
-    same = Scientific(None, "unknown", "unknown")
-    wrong = replace(reworded, prior_results=(control.PriorResult(1, Scientific("retained", "inside", "false")),), repeat_of=(1,))
+    same = Scientific(None, "unknown", "unknown", "resource")
+    wrong = replace(reworded, prior_results=(control.PriorResult(1, Scientific("rejected", "inside", "false", "resource")),), repeat_of=(1,))
     refused(world, make_request(world, wrong, slot=2, label="b"), wrong, Refusal.PRIOR_RESULTS_MISMATCH)
     labelled = replace(reworded, prior_results=(control.PriorResult(1, same),), repeat_of=(1,))
     assert labelled.registry_key == reworded.registry_key
@@ -1127,7 +1180,7 @@ def test_repeat_relabelling_cannot_bypass_the_registry(world: World) -> None:
 
 
 def test_a_repeat_label_without_a_match_and_a_wrong_prior_result_are_refused(world: World) -> None:
-    unknown = Scientific(None, "unknown", "unknown")
+    unknown = Scientific(None, "unknown", "unknown", "resource")
     novel = make_brief(world, prior_results=(control.PriorResult(1, unknown),), repeat_of=(1,))
     refused(world, make_request(world, novel), novel, Refusal.REPEAT_LABEL_UNMATCHED, detail="slot:1")
     listed = make_brief(world, prior_results=(control.PriorResult(3, unknown),))
@@ -1137,13 +1190,14 @@ def test_a_repeat_label_without_a_match_and_a_wrong_prior_result_are_refused(wor
 def test_a_prior_result_must_be_what_the_earlier_close_recorded(world: World) -> None:
     run, candidate = ready_to_close(world)
     assert close(world, run).accepted
-    recorded = Scientific("inconclusive", "inside", "false")
+    recorded = Scientific("inconclusive", "inside", "false", "resource")
     assert run.current().scientific == recorded
     world.ledger = make_ledger(run.claim.research_id)
     base = dict(mechanism_class="guidance_text", text_only=None, allowed_files=("src/protocol.rs",), repeat_of=(1,))
-    for wrong in (Scientific("retained", "inside", "false"), Scientific("inconclusive", "outside", "false"),
-                  Scientific("inconclusive", "inside", "true"), Scientific(None, "inside", "false"), Scientific(),
-                  Scientific("inconclusive", "unknown", "unknown")):
+    for wrong in (Scientific("rejected", "inside", "false", "resource"), Scientific("inconclusive", "outside", "false", "resource"),
+                  Scientific("inconclusive", "inside", "true", "resource"), Scientific(None, "inside", "false", "resource"),
+                  Scientific(), Scientific("inconclusive", "unknown", "unknown", "resource"),
+                  Scientific("inconclusive", "inside", "false", "correctness"), Scientific("inconclusive", "inside", "false")):
         brief = make_brief(world, prior_results=(control.PriorResult(1, wrong),), **base)
         refused(world, make_request(world, brief, slot=2, label="b"), brief, Refusal.PRIOR_RESULTS_MISMATCH, detail="slot:1")
     brief = make_brief(world, prior_results=(control.PriorResult(1, recorded),), **base)
@@ -1270,7 +1324,7 @@ def test_a_stop_that_lands_between_the_checks_and_the_claim_spends_no_slot(world
         return {"export_writable": True}
 
     refused(world, request, brief, Refusal.STOPPED_BEFORE_ADMISSION, ports=replace(world.ports, qualify=qualify_then_stop))
-    assert not world.store().claim_path(1).exists() and world.research.calls == []
+    assert not world.store().claim_path(1).exists() and world.research.calls == ["check", "prefetch"]  # checked, never initialized
 
 
 def test_a_stop_that_loses_the_race_for_the_claim_still_ends_the_run(world: World, monkeypatch) -> None:
@@ -1335,7 +1389,7 @@ def test_identities_are_rechecked_at_preflight(world: World) -> None:
     world.watcher.write_text("changed before the preflight\n")
     result = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
     assert not result.accepted and result.reason is Refusal.IDENTITY_CHANGED and result.detail["detail"] == ["file.watcher"]
-    assert world.research.calls == ["initialize"] and run.current().outcome is Outcome.STOPPED
+    assert world.research.calls == ADMISSION and run.current().outcome is Outcome.STOPPED
     assert run.current().operational.reason == "identity_changed"
 
 
@@ -1348,7 +1402,7 @@ def test_preflight_needs_the_exact_goal_and_the_right_state(world: World) -> Non
                 {"goal": {**good, "threadId": ""}}, {"goal": {**good, "createdAt": -1}}, {"goal": None}, {}, "active"):
         result = control.preflight_start(run.id, goal_reading=bad, trace=trace, binding=world.binding, ports=world.ports)
         assert not result.accepted and result.reason is Refusal.GOAL_READING_INVALID
-    assert world.research.calls == ["initialize"]
+    assert world.research.calls == ADMISSION
     early = control.preflight_finish(run.id, goal_reading=reading(run), binding=world.binding, ports=world.ports)
     assert not early.accepted and early.reason is Refusal.NOT_IN_STATE
     missing = control.preflight_start(hexed("nobody"), goal_reading=reading(run), trace=trace, binding=world.binding, ports=world.ports)
@@ -1361,7 +1415,7 @@ def test_a_latched_run_is_settled_by_a_preflight_that_finds_the_latch(world: Wor
     result = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
     assert result.reason is Refusal.RUN_STOPPED and result.outcome is Outcome.STOPPED
     assert run.current().outcome is Outcome.STOPPED and run.current().operational.reason == "agent_stop"
-    assert world.research.calls == ["initialize"] and not run.exists("session-binding.json")
+    assert world.research.calls == ADMISSION and not run.exists("session-binding.json")
 
 
 def test_a_failed_preflight_leaves_the_state_alone(world: World) -> None:
@@ -1512,7 +1566,7 @@ def test_a_submission_outside_the_allowed_files_is_refused_and_imports_nothing(w
         response = send(world, run, 1 + len(list((run.dir / "endpoint").glob("*.json"))), "submit", files_payload(files))
         assert not response.accepted and response.reason is Refusal.SCOPE_ESCAPE, files
     assert not run.exists("submission.json")
-    assert git("for-each-ref", "refs/mdtools-research", cwd=world.repo) == ""
+    assert candidate_refs(world) == []
     for path in (".git/config", "../escape.rs", "/etc/passwd", "bench/expected/t1_out.md", "src/../Cargo.toml"):
         assert send(world, run, 9, "submit", files_payload({path: b"x"})).reason is Refusal.REQUEST_INVALID
 
@@ -1527,7 +1581,7 @@ def test_a_submission_replaces_files_only(world: World) -> None:
     run = preflight(world, admitted(world, open_brief(world, allowed_files=("src/data.rs",))))
     response = send(world, run, 1, "submit", files_payload({"src/data.rs": b"x\n"}))
     assert response.reason is Refusal.SUBMISSION_INVALID and response.detail["detail"] == ["src/data.rs"]
-    assert not run.exists("submission.json") and git("for-each-ref", "refs/mdtools-research", cwd=world.repo) == ""
+    assert not run.exists("submission.json") and candidate_refs(world) == []
 
 
 def test_text_only_bytes_must_equal_the_frozen_text(world: World) -> None:
@@ -1540,7 +1594,7 @@ def test_text_only_bytes_must_equal_the_frozen_text(world: World) -> None:
         assert not response.accepted and response.reason is Refusal.TEXT_DRIFT
     other = send(world, run, 6, "submit", files_payload({"src/protocol.rs": exact, "src/cli/read.rs": b"x\n"}))
     assert other.reason is Refusal.SCOPE_ESCAPE
-    assert git("for-each-ref", "refs/mdtools-research", cwd=world.repo) == "" and not run.exists("submission.json")
+    assert candidate_refs(world) == [] and not run.exists("submission.json")
     assert send(world, run, 7, "submit", files_payload({"src/protocol.rs": exact})).accepted
 
 
@@ -1548,7 +1602,7 @@ def test_a_submission_is_text_checked_by_research_and_unique(world: World) -> No
     run = preflight(world, admitted(world, open_brief(world)))
     world.research.scope_fault_value = "protected_product_path_changed"
     refused_scope = send(world, run, 1, "submit", files_payload({"src/protocol.rs": b"x\n"}))
-    assert refused_scope.reason is Refusal.SCOPE_ESCAPE and git("for-each-ref", "refs/mdtools-research", cwd=world.repo) == ""
+    assert refused_scope.reason is Refusal.SCOPE_ESCAPE and candidate_refs(world) == []
     world.research.scope_fault_value = None
     assert send(world, run, 2, "submit", files_payload({"src/protocol.rs": b"\xff\xfe"})).reason is Refusal.SUBMISSION_INVALID
     first = send(world, run, 3, "submit", files_payload({"src/protocol.rs": b"one\n"}))
@@ -2415,7 +2469,7 @@ def test_a_close_record_is_written_in_the_shape_of_the_outcome_blocks(world: Wor
                                       "native_proof_sha256": control.digest(world.research.proof_value)}
     assert set(record["operational"]) == {"phase", "started_at", "ended_at", "reason", "ownership"}
     assert record["operational"]["phase"] == "closure" and closed["evidence_sha256"] == digest_of((run.dir / "close.json").read_bytes())
-    assert control.CloseRecord.from_dict(record).scientific == Scientific("inconclusive", "inside", "false")
+    assert control.CloseRecord.from_dict(record).scientific == Scientific("inconclusive", "inside", "false", "resource")
 
 
 @pytest.mark.parametrize("name,change", [("brief.json", {"mechanism": "A different mechanism than the one admitted."}),
@@ -2426,7 +2480,7 @@ def test_altered_records_stop_the_preflight_too(world: World, name: str, change:
     edited = {**json.loads(path.read_text()), **change}
     path.write_text(canonical_json(edited) + "\n")
     result = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
-    assert result.reason is Refusal.RECORDS_ALTERED and world.research.calls == ["initialize"]
+    assert result.reason is Refusal.RECORDS_ALTERED and world.research.calls == ADMISSION
 
 
 def test_a_stored_inventory_edited_to_match_a_change_still_stops_the_spawn(world: World) -> None:
@@ -2486,17 +2540,18 @@ def test_close_records_forecast_and_falsifier_from_receipts(world: World, measur
     run, candidate = ready_to_close(world)
     world.research.report_value = {**world.research.report_value, "measurements": measurements}
     assert close(world, run).accepted
-    assert loaded(run, "close.json")["scientific"] == {"label": "inconclusive", "forecast": forecast, "falsifier": falsifier}
+    assert loaded(run, "close.json")["scientific"] == {"label": "inconclusive", "forecast": forecast, "falsifier": falsifier,
+                                                        "route": "resource"}
 
 
 def test_a_report_without_measurements_leaves_forecast_and_falsifier_unknown(world: World) -> None:
-    """Research reports carry no measurements yet, which is honest: nothing is read from prose or guessed."""
+    """A report without measurements (a run rejected before any trial carries none) leaves both unknown: nothing is read from prose or guessed."""
     run, candidate = ready_to_close(world)
     report = {key: value for key, value in world.research.report_value.items() if key != "measurements"}
     world.research.report_value = report
     assert control.BenchResearch().measurements(report) == {}
     assert close(world, run).accepted
-    assert run.current().scientific == Scientific("inconclusive", "unknown", "unknown")
+    assert run.current().scientific == Scientific("inconclusive", "unknown", "unknown", "resource")
 
 
 def test_measurements_are_keyed_by_the_names_research_defines() -> None:
@@ -2518,10 +2573,10 @@ def test_a_stopped_run_closes_with_unknown_forecast_and_no_label(world: World) -
     response = close(world, run)
     assert response.accepted and response.detail["terminal"] == "stopped"
     record = loaded(run, "close.json")
-    assert record["scientific"] == {"label": None, "forecast": "unknown", "falsifier": "unknown"}
+    assert record["scientific"] == {"label": None, "forecast": "unknown", "falsifier": "unknown", "route": "resource"}
     assert record["operational"]["reason"] == "scope_insufficient" and record["operational"]["phase"] == "diagnosis"
     assert record["rollout"]["bytes"] == trace.stat().st_size and record["diff"] is not None
-    assert run.current().scientific == Scientific()
+    assert run.current().scientific == Scientific(None, "unknown", "unknown", "resource")
 
 
 def test_a_close_published_before_a_crash_is_adopted_not_recomputed(world: World) -> None:
@@ -2761,8 +2816,9 @@ def test_the_default_research_port_decodes_through_the_bench_constructors(world:
     port = control.BenchResearch()
     with pytest.raises(Exception):
         port.decode({"unexpected": 1}, {"also": 2})
-    records_ = control.RunRecords(hexed("r"), hexed("g"), Path("/runs/x"), world.repo, world.incumbent, world.incumbent, Decimal(10), 100,
-                                  {}, None, None)
+    records_ = control.RunRecords(research_id=hexed("r"), grant_id=hexed("g"), route="resource", output_root=Path("/runs/x"),
+                                  product_root=world.repo, baseline=world.incumbent, controller_source_commit=world.incumbent,
+                                  corpus_commit=world.incumbent, max_usd=Decimal(10), max_attempts=100, expected={}, spec=None, grant=None)
     argv = port.advance_argv(records_, interpreter="/usr/bin/python3", grant=Path("/g.json"), goal_reading=Path("/r.json"))
     assert argv[:2] == ["/usr/bin/python3", "-I"] and argv[3] == "advance" and argv[-2:] == ["--stop-after", "1"]
     assert argv[argv.index("--grant") + 1] == "/g.json" and argv[argv.index("--goal-reading") + 1] == "/r.json"
@@ -2904,3 +2960,116 @@ def test_the_rules_each_owner_keeps_are_not_copied_here() -> None:
         assert not hasattr(control, name), name
     assert not hasattr(records, "_UNAVAILABLE") and control.UNAVAILABLE is records.UNAVAILABLE
     assert subprocess.SubprocessError in records.UNAVAILABLE and ContainmentError in records.UNAVAILABLE
+
+
+def test_a_controller_commit_that_does_not_hold_the_running_sources_spends_no_slot(world: World) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    world.research.source_fault = "controller_source_files_differ"
+    result = refused(world, request, brief, Refusal.CONTROLLER_SOURCE_MISMATCH, detail="controller_source_files_differ")
+    assert result.reason == "controller_source_mismatch"
+    assert world.research.calls == ["check"]  # nothing was fetched, qualified or written
+    assert world.qualified == [] and not world.store().claim_path(1).exists()
+    world.research.source_fault = None
+    assert admit(world, brief)[0].outcome is Outcome.AWAITING_GOAL  # the slot the refusal left free
+    assert world.store().claim_path(1).is_file()
+
+
+def test_a_failed_dependency_fetch_spends_no_slot_and_no_export(world: World) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    world.research.prefetch_fault = True
+    refused(world, request, brief, Refusal.CHECK_UNAVAILABLE)
+    assert world.research.calls == ["check", "prefetch"] and world.qualified == []
+    world.research.prefetch_fault = False
+    world.research.calls.clear()
+    assert admit(world, brief)[0].outcome is Outcome.AWAITING_GOAL and world.research.calls == ADMISSION
+
+
+def test_the_checks_and_the_fetch_come_before_the_ownership_accounting_and_quota_reads(world: World) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    world.research.source_fault = "controller_source_commit_unavailable"
+    reads = []
+    ports = replace(world.ports, envelope=lambda: reads.append("envelope") or world.ledger,
+                    quota=lambda route: reads.append("quota") or world.observation)
+    refused(world, request, brief, Refusal.CONTROLLER_SOURCE_MISMATCH, ports=ports)
+    assert reads == []  # the quota observation is read only once nothing else can refuse
+
+
+def test_admission_pins_the_controller_commit_so_a_replay_can_always_reach_it(world: World) -> None:
+    run = admitted(world)
+    pinned = git("rev-parse", "refs/mdtools-research/study-a/slot-01-controller", cwd=world.repo).strip()
+    assert pinned == world.incumbent == run.claim.incumbent
+    assert candidate_refs(world) == []  # and it is not mistaken for an imported candidate
+    again, _, _ = admit(world)
+    assert again.replayed and git("rev-parse", "refs/mdtools-research/study-a/slot-01-controller", cwd=world.repo).strip() == pinned
+
+
+def test_a_reference_that_names_another_commit_stops_the_run_it_would_have_pinned(world: World) -> None:
+    tree = git("rev-parse", "HEAD^{tree}", cwd=world.repo).strip()
+    other = git("commit-tree", tree, "-m", "another controller commit", cwd=world.repo).strip()
+    git("update-ref", "refs/mdtools-research/study-a/slot-01-controller", other, cwd=world.repo)
+    result, _, _ = admit(world)
+    assert result.outcome is Outcome.STOPPED and result.reason == "preparation_failed"  # the slot was spent, so the run ends
+    assert "initialize" not in world.research.calls
+    assert git("rev-parse", "refs/mdtools-research/study-a/slot-01-controller", cwd=world.repo).strip() == other  # never moved
+
+
+def test_the_route_of_the_definition_must_be_the_route_of_the_request_and_the_brief(world: World) -> None:
+    brief = make_brief(world)
+    elsewhere = fake_spec(world, hexed("a research"), world.runs / "run-a", route="correctness")
+    refused(world, make_request(world, brief, spec=elsewhere), brief, Refusal.BINDING_MISMATCH, detail="spec_route")
+    wrong_brief = replace(brief, route="correctness", text_only=None, allowed_files=("src/protocol.rs",))
+    refused(world, make_request(world, wrong_brief, route="resource"), wrong_brief, Refusal.BINDING_MISMATCH)
+    assert world.research.calls == []  # a route that disagrees is found before the research port is asked anything
+
+
+def test_the_route_is_one_of_the_frozen_identities_and_a_changed_one_stops_the_run(world: World) -> None:
+    run = preflight(world, admitted(world))
+    assert loaded(run, "identities.json")["route"] == "resource"
+    assert submit_exact(world, run).accepted
+    spec = loaded(run, "spec.json")
+    (run.dir / "spec.json").write_text(json.dumps({**spec, "route": "correctness"}))
+    response = advance(world, run, 2)
+    assert response.reason is Refusal.IDENTITY_CHANGED and "route" in response.detail["detail"]
+    assert world.spawner.argvs == [] and run.current().outcome is Outcome.STOPPED
+
+
+def test_a_close_refuses_a_report_scored_for_another_route(world: World) -> None:
+    run, candidate = ready_to_close(world)
+    report = world.research.report_value
+    world.research.report_value = {**report, "assessment": {"route": "correctness", "verdict": "inconclusive"}}
+    held = close(world, run)
+    assert held.reason is Refusal.CLOSE_INCOMPLETE and "route" in held.detail["detail"] and not run.exists("close.json")
+    world.research.report_value = {**report, "assessment": {"route": "resource", "verdict": "inconclusive"}}
+    assert close(world, run).accepted
+    assert run.current().scientific.route == "resource" and run.current().scientific.label == "inconclusive"
+
+
+def test_a_stopped_run_records_the_route_and_no_label(world: World) -> None:
+    run = preflight(world, admitted(world))
+    stop(world, run, reason="scope_insufficient")
+    assert close(world, run).accepted
+    assert run.current().scientific == Scientific(None, "unknown", "unknown", "resource")
+
+
+def test_a_run_that_registers_and_finishes_in_one_advance_shows_both_receipts_once(world: World) -> None:
+    run, candidate = ready_to_close(world, open_brief(world))
+    assert send(world, run, 1, "submit", files_payload({"src/protocol.rs": b"x\n", "src/cli/read.rs": b"pub fn read() {}\n// e\n"})).accepted
+    world.spawner.prints("finished")
+    shown = advance(world, run, 2)
+    assert shown.accepted and set(shown.detail) >= {"registration", "terminal", "finished"} and shown.detail["finished"] is True
+    assert shown.detail["registration"]["created"] is True
+    again = advance(world, run, 2)  # the same request: answered, not repeated
+    assert again.replayed and "registration" not in again.detail and "terminal" not in again.detail
+    assert again.detail["finished"] is True and len(world.spawner.argvs) == 1
+    later = advance(world, run, 3)  # a new request after the registration: no registration receipt, a terminal one
+    assert later.accepted and "registration" not in later.detail and "terminal" in later.detail
+
+
+def test_a_registration_that_was_not_new_shows_created_false(world: World) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    world.research.registered = True  # research already held the iteration
+    assert advance(world, run, 2).detail["registration"]["created"] is False

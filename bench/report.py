@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import asdict
 from pathlib import Path
 import sys
@@ -30,18 +30,23 @@ def trial_views(schedule: Sequence[tuple[str, str, str, int]], starts: Sequence[
         raise RecordIntegrityError("report cannot pool experiments")
     if any(not isinstance(start, AttemptStart) for start in starts) or any(not isinstance(result, AttemptResult) for result in results):
         raise RecordIntegrityError("report requires validated records")
-    if len(set(schedule)) != len(schedule):
+    scheduled = frozenset(schedule)
+    if len(scheduled) != len(schedule):
         raise RecordIntegrityError("duplicate scheduled trial")
     if len({start.key for start in starts}) != len(starts) or len({result.key for result in results}) != len(results):
         raise RecordIntegrityError("duplicate attempt across bundles")
-    if any(record.key.trial not in schedule for record in (*starts, *results)):
+    if any(record.key.trial not in scheduled for record in (*starts, *results)):
         raise RecordIntegrityError("foreign/unscheduled attempt")
+    starts_of, results_of = defaultdict(list), defaultdict(list)
+    for start in starts:
+        starts_of[start.key.trial].append(start)
+    for result in results:
+        results_of[result.key.trial].append(result)
     views = []
     for trial in schedule:
-        trial_starts = [start for start in starts if start.key.trial == trial]
-        trial_results = sorted((result for result in results if result.key.trial == trial), key=lambda result: result.key.ordinal)
+        trial_results = sorted(results_of[trial], key=lambda result: result.key.ordinal)
         allowance = campaign.retry_allowance(trial) if campaign else retry_allowance
-        disposition = derive_trial_disposition(trial, starts=trial_starts, results=trial_results, retry_allowance=allowance)
+        disposition = derive_trial_disposition(trial, starts=starts_of[trial], results=trial_results, retry_allowance=allowance)
         views.append(TrialView(trial, disposition, tuple(trial_results)))
     return tuple(views)
 

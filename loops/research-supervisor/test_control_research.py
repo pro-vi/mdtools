@@ -30,7 +30,8 @@ import usage  # noqa: E402
 from bench import harness, research  # noqa: E402
 from bench.manifest import CORPUS_PATHS, canonical_json, sha256_text  # noqa: E402
 from bench.test_research import research_case  # noqa: E402,F401  (the fixture)
-from bench.test_research_continuation import THREAD, append_trace, event, item  # noqa: E402
+from bench.test_research_continuation import (  # noqa: E402
+    THREAD, append_trace, event, execution_text, item)
 from bench.trial_records import record_dict  # noqa: E402
 from quota import QuotaBucket, QuotaObservation, QuotaWindow  # noqa: E402
 from records import Outcome, Refusal, Scientific  # noqa: E402
@@ -61,7 +62,8 @@ class Case:
         for name in ("CHANGELOG.md", "LICENSE"):  # the product allowlist names them, and git archive needs each to exist
             (self.source / name).write_text("synthetic\n")
         git("add", "CHANGELOG.md", "LICENSE", cwd=self.source)
-        self.incumbent = case["commit"]()
+        self.commit = case["commit"]
+        self.incumbent = self.commit()
         objects = {path: git("rev-parse", f"{self.incumbent}:{path}", cwd=self.source) for path in CORPUS_PATHS}
         self.runs = self.root / "runs"
         self.runs.mkdir()
@@ -70,7 +72,8 @@ class Case:
                          producer_commits={"baseline": self.incumbent, "candidate": self.incumbent})
         consent = replace(case["spec"].preparation_consent, source_commit=self.incumbent, corpus_objects=objects,
                           output_roots=(str(self.output),))
-        self.spec = research.ResearchSpec.create(config, consent, self.source, self.incumbent, Path(case["spec"].cargo))
+        self.spec = research.ResearchSpec.create(config, consent, self.source, self.incumbent, Path(case["spec"].cargo),
+                                                 controller_source_commit=self.incumbent, route="resource")
         self.grant = research.ResearchGrant(self.spec.identity, "Synthetic test grant; not live authority.", 1, 50, 2)
         probe = self.root / "probe.txt"
         probe.write_text("probe\n")
@@ -161,6 +164,19 @@ class Case:
         return control.handle_request({"run_id": run.id, "sequence": sequence, "verb": verb, "payload": payload},
                                       binding=self.binding, ports=self.ports)
 
+    def printed(self, run: records.Run, sequence: int, verb: str, payload: dict[str, object]) -> str:
+        """What the run agent's execution call prints for a request: the controller's own command line, its own output."""
+        binding = self.root / "binding.json"
+        if not binding.exists():
+            records.write_once(binding, records.json_bytes(self.binding))
+        request = self.root / f"request-{sequence}.json"
+        request.write_bytes(records.json_bytes({"run_id": run.id, "sequence": sequence, "verb": verb, "payload": payload}))
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            code = control.main(["request", "--binding", str(binding), "--from", str(request)], ports_factory=lambda _: self.ports)
+        assert code == 0, shown.getvalue()
+        return shown.getvalue()
+
 
 @pytest.fixture
 def case(research_case: dict[str, object], tmp_path: Path) -> Case:
@@ -191,33 +207,67 @@ def test_the_lifecycle_runs_through_the_research_controller_of_this_checkout(cas
     assert git("diff", "--name-only", case.incumbent, candidate, cwd=case.source) == CANDIDATE_FILE
     assert git("rev-parse", "HEAD", cwd=case.source) == case.incumbent
 
-    advanced = case.send(run, 2, "advance", {"goal_reading": case.reading(run)})
-    assert advanced.accepted and advanced.detail["finished"] is True and advanced.detail["started_attempts"] == 0, advanced
+    printed = case.printed(run, 2, "advance", {"goal_reading": case.reading(run)})
+    advanced = json.loads(printed)
+    assert advanced["accepted"] and advanced["detail"]["finished"] is True and advanced["detail"]["started_attempts"] == 0, advanced
     assert case.advanced[0]["state"] == "finished" and case.advanced[0]["hold"] is None
     report = research.report_research(case.output)
     assert report["state"] == "finished" and report["decisions"][0]["verdict"] == "rejected"
     assert report["decisions"][0]["reason"] == "unchanged_producer" and report["decisions"][0]["candidate"] == candidate
-    assert "measurements" not in report  # research reports carry none yet, so a forecast and a falsifier cannot be evaluated
+    assert "measurements" not in report and "assessment" not in report  # rejected before any trial, so nothing was measured
     assert (case.output / "iterations/0001/iteration.json").is_file()
+    iteration = research._iterations(case.output, case.spec)[0]
+
+    # What the run agent was shown is the controller's own output. It carries research's registration receipt and the compact
+    # terminal receipt, each verbatim, and shows nothing of the label or the measurements.
+    assert advanced["detail"]["registration"] == research.registration_receipt(iteration, True)
+    assert advanced["detail"]["terminal"] == research.terminal_receipt(report)
+    assert len(printed) < 1024
+    assert report["decisions"][0]["verdict"] not in printed and "unchanged_producer" not in printed and "per_task" not in printed
 
     case.ledger = replace(case.ledger, research_ids=frozenset({run.claim.research_id}))
-    # Closing needs the native proof of the one-hypothesis lifecycle. Research's own verifier still wants two completed iterations
-    # and a checkpoint, so it refuses the evidence it is given; the close is held and nothing is written.
+    # Closing needs the native proof of the one-hypothesis lifecycle. The rollout shows no execution output yet, so the
+    # close is held and nothing is written.
+    base = trace.read_bytes()
     held = control.close_run(run.id, binding=case.binding, ports=case.ports)
     assert not held.accepted and held.reason is Refusal.CLOSE_INCOMPLETE and "replay" in held.detail["detail"], held
     assert run.current().outcome is Outcome.ACTIVE and not run.exists("close.json")
 
-    class Proven(control.BenchResearch):
-        """The real port except for the proof, which research has not been given yet: a proof that verifies, for this trace."""
+    # Each way the shown output can be wrong leaves the close held. The output is the controller's printed text, changed.
+    def held_with(text: str, *, first_turn: bool = False) -> None:
+        rows = [(canonical_json(row) + "\n").encode() for row in (
+            item("custom_tool_call", name="exec", call_id="advance", input="request advance"), execution_text(text, "advance"))]
+        lines = base.splitlines(keepends=True)
+        # The first turn is the one the boundary was drawn in; the Goal's automatic turn starts after it completes.
+        at = next(index for index, line in enumerate(lines) if b'"task_complete"' in line) if first_turn else len(lines)
+        trace.write_bytes(b"".join([*lines[:at], *rows, *lines[at:]]))
+        refused = control.close_run(run.id, binding=case.binding, ports=case.ports)
+        assert not refused.accepted and refused.reason is Refusal.CLOSE_INCOMPLETE and not run.exists("close.json"), refused
 
-        def verify_continuation(self, run_records, evidence):
-            return {"continuation_verified": True, "research_id": run_records.research_id, "trace_verified_bytes": trace.stat().st_size}
+    shown = json.loads(printed)
+    replayed = case.printed(run, 2, "advance", {"goal_reading": case.reading(run)})  # the same request answered again
+    assert json.loads(replayed)["replayed"] is True and "registration" not in json.loads(replayed)["detail"]
+    held_with(replayed)
+    held_with(printed, first_turn=True)  # the right text, shown in the turn that was already running when the boundary was drawn
+    for field, change in (("registration", lambda r: {**r, "created": False}), ("registration", lambda r: {**r, "number": 2}),
+                          ("terminal", lambda r: {**r, "report_sha256": "0" * 64}), ("terminal", lambda r: {**r, "research_id": "0" * 64}),
+                          ("registration", None), ("terminal", None)):
+        detail = {key: value for key, value in shown["detail"].items() if key != field or change is not None}
+        if change is not None:
+            detail[field] = change(shown["detail"][field])
+        held_with(canonical_json({**shown, "detail": detail}) + "\n")
+    held_with(canonical_json({**shown, "accepted": False}) + "\n")
+    held_with(canonical_json({"registration": shown["detail"]["registration"], "terminal": shown["detail"]["terminal"]}) + "\n")
 
-    closed = control.close_run(run.id, binding=case.binding, ports=replace(case.ports, research=Proven()))
+    # The rollout then shows, in the automatic Goal turn, the exact text the controller printed.
+    trace.write_bytes(base)
+    append_trace(trace, [item("custom_tool_call", name="exec", call_id="advance", input="request advance"),
+                         execution_text(printed, "advance")])
+    closed = control.close_run(run.id, binding=case.binding, ports=case.ports)
     assert closed.accepted and closed.outcome is Outcome.CLOSED and closed.detail["terminal"] == "completed", closed
     final = run.current()
     # The verdict is research's own; no measurement was reported, so the forecast and the falsifier are unknown and not guessed.
-    assert final.scientific == Scientific("rejected", "unknown", "unknown")
+    assert final.scientific == Scientific("rejected", "unknown", "unknown", "resource")
     record = json.loads((run.dir / "close.json").read_text())
     assert record["scope"]["paths"] == [CANDIDATE_FILE] and record["scan"]["flagged"] is False and record["review_hold"] is False
     assert (run.dir / "archive/rollout.jsonl").read_bytes() == trace.read_bytes()
@@ -225,6 +275,9 @@ def test_the_lifecycle_runs_through_the_research_controller_of_this_checkout(cas
         "preparation", "goal", "preflight", "implementation", "evaluation", "closure"]
     control.verify_run(run)
     assert git("rev-parse", "HEAD", cwd=case.source) == case.incumbent and git("status", "--porcelain", cwd=case.source) == ""
+    # The controller commit is pinned, and the route is one of the identities the run froze.
+    assert git("rev-parse", "refs/mdtools-research/study-a/slot-01-controller", cwd=case.source) == case.incumbent
+    assert frozen["route"] == case.spec.route == "resource"
 
 
 def test_the_real_port_refuses_a_changed_research_identity_at_admission_and_at_the_next_step(case: Case, monkeypatch) -> None:
@@ -262,10 +315,32 @@ def test_the_real_port_refuses_records_it_does_not_decode(case: Case) -> None:
     assert not case.output.exists() and case.store().claims() == []
 
 
-def test_the_real_port_measurements_are_empty_until_research_reports_them(case: Case) -> None:
+def test_the_real_port_measurements_are_empty_for_a_run_that_measured_nothing(case: Case) -> None:
     case.admit()
     port = control.BenchResearch()
     report = research.report_research(case.output)
     assert port.measurements(report) == {}
     brief = case.brief()
     assert control.evaluate_forecast(brief, port.measurements(report)) == ("unknown", "unknown")
+
+
+def test_the_real_port_refuses_a_controller_commit_that_does_not_hold_the_running_sources_before_the_claim(case: Case) -> None:
+    spec = replace(case.spec, controller_source_commit="1" * 40)  # a commit the product repository does not have
+    grant = replace(case.grant, research_id=spec.identity)
+    request = replace(case.request(), spec=json.loads(canonical_json(record_dict(spec))),
+                      grant=json.loads(canonical_json(record_dict(grant))))
+    refused = control.admit(request, case.brief(), binding=case.binding, ports=case.ports)
+    assert refused.outcome is Outcome.REFUSED_BEFORE_START and refused.reason == "controller_source_mismatch", refused
+    assert refused.detail == ("controller_source_commit_unavailable",)
+    assert case.store().claims() == [] and not case.output.exists()  # no slot was spent and nothing was written
+    # A commit that is there but holds other sources is the same refusal, with its own fixed reason.
+    (case.source / "bench" / "research.py").write_text((case.source / "bench" / "research.py").read_text() + "\n# altered\n")
+    git("add", "bench/research.py", cwd=case.source)
+    other = case.commit()
+    git("reset", "-q", "--hard", case.incumbent, cwd=case.source)  # the checkout stays at the incumbent; only the commit is another
+    spec = replace(case.spec, controller_source_commit=other)
+    request = replace(request, spec=json.loads(canonical_json(record_dict(spec))),
+                      grant=json.loads(canonical_json(record_dict(replace(case.grant, research_id=spec.identity)))))
+    refused = control.admit(request, case.brief(), binding=case.binding, ports=case.ports)
+    assert refused.reason == "controller_source_mismatch" and refused.detail == ("controller_source_files_differ",), refused
+    assert case.store().claims() == [] and not case.output.exists()

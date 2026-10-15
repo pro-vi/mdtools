@@ -38,7 +38,7 @@ if __package__ in (None, ""):
 
 import containment
 import usage
-from bench import harness, research
+from bench import harness, research, stats
 from bench.candidate_sandbox import SandboxRefused, discard
 from bench.claude_shell import ContainmentError, ProcessIdentity, ProcessState, process_state
 from bench.manifest import CORPUS_PATHS, canonical_json, sha256_file, sha256_text
@@ -53,7 +53,6 @@ from records import (
     decline, digest, end_owned_work, finish_stop, hex_digest, integer, is_live, json_bytes, jsonable, load, lock_held, lock_or_none,
     make, nested, optional, private_directory, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
 
-ROUTES = ("resource", "correctness")
 VERBS = ("submit", "advance", "stop")
 
 # The vocabulary is frozen: a brief outside it is refused, never matched by synonym. Measurements are named by research.
@@ -63,7 +62,7 @@ PRODUCT_SURFACES = ("agent_reference", "cli_output", "cli_errors", "cli_flags", 
 DIRECTIONS = ("increase", "decrease")
 FALSIFIER_OPERATORS = {"lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge}
 VOCABULARY_SHA256 = sha256_text(canonical_json({
-    "classes": MECHANISM_CLASSES, "surfaces": PRODUCT_SURFACES, "directions": DIRECTIONS, "routes": ROUTES,
+    "classes": MECHANISM_CLASSES, "surfaces": PRODUCT_SURFACES, "directions": DIRECTIONS, "routes": stats.ROUTES,
     "measurements": list(research.MEASUREMENT_KEYS), "operators": sorted(FALSIFIER_OPERATORS)}))
 
 LEDGER_MAX_AGE_SECONDS = 900  # chosen: the age bound the quota read uses (quota.QUOTA_MAX_AGE_SECONDS)
@@ -256,7 +255,7 @@ class Brief:
         choice(self.product_surface, PRODUCT_SURFACES, "product surface")
         choice(self.direction, DIRECTIONS, "direction")
         text(self.mechanism, "mechanism", limit=2000)  # chosen
-        choice(self.route, ROUTES, "route")
+        choice(self.route, stats.ROUTES, "route")
         if not self.allowed_files or list(self.allowed_files) != sorted(set(self.allowed_files)):
             raise RecordIntegrityError("allowed files must be nonempty, sorted and unique")
         for path in self.allowed_files:
@@ -462,7 +461,7 @@ class AdmissionRequest:
             raise RecordIntegrityError("unknown admission request")
         text(self.study_id, "study id", limit=100)
         integer(self.slot, "slot", minimum=1, maximum=STUDY_SLOTS)
-        choice(self.route, ROUTES, "route")
+        choice(self.route, stats.ROUTES, "route")
         hex_digest(self.brief_sha256, "brief digest")
         hex_digest(self.policy_sha256, "policy digest")
         if type(self.incumbent) is not str or not re.fullmatch(r"[0-9a-f]{40}", self.incumbent):
@@ -547,9 +546,11 @@ class RunRecords:
 
     research_id: str
     grant_id: str
+    route: str
     output_root: Path
     product_root: Path
     baseline: str
+    controller_source_commit: str
     corpus_commit: str
     max_usd: Decimal
     max_attempts: int
@@ -566,13 +567,25 @@ class BenchResearch:
         allowance = research.ResearchGrant.from_dict(grant)
         allowance.assert_scope(parsed)
         return RunRecords(
-            research_id=parsed.identity, grant_id=allowance.identity, output_root=Path(parsed.config.output_root),
+            research_id=parsed.identity, grant_id=allowance.identity, route=parsed.route, output_root=Path(parsed.config.output_root),
             product_root=Path(parsed.product_root), baseline=parsed.initial_baseline,
-            corpus_commit=parsed.preparation_consent.source_commit, max_usd=Decimal(str(allowance.max_usd)),
-            max_attempts=allowance.max_attempts, expected=research.frozen_identities(parsed), spec=parsed, grant=allowance)
+            controller_source_commit=parsed.controller_source_commit, corpus_commit=parsed.preparation_consent.source_commit,
+            max_usd=Decimal(str(allowance.max_usd)), max_attempts=allowance.max_attempts,
+            expected=research.frozen_identities(parsed), spec=parsed, grant=allowance)
 
     def current(self, records: RunRecords) -> Mapping[str, str]:
         return research.current_identities(records.spec)
+
+    def check(self, records: RunRecords) -> None:
+        """The read-only checks of a definition, which a refusal must precede the claim of a slot: a controller commit that
+        does not hold the running sources is its own refusal."""
+        try:
+            research.check_research(records.spec, records.grant)
+        except research.ControllerSourceError as error:
+            raise Refused(Refusal.CONTROLLER_SOURCE_MISMATCH, [error.fault]) from None
+
+    def prefetch(self, records: RunRecords) -> None:
+        research.prefetch_dependencies(records.spec)
 
     def initialize(self, records: RunRecords) -> None:
         research.initialize_research(records.spec, records.grant)
@@ -593,9 +606,10 @@ class BenchResearch:
     def complete_preflight(self, records: RunRecords, *, goal_reading: Record) -> Record:
         return research.complete_preflight(records.output_root, goal_reading=goal_reading, grant=records.grant)
 
-    def register(self, records: RunRecords, proposal: Record, *, goal_reading: Record) -> bool:
-        return research.register_proposal(records.output_root, dict(proposal), grant=records.grant,
-                                          goal_reading=goal_reading)[1]
+    def register(self, records: RunRecords, proposal: Record, *, goal_reading: Record) -> Record:
+        """Register the proposal and return research's registration receipt, ``created`` included."""
+        return research.registration_receipt(*research.register_proposal(
+            records.output_root, dict(proposal), grant=records.grant, goal_reading=goal_reading))
 
     def scope_fault(self, records: RunRecords, candidate: str) -> str | None:
         return research.scope_fault(records.spec, candidate)
@@ -608,12 +622,17 @@ class BenchResearch:
     def report(self, records: RunRecords) -> Record:
         return research.report_research(records.output_root)
 
+    def terminal_receipt(self, records: RunRecords) -> Record:
+        """Research's compact terminal receipt for the report as replayed now: the digest of that report, nothing of it."""
+        return research.terminal_receipt(research.report_research(records.output_root))
+
     def verify_continuation(self, records: RunRecords, evidence: Record) -> Record:
         return research.verify_continuation(records.output_root, evidence)
 
     def measurements(self, report: Record) -> dict[str, Decimal | None]:
-        """The report's measurements, keyed as ``research.MEASUREMENT_KEYS``. A report that carries none (as every report does
-        until research emits them) gives an empty mapping, and the forecast and falsifier stay unknown."""
+        """The report's measurements, keyed as ``research.MEASUREMENT_KEYS``. Research reports them for a completed assessment;
+        a run rejected before any trial carries none, which gives an empty mapping, and the forecast and falsifier stay
+        unknown."""
         raw = report.get("measurements", {})
         if type(raw) is not dict or not set(raw) <= set(research.MEASUREMENT_KEYS):
             raise RecordIntegrityError("measurements must be an object keyed by research's measurement names")
@@ -758,7 +777,8 @@ class Observation:
 
 def observe_identities(binding: Binding, records: RunRecords, ports: Ports) -> Observation:
     """Digests of everything a run must not change under: pinned files, research sources, the configuration inventory, the
-    checkout's tree and the binding itself. Computed fresh each time, never taken from a caller or a record."""
+    checkout's tree and the binding itself, and the route the run is judged by. Computed fresh each time, never taken from a
+    caller; the route is the one the run's saved definition names."""
     if ports.inventory is None:
         raise Refused(Refusal.INVENTORY_UNAVAILABLE)
     try:
@@ -766,7 +786,7 @@ def observe_identities(binding: Binding, records: RunRecords, ports: Ports) -> O
     except InventoryRefused as error:
         raise Refused(Refusal.INVENTORY_UNAVAILABLE, [error.reason_code]) from None
     identities = {"binding": binding.identity, "policy": binding.policy_sha256, "inventory": configuration.digest,
-                  "incumbent_tree": _checkout_tree(binding.repository)}
+                  "incumbent_tree": _checkout_tree(binding.repository), "route": records.route}
     for name, pin in sorted(binding.pinned_files.items()):
         path = Path(pin.path)
         identities["file." + name] = sha256_file(path) if path.is_file() else "absent"
@@ -1043,8 +1063,8 @@ def _replay(run: Run, ports: Ports, binding: Binding) -> Admission:
 def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: Ports, store: Store,
               evidence: dict[str, object]) -> tuple[Claim, RunRecords, Observation, dict[str, str]]:
     """Every admission check, in order; the first failure refuses and creates no claim. The cheap request checks come first, then
-    the decoded records and the identities, then ownership, accounting and quota, and last the run agent's export and its sandbox.
-    Returns the claim and what preparing the run needs."""
+    the decoded records and the identities, then the research definition's own checks and the dependency fetch, then ownership,
+    accounting and quota, and last the run agent's export and its sandbox. Returns the claim and what preparing the run needs."""
     now = ports.clock()
     if store.request_latch(request.identity).exists():
         raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
@@ -1064,6 +1084,8 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
         records = ports.research.decode(request.spec, request.grant)
     except (RecordIntegrityError, KeyError, TypeError, ValueError, AttributeError):
         raise Refused(Refusal.REQUEST_INVALID) from None
+    if records.route != request.route:
+        raise Refused(Refusal.BINDING_MISMATCH, ["spec_route"])
     if records.product_root != binding.repository or records.baseline != request.incumbent:
         raise Refused(Refusal.SOURCE_MISMATCH, ["spec_source"])
     if records.output_root.parent != binding.runs_root:
@@ -1086,6 +1108,10 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
             if content is None:
                 raise Refused(Refusal.TEXT_TARGET_MISMATCH, [edit.path])
             edit.apply(content)
+    # What would make the research definition fail after the claim is found now, while a refusal still costs no slot: the
+    # definition's own checks (the controller commit among them) and the dependency fetch.
+    ports.research.check(records)
+    ports.research.prefetch(records)
     check_ownership(binding, store, ports)
     ledger = ports.envelope()
     check_accounting(binding, ledger, records, store, ports.clock())
@@ -1146,6 +1172,8 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
         where = agent_paths(work)
         objective = objective_for(run.id, records.research_id, claim.slot, brief.identity, Path(where.brief_view), Path(where.export))
         run.publish("objective.txt", objective.encode())
+        # A replay re-runs the sources of this commit, so the repository must keep it reachable.
+        pin_reference(binding.repository, slot_reference(claim, "-controller"), records.controller_source_commit, Refusal.SOURCE_MISMATCH)
         ports.research.initialize(records)
         run.publish("initialized.json", {"research_id": records.research_id})
         run.append(Chain(), Outcome.AWAITING_GOAL, evidence=claim.evidence_sha256, phase=usage.Phase.PREPARATION, at=ports.clock())
@@ -1386,7 +1414,10 @@ def handle_request(raw: object, *, binding: Binding, ports: Ports) -> Response:
                 saved = make(EndpointRecord, load(ledger), "endpoint record", response=_response_of)
                 if saved.request_sha256 != request.identity:
                     raise Refused(Refusal.SEQUENCE_CONFLICT)
-                return replace(saved.response, replayed=True)
+                # A receipt is shown once, by the call that earned it. A repeat could be sent from another turn, so it
+                # carries none: the native proof must not take a receipt from a call that did not make the registration.
+                detail = {key: value for key, value in saved.response.detail.items() if key not in (research.REGISTRATION, research.TERMINAL)}
+                return replace(saved.response, replayed=True, detail=detail)
             handled = len(list((run.dir / "endpoint").glob("*.json"))) if (run.dir / "endpoint").is_dir() else 0
             if request.sequence != handled + 1:
                 raise Refused(Refusal.SEQUENCE_CONFLICT, [f"expected:{handled + 1}"])
@@ -1436,9 +1467,8 @@ def _submit(run: Run, request: EndpointRequest, binding: Binding, ports: Ports, 
             return _ok(run, request, candidate=saved.candidate, replayed=True)
         raise Refused(Refusal.SUBMISSION_EXISTS)
     records = records_of(run, ports)
-    reference = f"refs/mdtools-research/{run.claim.study_id}/slot-{run.claim.slot:02d}"
-    candidate = import_candidate(binding.repository, run.claim.incumbent, files, when=run.claim.admitted_at, reference=reference,
-                                 check=lambda commit: ports.research.scope_fault(records, commit))
+    candidate = import_candidate(binding.repository, run.claim.incumbent, files, when=run.claim.admitted_at,
+                                 reference=slot_reference(run.claim), check=lambda commit: ports.research.scope_fault(records, commit))
     run.publish("submission.json", Submission(candidate, digests))
     return _ok(run, request, candidate=candidate, paths=sorted(files))
 
@@ -1473,6 +1503,17 @@ def import_candidate(repository: Path, incumbent: str, files: Mapping[str, bytes
     fault = check(commit)
     if fault is not None:
         raise Refused(Refusal.SCOPE_ESCAPE, [fault])
+    pin_reference(repository, reference, commit, Refusal.SUBMISSION_EXISTS)
+    return commit
+
+
+def slot_reference(claim: Claim, suffix: str = "") -> str:
+    """The git reference a run's pinned commits live under, so nothing a run or its replay needs can be collected."""
+    return f"refs/mdtools-research/{claim.study_id}/slot-{claim.slot:02d}{suffix}"
+
+
+def pin_reference(repository: Path, reference: str, commit: str, conflict: Refusal) -> None:
+    """Point ``reference`` at ``commit``: created if absent, kept if already there, ``conflict`` if it names another commit."""
     try:
         standing_commit = _git(repository, "rev-parse", "--verify", "--quiet", reference).decode().strip()
     except RecordIntegrityError:
@@ -1481,8 +1522,7 @@ def import_candidate(repository: Path, incumbent: str, files: Mapping[str, bytes
         # An all-zero old value makes update-ref create the reference only if it is absent (git 2.50.1).
         _git(repository, "update-ref", reference, commit, "0" * 40)
     elif standing_commit != commit:
-        raise Refused(Refusal.SUBMISSION_EXISTS)
-    return commit
+        raise Refused(conflict)
 
 
 def _hold_reason(hold: object) -> str:
@@ -1496,6 +1536,10 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
     Stages: validate the request (a refusal leaves the chain alone); stamp the end of implementation and the start of
     evaluation; register the proposal once; recheck identities; spawn the research controller for one attempt and watch it for
     a latched stop; read its one JSON line. Everything from the request to the result is the evaluation phase.
+
+    The response shows the run agent the two receipts the native proof reads, each once and verbatim: research's registration
+    receipt in the call that registered the proposal, and a compact terminal receipt (a digest of the replayed report and
+    nothing else) in the call that finished the run. The agent is never shown the label or a per-task result.
     """
     latest = chain.last
     if latest is None or latest.outcome is not Outcome.ACTIVE:
@@ -1507,7 +1551,7 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
     implementation = run.append(chain, Outcome.ACTIVE, evidence=bytes_digest((run.dir / "submission.json").read_bytes()),
                                 phase=usage.Phase.IMPLEMENTATION, at=ports.clock())
     try:
-        evidence, result = _evaluate(run, request, binding, ports, chain, submission, reading)
+        evidence, result, receipts = _evaluate(run, request, binding, ports, chain, submission, reading)
     except (Refused, *UNAVAILABLE) as error:
         stopped = isinstance(error, Refused) and error.reason is Refusal.RUN_STOPPED
         if chain.last is implementation and not stopped:  # the step came to nothing; a stop is settled by its own record
@@ -1515,18 +1559,20 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
         raise
     run.append(chain, Outcome.ACTIVE, evidence=evidence, phase=usage.Phase.EVALUATION, at=ports.clock())
     return _ok(run, request, finished=result.get("state") == "finished", started_attempts=result.get("started_attempts"),
-               completed_attempts=result.get("completed_attempts"))
+               completed_attempts=result.get("completed_attempts"), **receipts)
 
 
 def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports, chain: Chain, submission: Submission,
-              reading: Record) -> tuple[str, dict[str, object]]:
-    """The evaluation step of an advance: returns the digest of the saved result and the result."""
+              reading: Record) -> tuple[str, dict[str, object], dict[str, Record]]:
+    """The evaluation step of an advance: returns the digest of the saved result, the result and the receipts to show."""
     sequence_number = request.sequence
     records = records_of(run, ports)
     run.publish(f"goal-readings/{sequence_number:04d}.json", reading)
+    receipts: dict[str, Record] = {}
     if not run.exists("registered.json"):
-        ports.research.register(records, {"baseline": run.claim.incumbent, "candidate": submission.candidate,
-                                               "hypothesis": brief_of(run).mechanism}, goal_reading=reading)
+        receipts[research.REGISTRATION] = ports.research.register(
+            records, {"baseline": run.claim.incumbent, "candidate": submission.candidate, "hypothesis": brief_of(run).mechanism},
+            goal_reading=reading)
         run.publish("registered.json", {"candidate": submission.candidate})
     # The checks that gate the spawn run last, with nothing between them and the spawn.
     if run.latch.exists():
@@ -1562,7 +1608,9 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
         reason = "advance_unreadable" if result is None else _hold_reason(hold)
         finish_stop(run, ports, reason=reason, sequence=0, chain=chain)
         raise Refused(Refusal.RUN_STOPPED, [reason])
-    return run.publish(f"advance/{sequence_number:04d}-result.json", result), result
+    if result.get("state") == "finished":
+        receipts[research.TERMINAL] = ports.research.terminal_receipt(records)
+    return run.publish(f"advance/{sequence_number:04d}-result.json", result), result, receipts
 
 
 def _read_advance(path: Path) -> dict[str, object] | None:
@@ -1805,7 +1853,7 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> Clo
         run_id=run.id, request_sha256=claim.request_sha256, terminal="stopped" if stopped else "completed",
         operational=Operational(usage.Phase.DIAGNOSIS if stopped else usage.Phase.CLOSURE, started, max(started, ports.clock()),
                                 latest.operational.reason if stopped else None, "clean"),
-        scientific=Scientific(label, forecast, falsifier),
+        scientific=Scientific(label, forecast, falsifier, claim.route),
         accounting=Accounting(ledger.ledger_sha256 if ledger else None, ledger.usage_known if ledger else None),
         continuation=Continuation(latest.continuation.preflight_sha256, digest(proof) if proof else None),
         rollout=rollout, diff=diff, scan=scan, scope=scope, incumbent=IncumbentCheck(claim.incumbent, head_tree, not faults),
@@ -1852,6 +1900,10 @@ def _valid_closure_faults(claim: Claim, records: RunRecords, report: Record | No
         failed.append("report")
     if not decisions or decisions[-1].get("candidate") != submission.candidate or decisions[-1].get("baseline") != claim.incumbent:
         failed.append("decision")
+    # A scored run says which route it was judged by; a run rejected before any trial was not scored and says nothing.
+    assessment = report.get("assessment")
+    if assessment is not None and (type(assessment) is not dict or assessment.get("route") != claim.route):
+        failed.append("route")
     if proof.get("continuation_verified") is not True or proof.get("research_id") != claim.research_id:
         failed.append("continuation")
     if claim.research_id not in ledger.research_ids or ledger.state != "accounted" or not ledger.budget_accounted or ledger.faults:

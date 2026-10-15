@@ -8,13 +8,14 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 
 import pytest
 
-from bench import harness, research
-from bench.manifest import (CORPUS_PATHS, CampaignConfig, DevelopmentPreparationConsent,
+from bench import harness, research, stats
+from bench.manifest import (CORPUS_PATHS, CORE_TASK_IDS, CampaignConfig, DevelopmentPreparationConsent,
                             canonical_json, sha256_file)
 from bench.neutral_scorer import StructuralDiffPolicy, SubmissionFormat, grade_submission
 from bench.report import report_campaign
@@ -23,56 +24,22 @@ from bench.test_trial_records import synthetic_cli_events
 from bench.trial_records import (AttemptStart, Grade, RecordIntegrityError, record_dict)
 
 
-def observations(*, baseline_success: int = 12, candidate_success: int = 12,
-                 baseline=(10000, 10000, Decimal("1")), candidate=(5000, 5000, Decimal("0.5"))) -> list[dict]:
-    return [{"task": task, "role": role, "repetition": repetition,
-             "success": (repetition % 2)*len(research.TASKS)+index < (baseline_success if role == "baseline" else candidate_success),
-             "resources": baseline if role == "baseline" else candidate}
-            for repetition in range(4) for index,task in enumerate(research.TASKS)
-            for role in research.DEVELOPMENT_CONDITIONS]
+def attempts_in(iterations: int) -> int:
+    """The attempts of a complete schedule: both roles for the canary and for every task repetition."""
+    return iterations * len(research.DEVELOPMENT_CONDITIONS) * (1 + len(research.TASKS) * research.POLICY["repetitions"])
 
 
-def test_correctness_precedes_resources_and_requires_both_blocks() -> None:
-    rows = observations(baseline_success=8, candidate_success=11,
-                        baseline=(8000,8000,Decimal("0.8")), candidate=(11000,11000,Decimal("1.1")))
-    assert research.assess_blocks(rows) == ("retained", "correctness_gain")
-    assert research.assess_blocks(rows[:24])[0] is None
-    changed = [dict(row, success=False) if row["role"] == "candidate" and row["repetition"] == 3 else row for row in rows]
-    assert research.assess_blocks(changed)[0] != "retained"
+SMALL_TASKS, SMALL_REPETITIONS, SMALL_BLOCKS = ("T1", "T2"), 2, ((0,), (1,))
+WIDE_TASKS, WIDE_REPETITIONS, WIDE_BLOCKS = ("T1", "T2", "T3", "T4", "T5", "T6"), 4, ((0, 1), (2, 3))
 
 
-def test_resource_bands_are_strict_and_confirm_the_same_measure() -> None:
-    assert research.assess_blocks(observations(candidate=(7111,7111,Decimal("0.7111"))))[0] == "inconclusive"
-    assert research.assess_blocks(observations(candidate=(7110,7110,Decimal("0.7110")))) == ("retained", "resource_gain")
-    assert research.assess_blocks(observations(candidate=(11875,11875,Decimal("1.1875"))))[0] == "inconclusive"
-    assert research.assess_blocks(observations(candidate=(11876,11876,Decimal("1.1876")))[:24]) == ("rejected", "observed_resource_loss")
-    rows = observations(candidate=(5000,10000,Decimal("1")))
-    for row in rows:
-        if row["role"] == "candidate" and row["repetition"] >= 2:
-            row["resources"] = (10000,5000,Decimal("1"))
-    assert research.assess_blocks(rows)[0] == "inconclusive"
+def scale_policy(monkeypatch: pytest.MonkeyPatch, tasks: tuple, repetitions: int, blocks: tuple) -> None:
+    """Shrink the schedule a definition may name, so a complete one runs in seconds. The policy identity is unchanged."""
+    monkeypatch.setattr(research, "TASKS", tasks)
+    monkeypatch.setattr(research, "POLICY", {**research.POLICY, "tasks": tasks, "repetitions": repetitions, "time_blocks": blocks})
 
 
-def test_success_loss_zero_denominators_and_integer_precision() -> None:
-    assert research.assess_blocks(observations(candidate_success=7)[:24]) == ("rejected", "observed_success_loss")
-    assert research.assess_blocks(observations(baseline_success=0,candidate_success=12))[0] == "inconclusive"
-    assert research.assess_blocks(observations(baseline_success=0,candidate_success=0))[0] == "inconclusive"
-    magnitude = 10**40
-    rows = observations(baseline=(magnitude, 1, Decimal("1")),
-                        candidate=(magnitude*7111//10000-1, 1, Decimal("1")))
-    assert research.assess_blocks(rows) == ("retained", "resource_gain")
-    with pytest.raises(RecordIntegrityError, match="assessment keys"):
-        research.assess_blocks([*rows,rows[0]])
-
-
-def test_equal_spend_success_noise_is_not_a_resource_retention() -> None:
-    rows = observations(baseline_success=8,candidate_success=10,
-                        baseline=(100,1,Decimal("0.01")),candidate=(100,1,Decimal("0.01")))
-    assert research.assess_blocks(rows)[0] == "inconclusive"
-
-
-@pytest.fixture
-def research_case(tmp_path: Path) -> dict:
+def build_case(tmp_path: Path, route: str = "resource") -> dict:
     source = tmp_path / "product"
     source.mkdir()
     subprocess.run(["git","init","-q"],cwd=source,check=True)
@@ -94,6 +61,10 @@ def research_case(tmp_path: Path) -> dict:
         (source/"bench/inputs"/name).write_text("Synthetic product benchmark fixture\n")
     (source/"bench/expected/output.md").write_bytes(b"after\n")
     (source/"bench/holdout/task_ids.json").write_text("[]\n")
+    # A replay re-runs the sources of the controller commit, so the product holds a copy of the running ones.
+    for path in Path(research.__file__).parent.iterdir():
+        if research._is_controller_source(path.name) and path.is_file():
+            shutil.copyfile(path, source/"bench"/path.name)
 
     def commit() -> str:
         subprocess.run(["git","add","--","Cargo.toml","Cargo.lock","README.crate.md","src","benches","tests"],cwd=source,check=True)
@@ -150,13 +121,14 @@ target.chmod(0o700)
     root = tmp_path / "run"
     config = CampaignConfig(research.TASKS,str(root/"pins"),str(source),str(root),
         (str(Path(sys.executable).resolve()),"-I","-c","print('synthetic')"),
-        None,None,None,None,None,"reference",4,1729,10,30,0,0.1,2,
+        None,None,None,None,None,"reference",research.POLICY["repetitions"],1729,10,30,0,0.1,2,
         conditions=research.DEVELOPMENT_CONDITIONS,study_mode="development",
         producer_commits={"baseline":baseline,"candidate":baseline})
     consent = DevelopmentPreparationConsent("Synthetic test consent; not live authority.",str(source),baseline,
         objects,research.TASKS,(str(root),),True)
-    spec = research.ResearchSpec.create(config,consent,source,baseline,toolchain/"cargo")
-    grant = research.ResearchGrant(spec.identity,"Synthetic test grant; not live authority.",2,100,2)
+    spec = research.ResearchSpec.create(config,consent,source,baseline,toolchain/"cargo",
+                                        controller_source_commit=baseline,route=route)
+    grant = research.ResearchGrant(spec.identity,"Synthetic test grant; not live authority.",1,attempts_in(1),2)
     return {"root":root,"source":source,"spec":spec,"grant":grant,"commit":commit,"costs":{baseline:0.01},"counts":[]}
 
 
@@ -165,16 +137,424 @@ def candidate(case: dict, text: str, *, protected: bool = False) -> str:
     return case["commit"]()
 
 
+
+
 @pytest.fixture
-def synthetic_execution(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
-    original = harness.run_campaign
+def research_case(tmp_path: Path) -> dict:
+    """The synthetic product under the real policy: every task, eight repetitions, one hypothesis."""
+    return build_case(tmp_path)
+
+
+def test_the_policy_is_one_hypothesis_over_every_task_with_a_complete_schedule() -> None:
+    assert research.TASKS == CORE_TASK_IDS and len(research.TASKS) == 24
+    assert (research.POLICY["repetitions"], research.POLICY["maximum_iterations"]) == (8, 1)
+    assert attempts_in(1) == 386 == 2 * (1 + 24 * 8)
+    assert research.POLICY["success_margin_points"] == {"resource": 10, "correctness": 5}
+    assert research.policy_margin_and_tolerance("resource") == (0.1, 0.1875) and research.policy_margin_and_tolerance("correctness") == (0.05, 0.1875)
+    assert research.POLICY["cost_tolerance"] == (3, 16)
+    assert 1 + research.POLICY["cost_tolerance"][0] / research.POLICY["cost_tolerance"][1] == 1.1875
+    assert research.POLICY["statistic_sha256"] == stats.RULE_SHA256
+    assert research.POLICY_SHA256 == research.sha256_text(canonical_json(research.POLICY))
+    assert [r for block in research.POLICY["time_blocks"] for r in block] == list(range(research.POLICY["repetitions"]))
+    assert research.POLICY["roles"] == research.DEVELOPMENT_CONDITIONS
+    assert min(stats.CRITICAL_VALUES.values()) >= stats.NOMINAL_CRITICAL_VALUE
+    assert len(set(research.MEASUREMENT_KEYS)) == len(research.MEASUREMENT_KEYS) == 7
+
+
+def test_a_definition_names_the_frozen_schedule_one_route_and_its_controller_commit(research_case: dict) -> None:
+    spec = research_case["spec"]
+    assert (spec.route, spec.controller_source_commit) == ("resource", spec.initial_baseline)
+    for changed in ({"repetitions": 4}, {"task_ids": spec.config.task_ids[:6]}, {"repetitions": 9}):
+        with pytest.raises(RecordIntegrityError):
+            replace(spec, config=replace(spec.config, **changed))
+    for route in ("both", "", None, "Resource", "retained"):
+        with pytest.raises(RecordIntegrityError, match="predeclared route"):
+            replace(spec, route=route)
+    for commit in ("abc", "A" * 40, None, spec.initial_baseline[:39]):
+        with pytest.raises(RecordIntegrityError):
+            replace(spec, controller_source_commit=commit)
+    raw = json.loads(canonical_json(record_dict(spec)))
+    assert research.ResearchSpec.from_dict(raw) == spec
+    for field in ("route", "controller_source_commit"):
+        with pytest.raises(RecordIntegrityError, match="missing or unknown"):
+            research.ResearchSpec.from_dict({key: value for key, value in raw.items() if key != field})
+    with pytest.raises(RecordIntegrityError, match="missing or unknown"):
+        research.ResearchSpec.from_dict({**raw, "extra": 1})
+    assert replace(spec, route="correctness").identity != spec.identity
+    assert replace(spec, controller_source_commit="1" * 40).identity != spec.identity
+
+
+def test_initialization_refuses_a_controller_commit_that_does_not_hold_the_running_sources(research_case: dict) -> None:
     case = research_case
+    bench = case["source"] / "bench"
+
+    def refused(commit: str) -> None:
+        spec = replace(case["spec"], controller_source_commit=commit)
+        with pytest.raises(RecordIntegrityError, match="controller source"):
+            research.initialize_research(spec, replace(case["grant"], research_id=spec.identity))
+        assert not case["root"].exists()
+
+    (bench / "research.py").write_text((bench / "research.py").read_text() + "\n# altered\n")
+    refused(case["commit"]())
+    shutil.copyfile(Path(research.__file__), bench / "research.py")
+    (bench / "added_module.py").write_text("x = 1\n")
+    refused(case["commit"]())
+    (bench / "added_module.py").unlink()
+    (bench / "stats.py").unlink()
+    refused(case["commit"]())
+    shutil.copyfile(Path(research.__file__).with_name("stats.py"), bench / "stats.py")
+    (bench / "requirements.lock").write_text("altered\n")
+    refused(case["commit"]())
+    shutil.copyfile(Path(research.__file__).with_name("requirements.lock"), bench / "requirements.lock")
+    # Test modules are not controller sources: they may differ, appear or vanish without refusing a definition.
+    (bench / "test_added.py").write_text("x = 1\n")
+    (bench / "conftest.py").write_text("x = 1\n")
+    exact = case["commit"]()
+    spec = replace(case["spec"], controller_source_commit=exact)
+    research.initialize_research(spec, replace(case["grant"], research_id=spec.identity))
+    assert (case["root"] / "research.json").is_file()
+
+
+def test_the_check_is_read_only_and_names_the_controller_source_fault(research_case: dict) -> None:
+    case = research_case
+    research.check_research(case["spec"], case["grant"])
+    assert not case["root"].exists()
+    with pytest.raises(RecordIntegrityError, match="explicit operator"):
+        research.check_research(case["spec"], None)
+    spec = replace(case["spec"], controller_source_commit="1" * 40)
+    with pytest.raises(research.ControllerSourceError) as error:
+        research.check_research(spec, replace(case["grant"], research_id=spec.identity))
+    assert error.value.fault == "controller_source_commit_unavailable" and "controller source" in str(error.value)
+    with pytest.raises(RecordIntegrityError, match="grant identity"):
+        research.check_research(case["spec"], replace(case["grant"], research_id="0" * 64))
+    assert not case["root"].exists()
+
+
+def test_publishing_a_definition_fetches_nothing_and_the_fetch_is_its_own_step(research_case: dict) -> None:
+    case = research_case
+    fetched = Path(case["spec"].cargo).with_name("fetch-invoked.json")
+    research.initialize_research(case["spec"], case["grant"])
+    assert (case["root"] / "research.json").is_file() and not fetched.exists()
+    research.prefetch_dependencies(case["spec"])
+    assert json.loads(fetched.read_bytes()) == ["fetch", "--locked", "--offline"]
+
+
+def test_the_verdicts_are_the_three_labels_and_the_reasons_one_vocabulary() -> None:
+    assert stats.LABELS == ("nominated", "rejected", "inconclusive") and "retained" not in stats.LABELS
+    assert not hasattr(research.ResearchDecision, "retained_source")  # a decision adopts nothing
+    for verdict in stats.LABELS:
+        for reason in (*stats.REASONS, *research.PRECHECK_REASONS):
+            assert research.ResearchDecision("a" * 64, "b" * 40, "c" * 40, verdict, reason, "d" * 64).verdict == verdict
+    for verdict in ("retained", "Nominated", "", None):
+        with pytest.raises(RecordIntegrityError, match="unknown research decision$"):
+            research.ResearchDecision("a" * 64, "b" * 40, "c" * 40, verdict, stats.NOT_ESTABLISHED, "d" * 64)
+    for reason in ("a reason", "", None, "Unchanged_producer"):
+        with pytest.raises(RecordIntegrityError, match="decision reason"):
+            research.ResearchDecision("a" * 64, "b" * 40, "c" * 40, "rejected", reason, "d" * 64)
+    assert set(research.PRECHECK_REASONS).isdisjoint(stats.REASONS) and research.AWAITING_SCHEDULE not in research.PRECHECK_REASONS
+
+
+def test_the_incumbent_stays_fixed_after_a_saved_nomination(research_case: dict) -> None:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    item, _ = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": candidate(case, "nominee"), "hypothesis": "A nominee."}, grant=case["grant"])
+    research._publish(research._iteration_root(case["root"], item), "decision.json", research.ResearchDecision(
+        item.identity, item.baseline, item.candidate, "nominated", stats.CORRECTNESS_ESTABLISHED, "e" * 64))
+    assert research._decision(case["root"], item).verdict == "nominated"
+    assert research._iterations(case["root"], case["spec"]) == [item] and item.baseline == case["spec"].initial_baseline != item.candidate
+    # An iteration that starts from anything but the definition's baseline contradicts a history in which nothing moves it.
+    saved = research._iteration_root(case["root"], item) / "iteration.json"
+    raw = json.loads(saved.read_bytes())
+    saved.write_text(canonical_json({**raw, "baseline": item.candidate}))
+    with pytest.raises(RecordIntegrityError, match="baseline contradicts"):
+        research._iterations(case["root"], case["spec"])
+    saved.write_text(canonical_json(raw))
+    other = research._iteration_root(case["root"], item).parent / "0002"
+    other.mkdir()
+    saved_other = other / "iteration.json"
+    saved_other.write_text(canonical_json({**raw, "number": 2}))
+    with pytest.raises(RecordIntegrityError, match="baseline contradicts"):  # the policy allows one hypothesis
+        research._iterations(case["root"], case["spec"])
+
+
+def row(task: str, role: str, repetition: int, success: bool, tokens: int, calls: int, cost: str) -> dict:
+    return {"task": task, "role": role, "repetition": repetition, "success": success,
+            "resources": (tokens, calls, Decimal(cost))}
+
+
+def small_rows() -> list:
+    return [row("T1", "baseline", 0, True, 100, 2, "0.10"), row("T1", "baseline", 1, True, 100, 2, "0.10"),
+            row("T1", "candidate", 0, True, 60, 1, "0.05"), row("T1", "candidate", 1, False, 80, 3, "0.05"),
+            row("T2", "baseline", 0, False, 200, 4, "0.20"), row("T2", "baseline", 1, False, 200, 4, "0.20"),
+            row("T2", "candidate", 0, True, 100, 2, "0.10"), row("T2", "candidate", 1, False, 100, 2, "0.10")]
+
+
+def measure(rows: list, tasks: tuple) -> dict:
+    """The measurements of complete rows for a run's own tasks, through the pairs the rule uses."""
+    by_task = stats.pair_observations([stats.Observation("experiment", item["task"], item["repetition"], item["role"],
+                                                         cost=float(item["resources"][2]), success=item["success"]) for item in rows], tasks)
+    return research._measurements("experiment", tasks, rows, by_task)
+
+
+def test_measurements_are_candidate_minus_baseline_equal_task_means() -> None:
+    measured = measure(small_rows(), SMALL_TASKS)  # the run's own tasks; nothing patches the global list
+    assert list(measured) == list(research.MEASUREMENT_KEYS)
+    assert Decimal(measured["success_difference:points"]) == 0  # -50 points on T1 and +50 on T2, each task weighing half
+    assert Decimal(measured["cost_difference:usd"]) == pytest.approx(Decimal("-0.075"))
+    assert Decimal(measured["cost_difference:percent"]) == pytest.approx(Decimal(-50))  # relative to the baseline's mean cost, 0.15
+    assert Decimal(measured["token_difference:tokens"]) == -65
+    assert Decimal(measured["token_difference:percent"]) == pytest.approx(Decimal(-65 * 100) / 150)
+    assert Decimal(measured["bash_call_difference:count"]) == -1
+    assert Decimal(measured["bash_call_difference:percent"]) == pytest.approx(Decimal(-100) / 3)
+    assert all("E" not in text for text in measured.values())
+    swapped = [dict(item, role="candidate" if item["role"] == "baseline" else "baseline") for item in small_rows()]
+    assert Decimal(measure(swapped, SMALL_TASKS)["cost_difference:usd"]) == pytest.approx(Decimal("0.075"))
+    with pytest.raises(RecordIntegrityError):  # tasks that are not the run's own are not silently dropped or invented
+        measure(small_rows(), ("T1", "T2", "T3"))
+
+
+def test_the_measured_cost_and_success_are_the_numbers_the_rule_used() -> None:
+    rows = schedule_rows(fixed=("T3",), ratio=0.5)
+    found = score(rows)
+    decision = found.detail["decision"]
+    assert float(found.measurements["success_difference:points"]) == pytest.approx(decision["success_difference"]["estimate"] * 100)
+    assert float(found.measurements["cost_difference:usd"]) == pytest.approx(decision["cost_difference"]["estimate"])
+
+
+def test_a_percent_against_a_zero_baseline_is_undefined() -> None:
+    rows = [row("T1", "baseline", 0, True, 0, 0, "0"), row("T1", "candidate", 0, True, 5, 1, "0.01")]
+    measured = measure(rows, ("T1",))
+    assert measured["cost_difference:usd"] == "0.01" and measured["cost_difference:percent"] is None
+    assert measured["token_difference:percent"] is None and measured["bash_call_difference:percent"] is None
+
+
+def test_report_numbers_do_not_depend_on_the_ambient_decimal_context() -> None:
+    import decimal
+    wanted = (research._decimal_text(1 / 3), research._decimal_text(research.Fraction(2, 3)), research._decimal_text(1e-9),
+              research._plain(Decimal("-0.000")), research._decimal_text(-0.0))
+    assert wanted == ("0.3333333333333333", "0.6666666666666666666666666667", "0.000000001", "0", "0")
+    ambient = decimal.getcontext().copy()
+    try:
+        decimal.getcontext().prec = 3
+        decimal.getcontext().rounding = decimal.ROUND_DOWN
+        assert (research._decimal_text(1 / 3), research._decimal_text(research.Fraction(2, 3)), research._decimal_text(1e-9),
+                research._plain(Decimal("-0.000")), research._decimal_text(-0.0)) == wanted
+    finally:
+        decimal.setcontext(ambient)
+
+
+def test_cost_per_success_is_undefined_for_an_arm_without_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    elapsed = {(item["task"], item["role"], item["repetition"]): 2.5 for item in small_rows()}
+    totals = research._arm_totals(small_rows(), elapsed)
+    assert totals["baseline"] == {"attempts": 4, "successes": 2, "total_tokens": 600, "bash_calls": 12, "cost_usd": "0.6",
+                                  "cost_per_success_usd": "0.3", "elapsed_seconds": 10.0}
+    none = [dict(item, success=False) for item in small_rows()]
+    assert research._arm_totals(none, elapsed)["candidate"]["cost_per_success_usd"] is None
+    unknown = {**elapsed, ("T1", "baseline", 0): None}
+    assert research._arm_totals(small_rows(), unknown)["baseline"]["elapsed_seconds"] is None
+    assert research._arm_totals(small_rows(), unknown)["candidate"]["elapsed_seconds"] == 10.0
+
+
+def schedule_rows(*, fixed: tuple = (), fixed_by_candidate: tuple = (), broken: tuple = (), ratio: float = 1.0,
+                  constant: bool = False) -> list:
+    """A complete schedule at the real policy size: every task passes in both arms except the tasks the baseline fails in
+    every repetition (`fixed`: the candidate passes them), and the tasks the candidate fails in every repetition (`broken`).
+    Costs have a spread, and the candidate's are `ratio` times a differently jittered baseline-like cost."""
+    rows = []
+    for index, task in enumerate(research.TASKS):
+        for repetition in range(research.POLICY["repetitions"]):
+            for role in research.DEVELOPMENT_CONDITIONS:
+                if constant:
+                    cost = 0.01 if role == "baseline" else 0.01 * ratio
+                elif role == "baseline":
+                    cost = 0.01 * (1 + 0.1 * ((repetition * 3 + index * 7) % 5))
+                else:
+                    cost = ratio * 0.01 * (1 + 0.1 * ((repetition * 2 + index * 5 + 1) % 5))
+                success = not (role == "baseline" and task in fixed) and not (role == "candidate" and task in broken)
+                rows.append({"task": task, "role": role, "repetition": repetition, "success": success,
+                             "resources": (round(cost * 10000), repetition % 3, Decimal(str(round(cost, 6))))})
+    return rows
+
+
+def assessed(case: dict, item: research.ResearchIteration) -> research._Assessed:
+    """The assessment of an iteration from its receipts, read once as a call would."""
+    return research._assess(case["root"], case["spec"], item, research._Evidence(case["root"], case["spec"], [item]))
+
+
+def score(rows: list, route: str = "resource") -> research._Assessed:
+    elapsed = {(row["task"], row["role"], row["repetition"]): 1.0 for row in rows}
+    return research._score(route, research.TASKS, "experiment", rows, elapsed, "d" * 64)
+
+
+def test_the_prepared_schedule_is_the_complete_rectangle_and_the_grant_covers_exactly_it(research_case: dict) -> None:
+    case = research_case
+    research.initialize_research(case["spec"], case["grant"])
+    item, _ = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": candidate(case, "schedule scenario"), "hypothesis": "Prepare the complete schedule."}, grant=case["grant"])
+    prepared = research.advance_research(case["root"], grant=case["grant"], stop_after=0)
+    assert prepared["hold"] == "operator_stop" and prepared["started_attempts"] == 0, prepared
+    evidence = research._Evidence(case["root"], case["spec"], [item])
+    canary, assessment = evidence.campaign(item, "canary").spec, evidence.campaign(item, "assessment").spec
+    assert len(canary.schedule) == 2 and len(assessment.schedule) == 384 and attempts_in(1) == len(canary.schedule) + 384
+    assert set(assessment.schedule) == {(task, role, repetition) for task in CORE_TASK_IDS
+                                        for role in research.DEVELOPMENT_CONDITIONS for repetition in range(8)}
+    assert all(len({entry[:1] + entry[2:] for entry in assessment.schedule[index:index + 2]}) == 1  # a pair stays together
+               for index in range(0, 384, 2))
+    assert len({entry[1] for entry in assessment.schedule[0::2]}) == 2  # and the order inside pairs is randomized
+    assert case["grant"].max_attempts == len(canary.schedule) + len(assessment.schedule)  # the grant covers exactly the schedule
+    assert {entry[0] for entry in assessment.schedule} == set(CORE_TASK_IDS) and canary.schedule[0][0] == "cli-canary"
+
+
+def test_the_full_schedule_is_labelled_by_the_rule_and_the_route() -> None:
+    assert len(schedule_rows()) == 384
+    fixed_one = score(schedule_rows(fixed=("T3",), ratio=0.5), "resource")
+    assert (fixed_one.verdict, fixed_one.reason) == ("nominated", "resource_requirements_established"), fixed_one.detail["decision"]
+    assert fixed_one.detail["effect_label"] == "selected, biased upward"
+    fixed_four = schedule_rows(fixed=("T3", "T4", "T5", "T6"), ratio=1.0)
+    assert score(fixed_four, "correctness").verdict == "nominated"
+    assert score(fixed_four, "resource").verdict == "inconclusive"  # one route per run: the other route's requirements are not met
+    broken = score(schedule_rows(broken=("T1", "T2", "T3", "T4", "T5", "T6"), ratio=0.5), "resource")
+    assert (broken.verdict, broken.reason) == ("rejected", "success_loss_beyond_margin")
+    dearer = score(schedule_rows(ratio=1.5), "correctness")
+    assert (dearer.verdict, dearer.reason) == ("rejected", "cost_beyond_tolerance")
+    same = score(schedule_rows(), "resource")
+    assert (same.verdict, same.reason) == ("inconclusive", "route_requirements_not_established")
+    assert "effect_label" not in same.detail and same.verdict != "nominated"
+    flat = score(schedule_rows(constant=True, ratio=0.5), "resource")
+    assert (flat.verdict, flat.reason) == ("inconclusive", "undefined_uncertainty")
+
+
+def test_the_report_keeps_every_task_the_limitation_and_the_diagnostics() -> None:
+    found = score(schedule_rows(fixed=("T3",), ratio=0.5))
+    detail = found.detail
+    assert [row["task"] for row in detail["per_task"]] == list(research.TASKS)
+    assert next(row for row in detail["per_task"] if row["task"] == "T3")["candidate_only_successes"] == 8
+    t3 = next(row for row in detail["per_task"] if row["task"] == "T3")
+    assert t3["baseline_mean_elapsed_seconds"] == "1" and t3["candidate_mean_bash_calls"] == "0.875" and Decimal(t3["baseline_mean_tokens"]) > 0
+    unknown_time = {(row["task"], row["role"], row["repetition"]): (None if row["task"] == "T3" and row["role"] == "baseline" else 1.0)
+                    for row in schedule_rows(fixed=("T3",), ratio=0.5)}
+    unknown = research._score("resource", research.TASKS, "experiment", schedule_rows(fixed=("T3",), ratio=0.5), unknown_time, "d" * 64)
+    assert next(row for row in unknown.detail["per_task"] if row["task"] == "T3")["baseline_mean_elapsed_seconds"] is None
+    assert unknown.verdict == found.verdict
+    assert any("4.167 points" in line and "1/24" in line for line in detail["limitations"])
+    assert any("resource route accepts a mean success loss of up to 10 points" in line and "2.4 completely broken tasks" in line
+               for line in detail["limitations"])
+    other = score(schedule_rows(fixed=("T3",), ratio=0.5), "correctness").detail["limitations"]
+    assert any("correctness route nominates only a success gain" in line and "beyond 5 points" in line for line in other)
+    assert any("false-nomination rate" in line for line in detail["limitations"])
+    assert detail["decision"]["critical_values"] == dict(stats.CRITICAL_VALUES) and detail["decision"]["success_margin"] == 0.1
+    assert score(schedule_rows(fixed=("T3",), ratio=0.5), "correctness").detail["decision"]["success_margin"] == 0.05
+    assert detail["arms"]["baseline"]["attempts"] == 192 and detail["arms"]["baseline"]["successes"] == 184
+    assert [block["repetitions"] for block in detail["diagnostics"]["time_blocks"]] == [[0, 1], [2, 3], [4, 5], [6, 7]]
+    assert set(found.measurements) == set(research.MEASUREMENT_KEYS)
+    assert json.loads(canonical_json(detail)) == json.loads(json.dumps(detail, allow_nan=False))
+
+
+def test_the_label_reads_the_declared_policy_and_never_the_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = schedule_rows(fixed=("T3",), ratio=0.5)
+    assert score(rows, "resource").verdict == "nominated"
+    monkeypatch.setattr(research, "POLICY", {**research.POLICY, "success_margin_points": {"resource": 1, "correctness": 1}})
+    assert score(rows, "resource").verdict == "inconclusive"
+    monkeypatch.undo()
+    dearer = schedule_rows(ratio=1.3)
+    assert score(dearer, "resource").reason == "cost_beyond_tolerance"
+    monkeypatch.setattr(research, "POLICY", {**research.POLICY, "cost_tolerance": (1, 2)})
+    assert score(dearer, "resource").verdict == "inconclusive"
+    monkeypatch.undo()
+    monkeypatch.setattr(stats, "diagnostics", lambda *args, **kwargs: {"label": "nominated"})  # a lying diagnostic cannot move the label
+    assert score(rows, "resource").verdict == "nominated"
+    monkeypatch.setattr(stats, "decide", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("decided")))
+    with pytest.raises(AssertionError, match="decided"):
+        score(rows, "resource")
+
+
+def test_an_unpaired_or_unknown_row_is_corruption_not_a_label() -> None:
+    rows = schedule_rows()
+    with pytest.raises(RecordIntegrityError):
+        score(rows[:-1])
+    with pytest.raises(RecordIntegrityError):
+        score([*rows, rows[0]])
+    with pytest.raises(RecordIntegrityError):
+        score([dict(row, role="control") if index == 0 else row for index, row in enumerate(rows)])
+
+
+def test_an_identity_changed_during_one_advance_stops_the_next_spawn(synthetic_execution: dict,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": candidate(case, "identity scenario"), "hypothesis": "Change an identity inside one advance."}, grant=case["grant"])
+    case["after_attempt"] = lambda count: monkeypatch.setattr(research, "runtime_identity", lambda config: "0" * 64) if count == 3 else None
+    held = research.advance_research(case["root"], grant=case["grant"])
+    assert held["state"] == "held" and held["started_attempts"] == 3 == len(case["counts"]) and not held["decisions"], held
+
+
+def test_a_label_needs_the_independent_replay_of_the_complete_campaign(synthetic_execution: dict,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    varied_costs(case, 0.5)
+    changed = candidate(case, "cheaper guide")
+    case["costs"][changed] = case["varied"](changed)
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline, "candidate": changed,
+        "hypothesis": "A complete schedule whose independent replay says it is incomplete."}, grant=case["grant"])
+    monkeypatch.setattr(research, "report_campaign", lambda *args, **kwargs: {"complete": False})
+    held = research.advance_research(case["root"], grant=case["grant"])
+    assert held["state"] == "held" and held["started_attempts"] == attempts_in(1) and not held["decisions"], held
+    assert not (case["root"] / "iterations/0001/decision.json").exists()
+
+
+@pytest.mark.parametrize("identity", ["harness", "runtime", "controller", "policy"])
+def test_a_changed_identity_between_trials_spawns_nothing_more(synthetic_execution: dict, monkeypatch: pytest.MonkeyPatch,
+                                                              tmp_path: Path, identity: str) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
+        "candidate": candidate(case, "identity scenario"), "hypothesis": "Change an identity between trials."}, grant=case["grant"])
+    first = research.advance_research(case["root"], grant=case["grant"], stop_after=2)
+    assert first["started_attempts"] == 2 == len(case["counts"])
+    if identity == "harness":
+        monkeypatch.setattr(harness, "harness_source_identity", lambda: "0" * 64)
+    elif identity == "runtime":
+        monkeypatch.setattr(research, "runtime_identity", lambda config: "0" * 64)
+    elif identity == "policy":
+        monkeypatch.setattr(research, "POLICY_SHA256", "0" * 64)
+    else:
+        altered = tmp_path / "research.py"
+        altered.write_text(Path(research.__file__).read_text() + "\n# altered\n")
+        monkeypatch.setattr(research, "__file__", str(altered))
+    for _ in range(2):
+        with pytest.raises(RecordIntegrityError, match="frozen evaluator|qualified frozen policy"):
+            research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert len(case["counts"]) == 2
+
+
+@pytest.fixture
+def synthetic_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """A complete two-task, two-repetition schedule (ten attempts) run by a double instead of a provider."""
+    scale_policy(monkeypatch, SMALL_TASKS, SMALL_REPETITIONS, SMALL_BLOCKS)
+    return execution_double(build_case(tmp_path), monkeypatch)
+
+
+@pytest.fixture
+def wide_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Six tasks and four repetitions (fifty attempts): enough pairs for the rule to be able to nominate."""
+    scale_policy(monkeypatch, WIDE_TASKS, WIDE_REPETITIONS, WIDE_BLOCKS)
+    return execution_double(build_case(tmp_path, route="correctness"), monkeypatch)
+
+
+def execution_double(case: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Replace the provider with a double. `case["costs"]` maps a producer commit to a cost, or to a function of the attempt
+    key; `case["fails"]` is a function of the key that makes that attempt's artifact wrong."""
+    original = harness.run_campaign
     def run(spec, tasks, **kwargs):
         by_task = {task.id:task for task in tasks}
         def execute(key, prior, directory):
             member = spec.members[spec.member_name(key.task_id,key.condition)]
             case["counts"].append(key)
             cost = case["costs"].get(member.condition_source_commit,0.005)
+            cost = cost(key) if callable(cost) else cost
             store = harness.AttemptStore(directory)
             store.start(AttemptStart(key,"synthetic",reservation_usd=spec.reservation_usd))
             if case.pop("crash_after_start",False):
@@ -199,7 +579,8 @@ def synthetic_execution(research_case: dict, monkeypatch: pytest.MonkeyPatch) ->
             artifacts = {}
             task = by_task[key.task_id]
             expected = harness._read_source(kwargs["expected_root"],task.expected_output)
-            actual = b"wrong canary\n" if case.get("fail_canary") and key.task_id == "cli-canary" else expected
+            wrong = (case.get("fail_canary") and key.task_id == "cli-canary") or (key.task_id != "cli-canary" and case.get("fails") and case["fails"](key))
+            actual = b"wrong canary\n" if wrong else expected
             contents = {"artifacts/stdout.bin":b"synthetic", "artifacts/stderr.bin":b"",
                 "artifacts/final_submission.bin":b"synthetic", "artifacts/final/"+task.input_files[0]:actual}
             if parsed.receipt.execution.kind == "completed":
@@ -213,8 +594,11 @@ def synthetic_execution(research_case: dict, monkeypatch: pytest.MonkeyPatch) ->
             execution=parsed.receipt.execution
             if execution.kind != "completed":
                 grade=Grade("not_run",execution.reason)
-            return store.finalize(execution=execution,grade=grade,usage=usage,
+            finalized = store.finalize(execution=execution,grade=grade,usage=usage,
                 artifacts=artifacts,evidence_complete=True,observed_model=parsed.receipt.observed_model,exit_code=0)
+            if case.get("after_attempt"):
+                case["after_attempt"](len(case["counts"]))
+            return finalized
         return original(spec,tasks,_executor=execute,**kwargs)
     monkeypatch.setattr(harness,"run_campaign",run)
     return case
@@ -286,39 +670,105 @@ def test_unchanged_candidate_is_rejected_before_trials(research_case: dict) -> N
     assert result["started_attempts"]==0
 
 
-def test_two_iterations_replay_retention_and_preserve_all_starts(synthetic_execution: dict) -> None:
+def varied_costs(case: dict, ratio: float) -> None:
+    """Costs with a spread (so the standard error is defined): the candidate costs `ratio` times the baseline's."""
+    def cost(key, scale):
+        return scale * (0.01 + 0.001 * ((key.repetition * 7 + sum(map(ord, key.task_id)) * 3) % 5))
+    baseline = case["spec"].initial_baseline
+    case["costs"][baseline] = lambda key: cost(key, 1.0)
+    case["varied"] = lambda commit: (lambda key: cost(key, ratio))
+
+
+def test_a_complete_schedule_decides_once_replays_and_never_adopts(synthetic_execution: dict) -> None:
     case=synthetic_execution
     research.initialize_research(case["spec"],case["grant"])
     changed=candidate(case,"efficient guide")
+    varied_costs(case,0.5)
+    case["costs"][changed]=case["varied"](changed)
     research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
         "hypothesis":"Reduce measured work."},grant=case["grant"])
     stopped=research.advance_research(case["root"],grant=case["grant"],stop_after=3)
-    assert stopped["hold"]=="operator_stop" and stopped["started_attempts"]==3,stopped
-    first=research.advance_research(case["root"],grant=case["grant"])
-    assert first["baseline"]==changed and first["decisions"][0]["verdict"]=="retained",first
-    assert first["started_attempts"]==50 and len(case["counts"])==50
-    next_source=candidate(case,"different guide with equal measured work")
-    research.register_proposal(case["root"],{"baseline":changed,"candidate":next_source,
-        "hypothesis":"Test a second guidance formulation."},grant=case["grant"])
+    assert stopped["hold"]=="operator_stop" and stopped["started_attempts"]==3 and not stopped["decisions"],stopped
     final=research.advance_research(case["root"],grant=case["grant"])
-    assert final["state"]=="finished" and final["started_attempts"]==100,final
-    assert [row["verdict"] for row in final["decisions"]]==["retained","inconclusive"]
-    assert final["baseline"]==changed and final["spent_api_equivalent_usd"]=="0.625"
-    assert final==research.report_research(case["root"])
-    assert final==research.advance_research(case["root"],grant=case["grant"])
-    assert len(case["counts"])==len(set(case["counts"]))==100
+    assert final["state"]=="finished" and final["started_attempts"]==final["completed_attempts"]==attempts_in(1)==10,final
+    assert len(final["decisions"])==1 and final["decisions"][0]["verdict"] in stats.LABELS
+    assert final["decisions"][0]["verdict"] != "retained"
+    # The incumbent never moves, whatever the label.
+    assert final["baseline"]==case["spec"].initial_baseline and final["candidate"] is None
+    assert final==research.report_research(case["root"])==research.advance_research(case["root"],grant=case["grant"])
+    assert len(case["counts"])==len(set(case["counts"]))==10
+    assert final["assessment"]["route"]=="resource" and final["assessment"]["verdict"]==final["decisions"][0]["verdict"]
+    assert set(final["measurements"]) == set(research.MEASUREMENT_KEYS)
     decision_path=case["root"]/"iterations/0001/decision.json"
     original=decision_path.read_bytes()
     changed_decision=json.loads(original)
-    changed_decision["reason"]="unreplayed_reason"
+    changed_decision["reason"]=next(reason for reason in stats.REASONS if reason != changed_decision["reason"])
     decision_path.write_text(json.dumps(changed_decision))
     with pytest.raises(RecordIntegrityError,match="independently replay"):
         research.report_research(case["root"])
-    with pytest.raises(RecordIntegrityError,match="independently replay"):
-        research.register_proposal(case["root"],{"baseline":changed,"candidate":next_source,
+    with pytest.raises(RecordIntegrityError,match="iteration allowance exhausted|independently replay"):
+        research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
             "hypothesis":"Cannot use altered decisions."},grant=case["grant"])
+    decision_path.write_text(json.dumps({**json.loads(original),"reason":"unreplayed_reason"}))
+    with pytest.raises(RecordIntegrityError,match="decision reason"):  # a reason outside the vocabulary is not even read
+        research.report_research(case["root"])
     decision_path.write_bytes(original)
     assert research.report_research(case["root"])==final
+
+
+def test_no_label_exists_before_the_last_scheduled_attempt_and_a_bad_candidate_is_not_stopped_early(synthetic_execution: dict) -> None:
+    case=synthetic_execution
+    research.initialize_research(case["spec"],case["grant"])
+    changed=candidate(case,"expensive scenario")
+    varied_costs(case,8.0)
+    case["costs"][changed]=case["varied"](changed)
+    item,_=research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
+        "hypothesis":"Measure a resource regression."},grant=case["grant"])
+    total=attempts_in(1)
+    for stop in (3,total-1):  # the candidate costs eight times as much from the first pair, and the run goes on
+        result=research.advance_research(case["root"],grant=case["grant"],stop_after=stop-len(case["counts"]))
+        assert result["hold"]=="operator_stop" and result["started_attempts"]==stop and not result["decisions"],result
+        waiting=assessed(case,item)
+        assert (waiting.verdict,waiting.reason)==(None,research.AWAITING_SCHEDULE)
+    assert not (case["root"]/"iterations/0001/decision.json").exists()
+    result=research.advance_research(case["root"],grant=case["grant"])
+    assert result["started_attempts"]==total and result["decisions"][0]["verdict"]=="rejected",result
+    assert result["decisions"][0]["reason"]=="cost_beyond_tolerance"
+    assert result["baseline"]==case["spec"].initial_baseline
+    assert research.report_research(case["root"])==result
+    child=Path(case["root"])/"iterations/0001/assessment/campaign"
+    assert report_campaign((child,))["complete"]
+
+
+def test_a_nominated_candidate_never_becomes_the_incumbent(wide_execution: dict) -> None:
+    case=wide_execution
+    research.initialize_research(case["spec"],case["grant"])
+    changed=candidate(case,"cheaper and correct guide")
+    varied_costs(case,0.5)
+    case["costs"][changed]=case["varied"](changed)
+    case["fails"]=lambda key: key.condition=="baseline"  # the baseline fails every task and the candidate passes every one
+    research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
+        "hypothesis":"Fix every task and cost less."},grant=case["grant"])
+    final=research.advance_research(case["root"],grant=case["grant"])
+    assert final["state"]=="finished" and final["started_attempts"]==attempts_in(1)==50,(final["hold"],final.get("error"),final.get("failed_phase"))
+    decision=final["decisions"][0]
+    assert (decision["verdict"],decision["reason"])==("nominated","correctness_requirements_established"),final["assessment"]
+    assert decision["candidate"]==changed and final["baseline"]==case["spec"].initial_baseline
+    assert research._iterations(case["root"],case["spec"])[0].baseline==case["spec"].initial_baseline
+    assessment=final["assessment"]
+    assert assessment["effect_label"]=="selected, biased upward" and assessment["route"]=="correctness"
+    assert any("4.1" in line or "weighs 1/6" in line for line in assessment["limitations"])
+    assert [row["task"] for row in assessment["per_task"]]==list(WIDE_TASKS)
+    assert all(row["baseline_successes"]==0 and row["candidate_successes"]==4 for row in assessment["per_task"])
+    assert float(final["measurements"]["success_difference:points"])==100.0
+    assert float(final["measurements"]["cost_difference:percent"])==pytest.approx(-50.0)
+    assert assessment["arms"]["baseline"]["successes"]==0 and assessment["arms"]["baseline"]["cost_per_success_usd"] is None
+    assert assessment["arms"]["candidate"]["cost_per_success_usd"] is not None
+    assert [block["repetitions"] for block in assessment["diagnostics"]["time_blocks"]]==[[0,1],[2,3]]
+    assert final==research.report_research(case["root"])
+    with pytest.raises(RecordIntegrityError,match="iteration allowance exhausted"):
+        research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":case["spec"].initial_baseline,
+            "hypothesis":"A second hypothesis in the same run."},grant=case["grant"])
 
 
 def test_run_lock_refuses_competing_controller(research_case: dict) -> None:
@@ -398,22 +848,6 @@ def test_aggregate_budget_counts_canaries_before_next_start(synthetic_execution:
     assert len(case["counts"])==before
 
 
-def test_early_rejection_keeps_missing_confirmation_and_costs(synthetic_execution: dict) -> None:
-    case=synthetic_execution
-    research.initialize_research(case["spec"],case["grant"])
-    changed=candidate(case,"expensive scenario")
-    case["costs"][changed]=0.04
-    research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
-        "hypothesis":"Measure a resource regression."},grant=case["grant"])
-    result=research.advance_research(case["root"],grant=case["grant"])
-    assert result["started_attempts"]==26 and result["spent_api_equivalent_usd"]=="0.65",result
-    assert result["decisions"][0]["reason"]=="observed_resource_loss"
-    assert result["baseline"]==case["spec"].initial_baseline
-    child=Path(case["root"])/"iterations/0001/assessment/campaign"
-    assert not report_campaign((child,))["complete"]
-    assert research.report_research(case["root"])==result
-
-
 def test_changed_authority_and_stale_baseline_refuse(research_case: dict) -> None:
     case=research_case
     research.initialize_research(case["spec"],case["grant"])
@@ -480,11 +914,11 @@ def test_partial_decision_publication_holds_without_repeating_trials(synthetic_e
         original(root,name,payload)
     monkeypatch.setattr(research,"_publish",interrupted)
     result=research.advance_research(case["root"],grant=case["grant"])
-    assert result["state"]=="held" and len(case["counts"])==50,result
+    assert result["state"]=="held" and len(case["counts"])==attempts_in(1),result
     monkeypatch.setattr(research,"_publish",original)
     with pytest.raises(RecordIntegrityError):
         research.advance_research(case["root"],grant=case["grant"])
-    assert len(case["counts"])==50
+    assert len(case["counts"])==attempts_in(1)
 
 
 def test_incomplete_initialization_and_symlinked_root_are_not_repaired(research_case: dict, tmp_path: Path) -> None:
@@ -499,7 +933,7 @@ def test_incomplete_initialization_and_symlinked_root_are_not_repaired(research_
         research.initialize_research(case["spec"],case["grant"])
 
 
-@pytest.mark.parametrize("changes", [{"max_iterations":3},{"max_attempts":101},{"max_usd":float("nan")},
+@pytest.mark.parametrize("changes", [{"max_iterations":2},{"max_attempts":387},{"max_usd":float("nan")},
     {"max_iterations":True},{"max_attempts":0},{"research_id":"not-a-digest"}])
 def test_research_grants_reject_unsafe_limits(research_case: dict, changes: dict) -> None:
     with pytest.raises(RecordIntegrityError):
@@ -507,7 +941,8 @@ def test_research_grants_reject_unsafe_limits(research_case: dict, changes: dict
 
 
 def local_test_research_cli_scripted_campaign_and_retention(research_case: dict, tmp_path: Path) -> None:
-    """Real preserved CLI, local response fixture, no application-layer mocks."""
+    """Real preserved CLI, local response fixture, no application-layer mocks. The complete schedule is 386 native attempts, so
+    this drives the first few through the real command line and checks that no label exists before the last one."""
     from bench.test_claude_containment import scripted_provider
     executable=os.environ.get("MDTOOLS_U5_RUNNER")
     assert executable,"explicit preserved CLI required; no PATH fallback"
@@ -530,15 +965,16 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
         config=replace(case["spec"].config,command=(),claude_executable=executable,endpoint=endpoint,
             model="claude-haiku-4-5-20251001",thinking_policy="disabled",timeout_seconds=30,
             producer_commits={"baseline":baseline,"candidate":baseline})
-        spec=research.ResearchSpec.create(config,consent,case["source"],baseline,Path(case["spec"].cargo))
-        grant=research.ResearchGrant(spec.identity,"Synthetic endpoint test only; no live grant.",1,50,2)
+        spec=research.ResearchSpec.create(config,consent,case["source"],baseline,Path(case["spec"].cargo),
+                                          controller_source_commit=baseline,route="resource")
+        grant=research.ResearchGrant(spec.identity,"Synthetic endpoint test only; no live grant.",1,attempts_in(1),2)
         spec_path,grant_path=tmp_path/"spec.json",tmp_path/"grant.json"
         spec_path.write_text(canonical_json(record_dict(spec)))
         grant_path.write_text(canonical_json(record_dict(grant)))
         changed=candidate(case,"efficient guidance")
         proposal=tmp_path/"proposal.json"
         proposal.write_text(json.dumps({"baseline":spec.initial_baseline,"candidate":changed,
-                                       "hypothesis":"Exercise native CLI transport and retained decision."}))
+                                       "hypothesis":"Exercise native CLI transport."}))
         entry=[sys.executable,"-I",research.__file__]
         def invoke(*args):
             result=subprocess.run([*entry,*args],stdin=subprocess.DEVNULL,capture_output=True,timeout=5400)
@@ -559,13 +995,157 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
                       "--goal-reading",str(reading))["preflight_passed"] is True
         assert invoke("report",str(case["root"]))["started_attempts"]==0
         assert invoke("register",str(case["root"]),str(proposal),"--grant",str(grant_path))["provider_calls"]==0
-        finished=invoke("advance",str(case["root"]),"--grant",str(grant_path))
-        assert finished["state"]=="finished" and finished["started_attempts"]==50,finished
-        assert finished["decisions"][0]["verdict"]=="retained",finished
-        assert finished["decisions"][0]["reason"]=="correctness_gain"
-        assert invoke("report",str(case["root"]))==finished
+        stopped=subprocess.run([*entry,"advance",str(case["root"]),"--grant",str(grant_path),"--stop-after","3"],
+                               stdin=subprocess.DEVNULL,capture_output=True,timeout=5400)
+        held=json.loads(stopped.stdout)
+        assert stopped.returncode==1 and not stopped.stderr and held["hold"]=="operator_stop",held
+        assert held["started_attempts"]==3 and not held["decisions"] and "assessment" not in held
+        assert invoke("report",str(case["root"]))["started_attempts"]==3
         assert requests and all(row["model"]==config.model for row in requests)
         for name in ("canary","assessment"):
             _,starts,results,faults=harness.load_campaign_bundles((case["root"]/f"iterations/0001/{name}/campaign",))
             assert not faults and len(starts)==len(results)
             assert all(result.backend=="synthetic" and not result.live_study_evidence for result in results)
+
+
+def spy(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> list:
+    """Record every call of `owner.name` (arguments included) and let it run."""
+    calls, original = [], getattr(owner, name)
+
+    def recorded(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(owner, name, recorded)
+    return calls
+
+
+def test_a_call_reads_and_verifies_the_campaign_once_and_only_the_new_attempt_after_a_dispatch(
+        synthetic_execution: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    item = register_case(case, "per-call work")
+    # Preparation happens in the first call; the call counts below are for a call that only dispatches.
+    research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    evidence_loads, prepared = spy(monkeypatch, research._Evidence, "__init__"), spy(monkeypatch, research, "_prepared")
+    steps, scores = spy(monkeypatch, research, "_last_step"), spy(monkeypatch, research, "_score")
+    refreshes = spy(monkeypatch, research._Campaign, "refresh")
+    listed = []
+    original_refresh = research._Campaign.refresh
+
+    def counting(self):
+        listed.append(sorted(self._listing() - self.seen))
+        original_refresh(self)
+    monkeypatch.setattr(research._Campaign, "refresh", counting)
+    refreshed = 0
+    for _ in range(4):
+        before = len(case["counts"])
+        evidence_loads.clear(), prepared.clear(), steps.clear(), scores.clear(), refreshes.clear(), listed.clear()
+        result = research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        assert result["hold"] == "operator_stop" and len(case["counts"]) == before + 1, result
+        assert len(evidence_loads) == 1 and len(prepared) == 1  # every check of the call reads the one verified load
+        assert len(steps) == 1  # and the controller steps are scanned once
+        assert not scores  # a call that decides nothing scores nothing
+        assert all(len(new) == 1 for new in listed) and len(listed) <= 1  # only the attempt the call dispatched is verified again
+        refreshed += len(listed)
+    # The call that started the assessment campaign read it whole; the other three brought a started campaign forward.
+    assert refreshed == 3
+    del item
+
+
+def register_case(case: dict, text: str) -> research.ResearchIteration:
+    changed = candidate(case, text)
+    item, _ = research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline, "candidate": changed,
+        "hypothesis": "Exercise the per-call work."}, grant=case["grant"])
+    return item
+
+
+def test_the_evidence_a_call_carries_forward_equals_a_fresh_full_load_after_every_dispatch(
+        synthetic_execution: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    register_case(case, "equivalence")
+    made = []
+    original = research._Evidence.__init__
+
+    def keep(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        made.append(self)
+    monkeypatch.setattr(research._Evidence, "__init__", keep)
+    for _ in range(attempts_in(1)):
+        research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+        for campaign in made[-1]._campaigns.values():
+            if campaign.started:
+                spec, starts, results, faults = harness.load_campaign_bundles((campaign.directory,))
+                assert (campaign.spec, campaign.starts, campaign.results) == (spec, starts, results)  # same records, same order
+                assert sorted(campaign.faults) == sorted(faults)
+    assert research.report_research(case["root"])["state"] == "finished"
+
+
+def test_an_altered_earlier_attempt_is_still_refused_before_anything_more_is_spawned(
+        synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    register_case(case, "tamper")
+    for _ in range(4):
+        research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    spawned = len(case["counts"])
+    first = sorted((case["root"] / "iterations/0001/canary/campaign/attempts").iterdir())[0]
+    with (first / "events.jsonl").open("ab") as stream:
+        stream.write(b'{"type":"unexpected"}\n')  # an earlier attempt, closed long ago, is altered
+    with pytest.raises(RecordIntegrityError):
+        research.advance_research(case["root"], grant=case["grant"], stop_after=1)
+    assert len(case["counts"]) == spawned
+
+
+def test_a_decision_scores_once_in_the_call_that_makes_it_and_once_in_a_report(synthetic_execution: dict,
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    changed = candidate(case, "scores once")
+    varied_costs(case, 0.5)
+    case["costs"][changed] = case["varied"](changed)
+    research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline, "candidate": changed,
+        "hypothesis": "Score once."}, grant=case["grant"])
+    research.advance_research(case["root"], grant=case["grant"], stop_after=attempts_in(1) - 1)
+    scores = spy(monkeypatch, research, "_score")
+    final = research.advance_research(case["root"], grant=case["grant"])
+    assert final["state"] == "finished" and len(scores) == 1  # the decision and the status that reports it share one scoring
+    scores.clear()
+    assert research.report_research(case["root"]) == final and len(scores) == 1
+    scores.clear()
+    assert research.advance_research(case["root"], grant=case["grant"]) == final and len(scores) == 1
+
+
+def test_an_incomplete_schedule_has_no_evidence_digest_to_compute(synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    item = register_case(case, "no digest yet")
+    research.advance_research(case["root"], grant=case["grant"], stop_after=attempts_in(1) - 1)
+    waiting = assessed(case, item)
+    assert (waiting.verdict, waiting.reason, waiting.digest, waiting.detail) == (None, research.AWAITING_SCHEDULE, None, None)
+    research.advance_research(case["root"], grant=case["grant"])
+    done = assessed(case, item)
+    assert done.verdict in stats.LABELS and len(done.digest) == 64
+
+
+def test_trial_views_group_by_trial_the_way_the_per_trial_scan_did(synthetic_execution: dict) -> None:
+    """The reference below is the scan `trial_views` used before it grouped records by trial; both must give the same views."""
+    from bench.report import trial_views
+    from bench.trial_records import derive_trial_disposition
+    case = synthetic_execution
+    research.initialize_research(case["spec"], case["grant"])
+    item = register_case(case, "views")
+    research.advance_research(case["root"], grant=case["grant"], stop_after=7)
+    campaign = research._Evidence(case["root"], case["spec"], [item]).campaign(item, "assessment")
+    schedule = tuple((campaign.spec.identity, *entry) for entry in campaign.spec.schedule)
+    starts, results = campaign.starts, campaign.results
+    reference = []
+    for trial in schedule:
+        trial_starts = [start for start in starts if start.key.trial == trial]
+        trial_results = sorted((result for result in results if result.key.trial == trial), key=lambda result: result.key.ordinal)
+        disposition = derive_trial_disposition(trial, starts=trial_starts, results=trial_results,
+                                               retry_allowance=campaign.spec.retry_allowance(trial))
+        reference.append((trial, disposition, tuple(trial_results)))
+    got = trial_views(schedule, starts, results, campaign=campaign.spec)
+    assert [(view.trial, view.disposition, view.attempts) for view in got] == reference
+    assert any(view.disposition.kind == "pending" for view in got) and any(view.disposition.kind != "pending" for view in got)

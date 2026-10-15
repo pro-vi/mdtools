@@ -79,6 +79,10 @@ def test_exact_null_rank_counts_ties_conservatively() -> None:
     assert len(values) == 256 and passing == 10
 
 
+# The six tasks the earlier research runs exposed, which confirmation leaves out.
+PRIOR_TASKS = ("T1", "T2", "T9", "T10", "T17", "T22")
+
+
 @pytest.fixture
 def confirmation_case(synthetic_execution: dict) -> dict:
     case = synthetic_execution
@@ -99,7 +103,7 @@ def confirmation_case(synthetic_execution: dict) -> dict:
     prior.mkdir(parents=True)
     (prior / "research.json").write_text('{"record":"synthetic prior scope"}\n')
     starts = {}
-    for task in research.TASKS:
+    for task in PRIOR_TASKS:
         path = prior / ("iterations/0001/assessment/campaign/attempts/" + task + "/started.json")
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({"key": {"task_id": task}}))
@@ -269,7 +273,7 @@ def test_every_saved_report_field_is_checked(confirmation_case: dict) -> None:
         confirmation.verify_saved_confirmation(case["root"], saved, implementation_sha256="f" * 64)
 
 
-def test_original_reporting_source_is_replayed(confirmation_case: dict) -> None:
+def test_original_reporting_source_is_replayed(confirmation_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     case = confirmation_case
     prepare(case)
     previous = confirmation.report_confirmation(case["root"])
@@ -277,6 +281,7 @@ def test_original_reporting_source_is_replayed(confirmation_case: dict) -> None:
     module.write_bytes(module.read_bytes() + b"\n# Synthetic historical implementation.\n")
     revision = case["commit"]()
     spec = replace(case["confirmation"], implementation_commit=revision, implementation_sha256=sha256_file(module))
+    pair = (spec.implementation_sha256, spec.implementation_commit)
     root = case["root"]
     (root / "confirmation.json").write_text(canonical_json(record_dict(spec)))
     prepared = json.loads((root / "prepared.json").read_bytes())
@@ -286,6 +291,11 @@ def test_original_reporting_source_is_replayed(confirmation_case: dict) -> None:
         "approval_quote":spec.approval_quote,"prepared_sha256":sha256_file(root / "prepared.json"),"launch_authority":False}))
     with pytest.raises(RecordIntegrityError, match="reporting source"):
         confirmation.report_confirmation(root)
+    # A historical implementation is exported only if it is one that was recorded, before any of its source is read or run;
+    # the same replay then succeeds once the table lists the pair, so the table is what decided.
+    with pytest.raises(RecordIntegrityError, match="refused replay"):
+        confirmation.replay_confirmation(root)
+    monkeypatch.setattr(confirmation, "HISTORICAL_CONTROLLERS", frozenset({*confirmation.HISTORICAL_CONTROLLERS, pair}))
     assert confirmation.replay_confirmation(root) == dict(previous, confirmation_id=spec.identity)
 
 

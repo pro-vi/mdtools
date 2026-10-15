@@ -27,7 +27,8 @@ def live_case(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> dict:
     config = replace(case["spec"].config, command=(), claude_executable=case["spec"].cargo,
         model="claude-haiku-4-5-20251001", thinking_policy="disabled")
     spec = research.ResearchSpec.create(config, case["spec"].preparation_consent,
-        case["source"], case["spec"].initial_baseline, Path(case["spec"].cargo))
+        case["source"], case["spec"].initial_baseline, Path(case["spec"].cargo),
+        controller_source_commit=case["spec"].controller_source_commit, route=case["spec"].route)
     grant = replace(case["grant"], research_id=spec.identity)
     research.initialize_research(spec, grant)
     trace = case["source"].parent / "native.jsonl"
@@ -60,8 +61,12 @@ def dispatch_probe(case: dict, monkeypatch: pytest.MonkeyPatch) -> list:
     calls = []
     child = SimpleNamespace(identity="a"*64, schedule=(("cli-canary", "baseline", 0),
                                                     ("cli-canary", "candidate", 0)))
+    campaign = SimpleNamespace(spec=child, results=[], starts=[], faults=[], started=False, views=lambda: ())
+    loaded = []  # the iteration is unprepared until the call has prepared it, as a real one is
+    evidence = SimpleNamespace(prepared=lambda item: {} if loaded else None, load=lambda item: loaded.append(item),
+                               campaign=lambda item, name: campaign, refresh=lambda item, name: None)
     monkeypatch.setattr(research, "_prepare", lambda *args: None)
-    monkeypatch.setattr(research, "_child", lambda *args: (child, [], [], []))
+    monkeypatch.setattr(research, "_Evidence", lambda *args: evidence)
     monkeypatch.setattr(research, "_account", lambda *args: {"started": len(calls), "completed": len(calls),
         "spent": Decimal(0), "reserved": Decimal(0), "faults": []})
     def dispatch(*args, **kwargs):
@@ -429,3 +434,47 @@ def test_preflight_partial_tail_freezes_only_complete_records(live_case: dict, t
     assert receipt["finish"]["prefix_sha256"] == research.hashlib.sha256(complete).hexdigest()
     assert receipt["trace_suffix_sha256"] == research.hashlib.sha256(complete[len(prefix):]).hexdigest()
     assert research.report_research(case["root"])["started_attempts"] == 0
+
+
+def test_a_passing_replay_is_remembered_for_the_same_bytes_and_for_nothing_else(live_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = live_case
+    start_preflight(case)
+    append_trace(case["trace"], automatic_turn(case))
+    finish_preflight(case)
+    root, spec, grant = case["root"], case["spec"], case["grant"]
+    replays = []
+    original = research._preflight_receipt
+
+    def counting(*args):
+        replays.append(args)
+        return original(*args)
+    monkeypatch.setattr(research, "_preflight_receipt", counting)
+    first = research._replay_preflight(root, spec, grant)
+    assert research._replay_preflight(root, spec, grant) == first and len(replays) == 1  # the second parses no rollout
+
+    def replayed_in_full(match: str, given: research.ResearchGrant = grant) -> None:
+        count = len(replays)
+        with pytest.raises(RecordIntegrityError, match=match):
+            research._replay_preflight(root, spec, given)
+        assert len(replays) == count + 1  # a changed input is replayed in full, not answered from memory
+
+    trace = case["trace"].read_bytes()
+    case["trace"].write_bytes(trace.replace(b"automatic-turn", b"different-turn"))
+    replayed_in_full("does not replay")
+    case["trace"].write_bytes(trace)
+    saved = (root / "preflight.json").read_bytes()
+    (root / "preflight.json").write_text(json.dumps({**json.loads(saved), "preflight_passed": 1}))
+    replayed_in_full("does not replay")
+    (root / "preflight.json").write_bytes(saved)
+    start = (root / "preflight-start.json").read_bytes()
+    document = json.loads(start)
+    document["bindings"]["research_id"] = "0" * 64
+    (root / "preflight-start.json").write_text(json.dumps(document))
+    replayed_in_full("host changed")
+    (root / "preflight-start.json").write_bytes(start)
+    replayed_in_full("host changed", replace(grant, approval_quote="Another grant."))
+    with monkeypatch.context() as other:
+        other.setattr(research.socket, "gethostname", lambda: "another-host")
+        replayed_in_full("host changed")
+    count = len(replays)
+    assert research._replay_preflight(root, spec, grant) == first and len(replays) == count  # the original bytes: remembered again

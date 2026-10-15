@@ -1620,6 +1620,31 @@ def _load_campaign(directory: Path) -> CampaignSpec:
     return spec
 
 
+def load_campaign_attempt(spec: CampaignSpec, path: Path) -> tuple[AttemptStart, AttemptResult | None, str | None] | None:
+    """One attempt directory checked against its campaign: (start, result or None, persisted fault or None). A directory
+    whose start record was never written (a crash before it) gives None."""
+    _assert_no_symlinks(path)
+    if not path.is_dir():
+        raise RecordIntegrityError("unexpected campaign attempt entry")
+    if not (path / "started.json").exists():
+        _assert_no_symlinks(path / "started.json")
+        return None
+    store = AttemptStore(path)
+    start, result = store.load()
+    spec.assert_trial(start.key.trial)
+    if path.name != campaign_attempt_name(start.key) or start.reservation_usd != spec.reservation_usd:
+        raise RecordIntegrityError("attempt path/reservation contradicts campaign")
+    member = spec.members[spec.member_name(start.key.task_id, start.key.condition)]
+    if start.backend != member.backend or start.requested_model != member.requested_model:
+        raise RecordIntegrityError("attempt start contradicts campaign member")
+    # A start may precede experiment.json when the controller crashes.
+    # A finished result must prove the member identity on disk too.
+    if (path / "experiment.json").exists() or result is not None:
+        local = ExperimentSpec.from_dict(decode_record_json(_read_source(path, "experiment.json")))
+        spec.assert_member(start.key, local)
+    return start, result, store.persisted_fault()
+
+
 def load_campaign_bundles(bundles: Sequence[Path]) -> tuple[CampaignSpec, list[AttemptStart], list[AttemptResult], list[str]]:
     """Reload all attempt artifacts; duplicates across bundles are invalid."""
     if not bundles:
@@ -1638,30 +1663,14 @@ def load_campaign_bundles(bundles: Sequence[Path]) -> tuple[CampaignSpec, list[A
         if not attempts.is_dir():
             raise RecordIntegrityError("missing campaign attempt directory")
         for path in sorted(attempts.iterdir()):
-            _assert_no_symlinks(path)
-            if not path.is_dir():
-                raise RecordIntegrityError("unexpected campaign attempt entry")
-            if not (path / "started.json").exists():
-                _assert_no_symlinks(path / "started.json")
+            found = load_campaign_attempt(spec, path)
+            if found is None:
                 faults.append("missing_attempt_start")
                 continue
-            store = AttemptStore(path)
-            start, result = store.load()
-            spec.assert_trial(start.key.trial)
-            if path.name != campaign_attempt_name(start.key) or start.reservation_usd != spec.reservation_usd:
-                raise RecordIntegrityError("attempt path/reservation contradicts campaign")
-            member = spec.members[spec.member_name(start.key.task_id, start.key.condition)]
-            if start.backend != member.backend or start.requested_model != member.requested_model:
-                raise RecordIntegrityError("attempt start contradicts campaign member")
-            # A start may precede experiment.json when the controller crashes.
-            # A finished result must prove the member identity on disk too.
-            if (path / "experiment.json").exists() or result is not None:
-                local = ExperimentSpec.from_dict(decode_record_json(_read_source(path, "experiment.json")))
-                spec.assert_member(start.key, local)
+            start, result, fault = found
             starts.append(start)
             if result is not None:
                 results.append(result)
-            fault = store.persisted_fault()
             if fault:
                 faults.append(fault)
     from bench.report import trial_views

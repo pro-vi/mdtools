@@ -421,11 +421,29 @@ def test_the_blocks_are_carried_forward_unless_replaced(store: Store) -> None:
     run.append(chain, Outcome.AWAITING_PREFLIGHT, evidence=hexed("e"), phase=usage.Phase.GOAL, at=1020, ownership="clean",
                continuation=Continuation(hexed("preflight"), None))
     run.append(chain, Outcome.ACTIVE, evidence=hexed("e"), phase=usage.Phase.PREFLIGHT, at=1030,
-               scientific=Scientific("label", "inside", "true"), accounting=Accounting(hexed("snapshot"), True))
+               scientific=Scientific("nominated", "inside", "true", "resource"), accounting=Accounting(hexed("snapshot"), True))
     later = run.append(chain, Outcome.ACTIVE, evidence=hexed("e"), phase=usage.Phase.IMPLEMENTATION, at=1040)
     assert later.operational.ownership == "clean" and later.continuation == Continuation(hexed("preflight"), None)
-    assert later.scientific == Scientific("label", "inside", "true") and later.accounting == Accounting(hexed("snapshot"), True)
+    assert later.scientific == Scientific("nominated", "inside", "true", "resource") and later.accounting == Accounting(hexed("snapshot"), True)
     assert later.operational.reason is None  # a reason belongs to one record, it is not carried
+
+
+def test_the_scientific_block_holds_the_researchs_vocabulary_and_the_route() -> None:
+    from bench import stats
+    for label in (*stats.LABELS, None):
+        for route in (*stats.ROUTES, None):
+            block = Scientific(label, "inside", "false", route)
+            assert records.make(Scientific, json.loads(records.json_bytes(block)), "block") == block
+    assert Scientific() == Scientific(None, "unknown", "unknown", None)  # before a close there is neither a label nor a route
+    for label in ("retained", "Nominated", "", "none", 0, "label"):
+        with pytest.raises(RecordIntegrityError, match="scientific label"):
+            Scientific(label)
+    for route in ("both", "", "Resource", 1):
+        with pytest.raises(RecordIntegrityError, match="scientific route"):
+            Scientific("rejected", route=route)
+    raw = json.loads(records.json_bytes(Scientific("rejected", "unknown", "unknown", "resource")))
+    with pytest.raises(RecordIntegrityError, match="missing or unknown"):
+        records.make(Scientific, {key: value for key, value in raw.items() if key != "route"}, "block")
 
 
 def test_a_refusal_is_preparation_work_that_came_to_nothing(store: Store) -> None:
