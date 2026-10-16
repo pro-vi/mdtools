@@ -516,6 +516,10 @@ def record_owned(run: records.Run, label: str, identity: ProcessIdentity) -> Non
     run.publish(f"owned/{label}.json", records.OwnedRecord(label, identity))
 
 
+def unreadable(pid: int):
+    raise ContainmentError("cannot establish process identity")  # what proc_pidinfo does for another user's process
+
+
 def plant_registry(world: World, identity: ProcessIdentity, name: str = "old") -> None:
     registry = world.runs / name / "iterations/1/canary/campaign/attempts/a/workspace/control/registry"
     registry.mkdir(parents=True)
@@ -1186,15 +1190,22 @@ def test_a_spent_slot_is_never_reused_by_another_brief(world: World) -> None:
 def test_ambiguous_ownership_metadata_holds_without_a_signal(world: World) -> None:
     brief = make_brief(world)
     request = make_request(world, brief)
-    plant_registry(world, ProcessIdentity(4242, 1, 1))
-
-    def unreadable(pid):
-        raise ContainmentError("cannot establish process identity")
-
-    refused(world, request, brief, Refusal.OWNERSHIP_AMBIGUOUS, detail="pid:4242", ports=replace(world.ports, process_state=unreadable))
+    recorded = ProcessIdentity(4242, 1, 1)
+    plant_registry(world, recorded)
+    for holder in (lambda pid: recorded, unreadable):  # the recorded process itself, or a holder that cannot be read either
+        refused(world, request, brief, Refusal.OWNERSHIP_AMBIGUOUS, detail="pid:4242",
+                ports=replace(world.ports, process_state=unreadable, process_holder=holder))
     assert world.ended == []
     (world.runs / "old/iterations/1/canary/campaign/attempts/a/workspace/control/registry/closed").write_text("{not json")
     refused(world, request, brief, Refusal.OWNERSHIP_AMBIGUOUS)
+
+
+@pytest.mark.parametrize("holder", [ProcessIdentity(4242, 2, 1), None], ids=["started_later", "no_holder"])
+def test_a_pid_held_by_a_process_the_controller_cannot_read_is_not_a_survivor_when_its_holder_differs(world: World, holder) -> None:
+    plant_registry(world, ProcessIdentity(4242, 1, 1))
+    result, _, _ = admit(world, ports=replace(world.ports, process_state=unreadable, process_holder=lambda pid: holder))
+    assert result.outcome == ACCEPTED, result
+    assert world.ended == []
 
 
 def test_an_owned_record_that_cannot_be_read_does_not_stop_a_stop_and_is_never_read_as_empty(world: World) -> None:

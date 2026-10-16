@@ -5,15 +5,18 @@ research for it on purpose.
 """
 from __future__ import annotations
 
+import ctypes
 from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -735,6 +738,58 @@ def test_only_the_exact_recorded_process_is_live() -> None:
     finally:
         child.kill()
         child.wait()
+
+
+def test_a_pid_the_reader_cannot_read_is_live_only_while_its_holder_may_be_the_recorded_process() -> None:
+    recorded = ProcessIdentity(4242, 1, 1)
+
+    def unreadable(pid):
+        raise ContainmentError("cannot establish process identity")
+
+    assert not records.is_live(recorded, unreadable, lambda pid: ProcessIdentity(4242, 2, 1))  # another process holds the pid
+    assert not records.is_live(recorded, unreadable, lambda pid: None)  # no process holds it
+    for holder in (None, lambda pid: recorded, unreadable):  # no holder asked, the recorded process itself, a holder unread
+        with pytest.raises(ContainmentError):
+            records.is_live(recorded, unreadable, holder)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every process through proc_pidinfo")
+def test_the_holder_of_a_pid_is_read_for_any_user_and_matches_proc_pidinfo() -> None:
+    child = live_child()
+    try:
+        assert records.process_holder(child.pid) == identity_of(child)
+    finally:
+        child.kill()
+        child.wait()
+    assert records.process_holder(child.pid) is None  # exited and reaped
+    listed = subprocess.run(["/bin/ps", "-axo", "pid=,uid="], capture_output=True, text=True, check=True).stdout.split()
+    root_owned = next(int(pid) for pid, uid in zip(listed[::2], listed[1::2]) if uid == "0" and int(pid) > 1)  # a system daemon
+    with pytest.raises(ContainmentError):
+        process_state(root_owned)  # proc_pidinfo refuses another user's process
+    holder = records.process_holder(root_owned)
+    assert holder is not None and holder.pid == root_owned and holder.seconds > 0
+
+
+@pytest.mark.parametrize("record, expected", [
+    ({}, ProcessIdentity(4242, 1234567890, 654321)), ({"size": 0}, None),
+    ({"result": -1}, ContainmentError), ({"size": 647}, ContainmentError), ({"size": 649}, ContainmentError),
+    ({"pid": 4243}, ContainmentError)], ids=["exact", "no_holder", "query_failure", "short", "long", "another_pid"])
+def test_a_holder_record_of_another_size_or_pid_or_a_failed_query_is_refused(monkeypatch, record, expected) -> None:
+    fields = {"result": 0, "size": 648, "pid": 4242, **record}
+
+    def sysctl(name, count, buffer, length, new, new_length):
+        assert tuple(name) == (1, 14, 1, 4242) and count == 4
+        struct.pack_into("=qi", buffer, 0, 1234567890, 654321)
+        struct.pack_into("=i", buffer, 40, fields["pid"])
+        ctypes.cast(length, ctypes.POINTER(ctypes.c_size_t)).contents.value = fields["size"]
+        return fields["result"]
+
+    monkeypatch.setattr(records.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(sysctl=sysctl))
+    if expected is ContainmentError:
+        with pytest.raises(ContainmentError):
+            records.process_holder(4242)
+    else:
+        assert records.process_holder(4242) == expected
 
 
 def test_a_process_that_changes_between_the_check_and_the_signal_is_not_signalled(monkeypatch) -> None:

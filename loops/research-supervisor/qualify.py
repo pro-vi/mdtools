@@ -45,7 +45,7 @@ from bench.manifest import (CORPUS_PATHS, CampaignConfig, DevelopmentPreparation
 from bench.trial_records import SCHEMA, RecordIntegrityError, decode_record_json, record_dict
 from quota_reader import PassiveQuotaReader
 from records import (OPEN_OUTCOMES, STUDY_SLOTS, UNAVAILABLE, Outcome, Refused, Run, Store, bytes_digest, digest, hex_digest, integer, is_live,
-                     json_bytes, jsonable, load, make, phase_intervals, private_directory, sequence, text, write_once)
+                     json_bytes, jsonable, load, make, phase_intervals, private_directory, process_holder, sequence, text, write_once)
 
 # What the qualification run is: the frozen definition of the development screen it measures and of the session that runs it.
 ROUTE = "resource"
@@ -699,10 +699,15 @@ def start_command(context: Context, terminal: launch.Terminal, expect: ProcessId
 # The session and its relay -----------------------------------------------------------------------------------------------------
 
 
+def relay_live(identity: ProcessIdentity) -> bool:
+    """Whether a relay is still that exact process. Its PID, when another user's process now holds it, is asked of the holder."""
+    return is_live(identity, process_state, process_holder)
+
+
 def relay_alive(recorded: Mapping[str, object]) -> bool:
     """Whether the relay a child record names is still that exact process. A record of a start that failed names none."""
     identity = recorded.get("identity")
-    return identity is not None and is_live(make(ProcessIdentity, identity, "identity"), process_state)
+    return identity is not None and relay_live(make(ProcessIdentity, identity, "identity"))
 
 
 def attach_command(context: Context, *, wait_seconds: float = 180.0, poll_seconds: float = 2.0, clock: Callable[[], float] = time.time,
@@ -769,9 +774,9 @@ def close_command(context: Context, run_id: str, *, ports_factory: Callable[[con
     identities = [make(ProcessIdentity, recorded["identity"], "identity") for recorded in
                   map(load, relay_children(context.inputs.launch_root)) if recorded["identity"] is not None]
     deadline = clock() + wait_seconds
-    while status == 0 and any(is_live(identity, process_state) for identity in identities) and clock() < deadline:
+    while status == 0 and any(relay_live(identity) for identity in identities) and clock() < deadline:
         sleep(0.5)
-    return status, {"relay_alive": [identity for identity in identities if is_live(identity, process_state)]}
+    return status, {"relay_alive": [identity for identity in identities if relay_live(identity)]}
 
 
 # The summary --------------------------------------------------------------------------------------------------------------------

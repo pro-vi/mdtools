@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass, field, fields, is_dataclass
 from decimal import Decimal
 from enum import Enum
@@ -23,6 +24,7 @@ import os
 from pathlib import Path
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -784,10 +786,50 @@ class Ending(Protocol):
     clock: Callable[[], float]
 
 
-def is_live(identity: ProcessIdentity, reader: Callable[[int], ProcessState | None] = process_state) -> bool:
-    """True only for the exact recorded process. A reused PID, an exited process and a zombie are not it."""
-    state = reader(identity.pid)
+def is_live(identity: ProcessIdentity, reader: Callable[[int], ProcessState | None] = process_state,
+            holder: Callable[[int], ProcessIdentity | None] | None = None) -> bool:
+    """True only for the exact recorded process. A reused PID, an exited process and a zombie are not it. A PID ``reader``
+    cannot read, such as another user's process, raises ``ContainmentError``, unless ``holder`` shows the PID is held by a
+    process that started at another time, or by none. The stop path passes no ``holder``: it never signals what it cannot read."""
+    try:
+        state = reader(identity.pid)
+    except ContainmentError:
+        if holder is None or _may_be_recorded(identity, holder):
+            raise
+        return False
     return state is not None and state.status != SZOMB and state.identity == identity
+
+
+def _may_be_recorded(identity: ProcessIdentity, holder: Callable[[int], ProcessIdentity | None]) -> bool:
+    """Whether the process holding the recorded PID may be the recorded one: it has the same identity, or it cannot be read."""
+    try:
+        return holder(identity.pid) == identity
+    except ContainmentError:
+        return True
+
+
+# As of macOS 26.7.1 (Darwin 25.6.0): ``proc_pidinfo`` refuses another user's process with EPERM, while sysctl
+# {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid} returns any process's ``struct kinfo_proc`` (648 bytes on arm64), or nothing
+# when no process holds the PID. Its first member, ``extern_proc``, opens with the start time as a ``struct timeval`` and
+# holds ``p_pid`` at byte 40 (sys/proc.h); the start time is the one ``proc_pidinfo`` reports for the same process.
+_KERN_PROC_PID = (1, 14, 1)
+_KINFO_PROC_BYTES = 648
+
+
+def process_holder(pid: int) -> ProcessIdentity | None:
+    """The identity of the process that holds ``pid`` now, of any user, or None when none does. Raises ``ContainmentError``
+    when the process table cannot be read or its record is not the expected one."""
+    name = (ctypes.c_int * 4)(*_KERN_PROC_PID, pid)
+    record = ctypes.create_string_buffer(_KINFO_PROC_BYTES)
+    size = ctypes.c_size_t(_KINFO_PROC_BYTES)
+    if ctypes.CDLL(None).sysctl(name, len(name), record, ctypes.byref(size), None, ctypes.c_size_t(0)) != 0:
+        raise ContainmentError("cannot read the process table")
+    if size.value == 0:
+        return None
+    seconds, microseconds, found = struct.unpack_from("=qi28xi", record)
+    if size.value != _KINFO_PROC_BYTES or found != pid:
+        raise ContainmentError("unexpected process record")
+    return ProcessIdentity(pid, seconds, microseconds)
 
 
 def stop_owned(identity: ProcessIdentity, *, interrupt_seconds: float = OWNED_PROCESS_STOP_TIMEOUT_SECONDS,

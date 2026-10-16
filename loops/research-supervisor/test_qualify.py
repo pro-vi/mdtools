@@ -30,7 +30,7 @@ import qualify  # noqa: E402
 import quota_reader  # noqa: E402
 import records  # noqa: E402
 from bench import research  # noqa: E402
-from bench.claude_shell import ProcessIdentity  # noqa: E402
+from bench.claude_shell import ContainmentError, ProcessIdentity  # noqa: E402
 from bench.manifest import CORPUS_PATHS, canonical_json, sha256_file, sha256_text  # noqa: E402
 from bench.test_research import research_case  # noqa: E402,F401  (the fixture)
 from bench.trial_records import record_dict  # noqa: E402
@@ -1054,6 +1054,20 @@ def test_attach_needs_a_start_that_typed_and_a_run_whose_relay_never_bound(rig: 
     with pytest.raises(PacketRefused) as caught:
         attach(context, find=lambda **kw: found, starter=refused)
     assert caught.value.reason is PacketReason.RUN_STATE and refused.calls == []
+
+
+def test_a_relay_pid_another_users_process_took_is_not_alive_unless_its_holder_may_be_the_relay(monkeypatch) -> None:
+    recorded = {"identity": {"pid": 4242, "seconds": 1, "microseconds": 1}}
+
+    def unreadable(pid):
+        raise ContainmentError("cannot establish process identity")
+
+    monkeypatch.setattr(qualify, "process_state", unreadable)
+    monkeypatch.setattr(qualify, "process_holder", lambda pid: ProcessIdentity(4242, 2, 1))
+    assert not qualify.relay_alive(recorded)
+    monkeypatch.setattr(qualify, "process_holder", lambda pid: ProcessIdentity(4242, 1, 1))
+    with pytest.raises(ContainmentError):
+        qualify.relay_alive(recorded)
 
 
 def test_attach_refuses_a_second_relay_while_the_first_is_alive_or_unrecorded(rig: Rig) -> None:

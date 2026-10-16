@@ -35,7 +35,7 @@ import containment  # noqa: E402
 import inventory  # noqa: E402
 import launch  # noqa: E402
 from bench.candidate_sandbox import Reason, SandboxRefused  # noqa: E402
-from bench.claude_shell import ProcessIdentity, ProcessState  # noqa: E402
+from bench.claude_shell import ContainmentError, ProcessIdentity, ProcessState  # noqa: E402
 from bench.command_policy import tomllib  # noqa: E402
 from inventory import InventoryReason, InventoryRefused, compare_inventories  # noqa: E402
 from launch import LaunchReason, LaunchRefused  # noqa: E402
@@ -1013,6 +1013,18 @@ def test_the_idle_session_is_quit_once_waited_out_and_the_script_runs_in_the_sam
     result = run_relaunch(terminal)
     assert terminal.sent == [("2", "/quit"), ("2", "/bin/sh /work/launch.sh")]
     assert result.pane_id == "2" and result.tty == "/dev/ttys2" and result.previous == IDLE
+
+
+def test_a_quit_session_whose_pid_another_users_process_took_is_waited_out_by_its_holder() -> None:
+    terminal = Terminal(LAYOUT)
+
+    def read(pid):
+        if terminal.quit:
+            raise ContainmentError("cannot establish process identity")  # proc_pidinfo, for another user's process
+        return ProcessState(IDLE, 1, pid, pid, 2)
+
+    run_relaunch(terminal, reader=read, holder=lambda pid: ProcessIdentity(IDLE.pid, IDLE.seconds + 1, 0))
+    assert terminal.sent == [("2", "/quit"), ("2", "/bin/sh /work/launch.sh")]
 
 
 def test_the_script_path_is_quoted_for_the_shell() -> None:

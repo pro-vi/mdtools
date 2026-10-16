@@ -69,7 +69,7 @@ from bench.process_lifecycle import PhaseTimings, capture_command, stop_and_reap
 from bench.trial_records import RecordIntegrityError
 from inventory import (CODEX_HASHED_KEYS, Inventory, InventoryEntry, InventoryKind, InventoryReason, InventoryRefused, configuration_inventory,
                        derived_fact, read_toml_document)
-from records import STOP_REASONS, assert_no_symlinks, is_live, json_bytes, load, make, open_regular, write_once
+from records import STOP_REASONS, assert_no_symlinks, is_live, json_bytes, load, make, open_regular, process_holder, write_once
 from records import digest as record_digest
 
 RULES_DIR = "rules"
@@ -644,7 +644,8 @@ class Relaunched:
 
 def relaunch(terminal: Terminal, *, tab_id: str, expect: ProcessIdentity, script: Path, wait_seconds: float = 60.0,
              poll_seconds: float = 0.5, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-             reader: Callable[[int], ProcessState | None] = process_state) -> Relaunched:
+             reader: Callable[[int], ProcessState | None] = process_state,
+             holder: Callable[[int], ProcessIdentity | None] = process_holder) -> Relaunched:
     """Replace the idle session in the bottom-left pane of ``tab_id`` with the launch in ``script``.
 
     The pane is resolved from the live layout; its foreground process must be exactly ``expect`` (the idle session the
@@ -664,7 +665,7 @@ def relaunch(terminal: Terminal, *, tab_id: str, expect: ProcessIdentity, script
     try:
         terminal.send_line(pane, "/quit")
         deadline = clock() + wait_seconds
-        while is_live(expect, reader):
+        while is_live(expect, reader, holder):
             if clock() > deadline:
                 raise LaunchRefused(LaunchReason.QUIT_TIMEOUT, "the session did not exit")
             sleep(poll_seconds)

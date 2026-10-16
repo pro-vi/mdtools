@@ -52,7 +52,7 @@ from records import (
     Accounting, Chain, Claim, Continuation, MAX_DETAIL_IDENTIFIERS, OPEN_OUTCOMES, Operational, Outcome, OwnedRecord, Record, Refusal, Refused,
     Response, Run, Scientific, STOP_REASONS, STUDY_SLOTS, Store, StopReceipt, Submission, UNAVAILABLE, bytes_digest, choice,
     decline, digest, end_owned_work, finish_stop, hex_digest, integer, is_live, json_bytes, jsonable, load, lock_held, lock_or_none,
-    make, nested, optional, private_directory, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
+    make, nested, optional, private_directory, process_holder, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
 
 VERBS = ("submit", "advance", "stop")
 
@@ -879,6 +879,7 @@ class Ports:
     scan_corpus: Callable[[Path, str], ScanCorpus] = load_scan_corpus
     qualify: Callable[..., Record] = containment.qualify_run_agent_config
     process_state: Callable[[int], ProcessState | None] = process_state
+    process_holder: Callable[[int], ProcessIdentity | None] = process_holder
     end_owned: Callable[[ProcessIdentity], str] = stop_owned
     popen: Callable[..., subprocess.Popen] = _popen
     clock: Callable[[], float] = time.time
@@ -995,12 +996,14 @@ def recorded_identities(store: Store, binding: Binding) -> set[ProcessIdentity]:
 
 
 def live_survivors(identities: Sequence[ProcessIdentity], ports: Ports) -> list[ProcessIdentity]:
-    """Recorded processes still running as that exact process. Ambiguous metadata is a refusal: no signal is ever sent from here,
-    and a PID that now belongs to something else is not a survivor."""
+    """Recorded processes still running as that exact process. No signal is ever sent from here, and a PID that now belongs to
+    something else is not a survivor. A PID ``process_state`` cannot read, such as another user's process, is asked of
+    ``process_holder``: a holder that started at another time, or none, is not the recorded process; the recorded process itself,
+    or a holder that cannot be read either, is ambiguous ownership and refuses."""
     survivors = []
     for identity in sorted(identities, key=lambda item: (item.pid, item.seconds, item.microseconds)):
         try:
-            if is_live(identity, ports.process_state):
+            if is_live(identity, ports.process_state, ports.process_holder):
                 survivors.append(identity)
         except ContainmentError:
             raise Refused(Refusal.OWNERSHIP_AMBIGUOUS, [f"pid:{identity.pid}"]) from None
