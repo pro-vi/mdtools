@@ -297,7 +297,7 @@ def world(tmp_path: Path) -> World:
     runs.mkdir()
     binding = control.Binding(
         repository=repo, state_root=state, work_root=work, runs_root=runs, study_id="study-a", envelope_id="env-a",
-        policy_sha256=hexed("policy file"), slots=control.STUDY_SLOTS, vocabulary_sha256=control.VOCABULARY_SHA256,
+        policy_sha256=hexed("policy"), slots=control.STUDY_SLOTS, vocabulary_sha256=control.VOCABULARY_SHA256,
         minimum_remaining_usd=Decimal("1.5"), per_run_max_usd=Decimal("10"), accepted_settlements_sha256=SETTLEMENT,
         pinned_files={"watcher": control.PinnedFile(str(watcher), sha256_file(watcher))},
         role=control.RoleBinding("run", "model-x", "xhigh"), route_identity="route-a", account_id="account-1", window_minutes=10080,
@@ -496,6 +496,26 @@ def loaded(run: records.Run, name: str) -> dict[str, object]:
     return json.loads((run.dir / name).read_text())
 
 
+def test_the_registry_vocabulary_is_the_four_classes_and_surfaces_the_earlier_runs_used() -> None:
+    assert control.MECHANISM_CLASSES == ("guidance_text", "flag_surface", "error_recovery", "output_shape")
+    assert control.PRODUCT_SURFACES == ("agent_reference", "cli_flags", "cli_errors", "cli_output")
+
+
+def test_every_class_and_surface_of_the_vocabulary_makes_a_brief(world: World) -> None:
+    for mechanism_class in control.MECHANISM_CLASSES:
+        assert make_brief(world, mechanism_class=mechanism_class, text_only=None).mechanism_class == mechanism_class
+    for surface in control.PRODUCT_SURFACES:
+        assert make_brief(world, product_surface=surface, text_only=None).product_surface == surface
+
+
+def test_the_registry_key_is_a_coarse_repeat_trigger_and_not_the_identity_of_a_mechanism(world: World) -> None:
+    one = open_brief(world, mechanism="Name the section flag in the read example.")
+    other = open_brief(world, mechanism="Describe a completely different recipe for reading a section.")
+    assert one.registry_key == other.registry_key and one.identity != other.identity  # different ideas can collide
+    with_a_test = open_brief(world, mechanism=one.mechanism, allowed_files=("src/cli/read.rs", "src/protocol.rs", "tests/cli.rs"))
+    assert with_a_test.registry_key != one.registry_key  # and the same recipe escapes it by naming one more file
+
+
 def test_registry_key_is_deterministic_in_frozen_words_and_sorted_files() -> None:
     key = control.registry_key("guidance_text", "cli_output", "decrease", ["src/b.rs", "src/a.rs"])
     assert key == control.registry_key("guidance_text", "cli_output", "decrease", ["src/a.rs", "src/b.rs"])
@@ -507,6 +527,9 @@ def test_registry_key_is_deterministic_in_frozen_words_and_sorted_files() -> Non
 
 @pytest.mark.parametrize("change", [
     {"mechanism_class": "new_synonym"}, {"product_surface": "somewhere"}, {"direction": "sideways"}, {"route": "either"},
+    # The classes and surfaces no earlier run used are not in the vocabulary until a distinct hypothesis needs them.
+    {"mechanism_class": "default_behavior"}, {"mechanism_class": "validation_message"}, {"product_surface": "data_projection"},
+    {"product_surface": "protocol_schema"},
     {"mechanism": ""}, {"mechanism": "x" * 2001}, {"allowed_files": (), "text_only": None},
     {"allowed_files": ("src/protocol.rs", "src/cli/read.rs"), "text_only": None},
     {"allowed_files": ("src/protocol.rs", "src/protocol.rs"), "text_only": None},
@@ -775,6 +798,15 @@ def test_admission_refuses_an_altered_identity_and_consumes_no_slot(world: World
     world.research.fingerprints["harness"] = hexed("harness")
     assert admit(world, brief)[0].outcome is Outcome.AWAITING_GOAL
     assert world.research.calls.count("initialize") == 1
+
+
+def test_admission_refuses_a_definition_that_froze_another_policy_than_the_binding_approves(world: World) -> None:
+    # The definition and the research code agree on a policy, so every identity check holds; the binding approved another.
+    brief = make_brief(world)
+    world.research.fingerprints["policy"] = hexed("other policy")
+    refused(world, make_request(world, brief), brief, Refusal.BINDING_MISMATCH, detail="spec_policy")
+    world.research.fingerprints["policy"] = world.binding.policy_sha256
+    assert admit(world, brief)[0].outcome is Outcome.AWAITING_GOAL  # the approved policy admits
 
 
 def test_admission_refuses_changed_policy_study_role_and_unbounded_build_jobs(world: World) -> None:
@@ -1162,9 +1194,9 @@ def test_request_decoding_is_closed(world: World) -> None:
         control.AdmissionRequest.from_dict(body)
 
 
-def test_repeat_relabelling_cannot_bypass_the_registry(world: World) -> None:
+def test_rewording_a_brief_keeps_its_registry_key_and_an_unlabelled_repeat_is_refused(world: World) -> None:
     first = closed_first(world)
-    # Same mechanism key: reworded prose, another route and other forecast numbers do not change it.
+    # Same registry key: reworded prose, another route and other forecast numbers do not change it.
     reworded = open_brief(world, mechanism="Entirely different wording of the same idea.", route="correctness",
                           forecast=control.Forecast("success_difference", "points", 1, 4), allowed_files=("src/protocol.rs",))
     assert reworded.registry_key == first.claim.registry_key

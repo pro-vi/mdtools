@@ -87,7 +87,7 @@ class Case:
         self.watcher.write_text("watcher\n")
         self.binding = control.Binding(
             repository=self.source, state_root=self.root / "state", work_root=self.root / "work", runs_root=self.runs, study_id="study-a",
-            envelope_id="env-a", policy_sha256=hexed("policy"), slots=control.STUDY_SLOTS, vocabulary_sha256=control.VOCABULARY_SHA256,
+            envelope_id="env-a", policy_sha256=research.POLICY_SHA256, slots=control.STUDY_SLOTS, vocabulary_sha256=control.VOCABULARY_SHA256,
             minimum_remaining_usd=Decimal("1"), per_run_max_usd=Decimal("2"), accepted_settlements_sha256=None,
             pinned_files={"watcher": control.PinnedFile(str(self.watcher), records.bytes_digest(self.watcher.read_bytes()))},
             role=control.RoleBinding("run", "model-x", "xhigh"), route_identity="route-a", account_id="account-1", window_minutes=10080,
@@ -119,7 +119,7 @@ class Case:
 
     def brief(self) -> control.Brief:
         return control.Brief(
-            "default_behavior", "data_projection", "decrease", "Add a data file the product build does not read.", "resource",
+            "output_shape", "cli_output", "decrease", "Add a data file the product build does not read.", "resource",
             control.Forecast("cost_difference", "percent", -30, -5), control.Falsifier("success_difference", "points", "lt", -5),
             (CANDIDATE_FILE,), ("cli_data",), (), (), None)
 

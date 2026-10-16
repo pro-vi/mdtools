@@ -1,4 +1,4 @@
-"""Build the attempt records the decision-rule calibration reads, from saved attempt receipts.
+"""Build the attempt records the power diagnostics read, from saved attempt receipts.
 
 Argument-driven and read-only on the receipts: it takes run roots, reads every attempt result of one phase under them and
 writes one record per attempt, in the order of the roots and then of the receipt paths: the task, the cost and the success
@@ -6,9 +6,9 @@ of the attempt, the run, repetition and role it belongs to and the sha256 of its
 attempts under `iterations/*/<phase>/campaign/attempts`, a confirmation root under `<phase>/campaign/attempts`. A cost is
 known only from a complete usage record and a success only from a graded attempt; anything else is null, never filled.
 
-The records file is canonical JSON, so the sha256 of its bytes names exactly the data a calibration read.
+The records file is canonical JSON, so the sha256 of its bytes names exactly the data a diagnostic read.
 
-    python -I bench/calibration_records.py RUN_ROOT [RUN_ROOT ...] --output RECORDS.json
+    python -I bench/attempt_records.py RUN_ROOT [RUN_ROOT ...] --output RECORDS.json
 """
 from __future__ import annotations
 

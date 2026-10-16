@@ -12,28 +12,31 @@ observations are not a valid set of pairs), UnknownMeasurementError (a needed va
 and leaving it out was not accepted) and InsufficientPairsError (too few known pairs remain
 for the statistic).
 
-The decision rule (`decide`) turns complete task-paired observations into one of three labels for a
-predeclared route. Its estimates are equal-task means of paired differences with normal limits
-`estimate +/- critical_value * standard_error`. The standard error of a mean is
-`sqrt(sum(task_variance / pairs) / tasks**2)`: a cost task variance is the sample variance of that task's
-paired differences, a success task variance is the smoothed discordance (discordant + 1) / (pairs + 2),
-which is a sensitivity assumption and not an estimate. The cost-tolerance contrast is
-`candidate - (1 + tolerance) * baseline` per pair, with its own variance. Each of the four requirements a nomination
-rests on has its own frozen critical value (`CRITICAL_VALUES`), and the success margin belongs to the route. Diagnostics
-(`diagnostics`) are computed apart from the rule and nothing in `decide` reads them. `RULE_SHA256` binds the source of the
-functions that decide a label and the critical values, so a change to either is a different rule and needs a new
-calibration.
+The decision rule (`decide`) turns complete task-paired observations into one of three labels for a predeclared route, with
+fixed-horizon product tests. A test multiplies one nonnegative factor per pair into an evidence value. When the pairs are
+independent given the frozen candidate and the null hypothesis holds, the expectation of every factor product is at most one
+(the geometric mean of the pair expectations does not exceed their arithmetic mean), so by Markov's inequality the probability
+that the evidence reaches a threshold T is at most 1/T, whatever the variance and the distribution. That holds for the
+success difference, a mean of {-1, 0, 1} outcomes tested exactly from the gain, loss and tie counts, and for a cost score
+bounded below by -1. Nothing is estimated and no normal approximation is involved. The tests are fixed-horizon: only the complete frozen panel is read, and an evidence value that crossed a threshold
+part way authorizes nothing. All arithmetic is on exact integers and fractions, margins and costs included; a float never
+decides a label. A nomination needs both endpoints of its route at threshold 200 (alpha .005); each of the two rejection
+components needs threshold 400, which splits the same .005 between them. Diagnostics (`diagnostics`) are computed apart from the
+rule and nothing in `decide` reads them. `RULE_SHA256` binds the source of the functions that decide a label and the constants
+in `RULE`, so a change to either is a different rule.
 """
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import decimal
+from decimal import Decimal
+from fractions import Fraction
 import inspect
 import math
 import random
 import statistics
 import textwrap
-from types import MappingProxyType
 from typing import Iterable, Mapping, Sequence
 
 from bench.agg_util import TrialView
@@ -101,8 +104,8 @@ class CorruptPairingError(RecordIntegrityError):
     """The observations are not exactly one baseline/candidate pair per experiment, task and repetition.
 
     Covers an unknown role label, a pair whose roles are swapped or differ in experiment, task or
-    repetition, a duplicate or missing role, an observation of an undeclared task, and a declared
-    task left without pairs.
+    repetition, a duplicate or missing role, an observation of an undeclared task, a declared
+    task left without pairs, and a decision panel that is not the complete frozen rectangle.
     """
 
 
@@ -189,49 +192,20 @@ class PairedDifferences:
             raise InsufficientPairsError("no pair has a known value in both roles")
         return statistics.mean(self.values)
 
-    def variance(self) -> float:
-        """Sample variance (n-1) of the differences within one task; never for success.
 
-        The sample variance of concordant success pairs is 0.0, which says nothing about how
-        often the roles would disagree, so a decision rule must use smoothed_discordance.
-        """
-        if self.measure == "success":
-            raise ValueError("variance is not defined for success: use smoothed_discordance")
-        if len(self.values) < 2:
-            raise InsufficientPairsError("variance needs two pairs with a known value in both roles")
-        return statistics.variance(self.values)
+def paired_differences(pairs: Sequence[Pair], measure: str, *, exclude_unknown: bool = False) -> PairedDifferences:
+    """Per pair, candidate minus baseline.
 
-
-def paired_differences(pairs: Sequence[Pair], measure: str, *, exclude_unknown: bool = False,
-                       baseline_weight: float = 1.0) -> PairedDifferences:
-    """Per pair, candidate minus baseline_weight times baseline.
-
-    A pair with an unknown value is refused unless the caller accepts leaving it out; the count is
-    reported. The weight lets a caller form candidate - (1 + tolerance) * baseline through this path.
+    A pair with an unknown value is refused unless the caller accepts leaving it out; the count is reported.
     """
     if measure not in MEASURES:
         raise ValueError(f"measure must be one of {MEASURES}")
-    require_quantity(baseline_weight, "baseline weight")
-    if baseline_weight is None:
-        raise RecordIntegrityError("baseline weight: expected nonnegative quantity")
     values = [(getattr(pair.baseline, measure), getattr(pair.candidate, measure)) for pair in pairs]
-    known = tuple(float(candidate) - baseline_weight * float(baseline) for baseline, candidate in values
+    known = tuple(float(candidate) - float(baseline) for baseline, candidate in values
                   if baseline is not None and candidate is not None)
     if (excluded := len(values) - len(known)) and not exclude_unknown:
         raise UnknownMeasurementError(f"{excluded} of {len(values)} pairs have an unknown {measure}")
     return PairedDifferences(measure, known, excluded)
-
-
-def smoothed_discordance(pairs: Sequence[Pair], *, exclude_unknown: bool = False) -> float:
-    """(discordant+1)/(known+2) over success: a sensitivity assumption, not an estimate.
-
-    A pair is known when its success is known in both roles and discordant when the two differ.
-    The denominator counts known pairs only, so a pair left out counts for neither.
-    """
-    values = paired_differences(pairs, "success", exclude_unknown=exclude_unknown).values
-    if not values:
-        raise InsufficientPairsError("no pair has a known value in both roles")
-    return (sum(value != 0 for value in values) + 1) / (len(values) + 2)
 
 
 def equal_task_mean(per_task: Mapping[str, float]) -> float:
@@ -249,175 +223,373 @@ def equal_task_mean_difference(by_task: Mapping[str, Sequence[Pair]], measure: s
 
 ROUTES = ("resource", "correctness")
 LABELS = ("nominated", "rejected", "inconclusive")
-UNDEFINED_UNCERTAINTY = "undefined_uncertainty"
 SUCCESS_LOSS = "success_loss_beyond_margin"
+COST_INCREASE = "cost_increase"
 COST_BEYOND_TOLERANCE = "cost_beyond_tolerance"
+COST_SUPPORT_NOT_ESTABLISHED = "cost_support_not_established"
 RESOURCE_ESTABLISHED = "resource_requirements_established"
 CORRECTNESS_ESTABLISHED = "correctness_requirements_established"
 NOT_ESTABLISHED = "route_requirements_not_established"
 # Every reason `classify` gives, the one list a consumer decodes. A run rejected before any trial has its own reasons in
 # `bench.research`.
-REASONS = (UNDEFINED_UNCERTAINTY, SUCCESS_LOSS, COST_BEYOND_TOLERANCE, RESOURCE_ESTABLISHED, CORRECTNESS_ESTABLISHED,
-           NOT_ESTABLISHED)
-# The nominal one-sided level of one proposal's screening test; the study-wide rate is not this number.
-SCREENING_LEVEL = 0.005
-# The one-sided normal value for the screening level. A calibrated critical value may not be lower.
-NOMINAL_CRITICAL_VALUE = statistics.NormalDist().inv_cdf(1 - SCREENING_LEVEL)
-# The normal value for 80% power, used only by the conditional minimum detectable effect.
-POWER_VALUE = statistics.NormalDist().inv_cdf(0.8)
-# The requirements a nomination rests on, each with its own critical value. The resource route needs resource_success
-# (L(S) > -margin) and cost (U(C) < 0), the correctness route correctness_success (L(S) > 0) and cost_tolerance (U(E) < 0).
-# The resource-success requirement has a value of its own because its limit's half-width at the shared value exceeded the
-# route's margin; the other three share the value that `bench.decision_calibration` selects on the route-joint false-pass
-# rates. `bench/calibration/decision-rule.json` holds the evidence, and a test ties these values to it. The check qualifies
-# the simulated worlds only. The two rejection tests (U(S) < -margin and L(E) > 0) read the correctness_success and
-# cost_tolerance limits: the simulator calibrates nominations, not rejections.
-CRITICAL_VALUES = MappingProxyType({"resource_success": 2.64, "cost": 3.04, "correctness_success": 3.04, "cost_tolerance": 3.04})
-ENDPOINTS = tuple(CRITICAL_VALUES)
-ROUTE_ENDPOINTS = MappingProxyType({"resource": ("resource_success", "cost"), "correctness": ("correctness_success", "cost_tolerance")})
+REASONS = (SUCCESS_LOSS, COST_INCREASE, COST_BEYOND_TOLERANCE, COST_SUPPORT_NOT_ESTABLISHED, RESOURCE_ESTABLISHED,
+           CORRECTNESS_ESTABLISHED, NOT_ESTABLISHED)
+# A nomination passes at evidence 200 (alpha .005: Markov gives P(evidence >= 200) <= 1/200 under the null). Each of the two
+# rejection components passes at 400, so the rejection error of a proposal stays within the same .005 whichever component fires.
+NOMINATION_THRESHOLD = 200
+REJECTION_THRESHOLD = 400
+# The success tests mix this many fixed bets, lambda_j = j / (16 * (1 + mu0)), by an equal-weight arithmetic mean. The bets are
+# never chosen or maximized after the data: the mixture pays for using all of them, a maximum would not be a valid test.
+SUCCESS_BETS = 16
+# What a report says about the status of the guarantee: it is claimed only when both endpoints of a route have a supported target.
+GUARANTEE = "fixed_panel_guarantee_conditional"
+EXPLORATORY = "exploratory mechanism diagnostic; not nomination-eligible"
+CAPPED_DEVELOPMENT_UTILITY = "capped_development_utility"
+APPROVED_BOUNDED_METRIC = "approved_bounded_metric"
+COST_SCORES = ("cost_improvement", "cost_tolerance", "cost_increase", "cost_excess")
+
+
+class DecisionFault(RuntimeError):
+    """The evidence contradicts itself: a nomination and a rejection of one quantity both hold. This is an implementation
+    fault, never an ordering convention, and no label is given."""
+
+
+def receipt_amount(value: int | float) -> Fraction:
+    """The exact decimal a receipt recorded: a float's shortest round-trip digits, as accounting reads it (``Decimal(str(x))``),
+    never its binary expansion, so 0.1 is exactly one tenth and a cost compares with its cap without rounding."""
+    if type(value) is float:
+        return Fraction(repr(value))
+    if type(value) is int:
+        return Fraction(value)
+    raise TypeError("a receipt amount is an int or a float")
 
 
 @dataclass(frozen=True)
-class Limits:
-    """An equal-task mean difference with its standard error and the limits at the critical value."""
-    estimate: float
-    standard_error: float
-    low: float
-    high: float
+class CostSupport:
+    """The support that makes a cost gate valid, and who allowed it.
+
+    A raw receipt cost has no verified upper bound: a complete attempt may exceed its allowance, so no gate on raw dollars is
+    valid. The development cost target is a capped utility instead, each attempt scored `min(cost, cap)`, which is bounded by
+    construction. It measures something other than raw dollars and certifies no raw saving. `provenance` names the authority
+    for that metric; only `APPROVED_BOUNDED_METRIC` makes the support usable, and the policy record carrying it is what binds
+    the approval. A cap is never inferred from an attempt allowance or from the largest observed cost.
+    """
+    metric: str
+    cap: Fraction
+    provenance: str
+
+    def __post_init__(self) -> None:
+        if self.metric != CAPPED_DEVELOPMENT_UTILITY:
+            raise ValueError(f"the cost metric must be {CAPPED_DEVELOPMENT_UTILITY!r}")
+        if type(self.cap) is not Fraction or self.cap <= 0:
+            raise ValueError("the cost cap must be a positive exact fraction")
+        require_text(self.provenance, "cost support provenance")
 
     @property
-    def defined(self) -> bool:
-        return all(math.isfinite(value) for value in (self.estimate, self.standard_error, self.low, self.high))
+    def approved(self) -> bool:
+        return self.provenance == APPROVED_BOUNDED_METRIC
 
-    def as_dict(self) -> dict[str, float | None]:
-        """A JSON-safe view: a nonfinite value is undefined (None), never an infinity or a number made up for it."""
-        return {name: value if math.isfinite(value) else None for name, value in
-                (("estimate", self.estimate), ("standard_error", self.standard_error), ("low", self.low), ("high", self.high))}
+    def as_dict(self) -> dict[str, str]:
+        return {"metric": self.metric, "cap_usd": str(self.cap), "provenance": self.provenance}
 
 
-def _require_critical_value(critical_value: float) -> None:
-    if (type(critical_value) not in (int, float) or not math.isfinite(critical_value) or
-            critical_value < NOMINAL_CRITICAL_VALUE):
-        raise ValueError("the critical value must be finite and no lower than the one-sided nominal normal value")
+@dataclass(frozen=True)
+class Panel:
+    """The complete frozen rectangle of pairs, reduced to what the tests read: the success counts and the exact cost amounts."""
+    tasks: int
+    repetitions: int
+    gains: int
+    losses: int
+    ties: int
+    baseline_costs: tuple[Fraction, ...]
+    candidate_costs: tuple[Fraction, ...]
+
+    @property
+    def pairs(self) -> int:
+        return self.tasks * self.repetitions
 
 
-def mean_difference_limits(by_task: Mapping[str, Sequence[Pair]], measure: str, *, critical_value: float,
-                           baseline_weight: float = 1.0) -> Limits:
-    """Equal-task mean of candidate - baseline_weight * baseline with its limits; every pair must have both values known.
+def _panel(by_task: Mapping[str, Sequence[Pair]], tasks: Sequence[str], repetitions: int) -> Panel:
+    """The panel of complete, known, rectangular pairs; anything else is refused, so a partial horizon cannot pass.
 
-    A task weighs 1 / tasks. Nonfinite uncertainty gives undefined limits instead of an error, so the caller
-    can label the result inconclusive; unknown values and too few pairs still raise their own errors.
+    The horizon is the frozen `tasks` with the frozen `repetitions` of each, numbered 0 to repetitions - 1, in one experiment.
+    A missing or extra task, a task with fewer, more or other repetitions, a pair filed under another task, or an unknown cost
+    or success is refused, never padded or dropped. With every task holding the same number of pairs, the equal-task mean
+    equals the mean over all pairs.
     """
-    _require_critical_value(critical_value)
-    if measure == "success" and baseline_weight != 1.0:
-        raise ValueError("a baseline weight is defined for cost only")
-    means: dict[str, float] = {}
-    variance = 0.0
+    if type(repetitions) is not int or repetitions < 1:
+        raise ValueError("repetitions must be a positive integer")
+    if not tasks or len(set(tasks)) != len(tasks):
+        raise ValueError("tasks must be a non-empty list of distinct ids")
+    if set(by_task) != set(tasks):
+        raise CorruptPairingError("the pairs are not those of exactly the frozen tasks")
+    gains = losses = 0
+    baseline_costs, candidate_costs, experiments = [], [], set()
     for task, pairs in by_task.items():
-        differences = paired_differences(pairs, measure, baseline_weight=baseline_weight)
-        try:
-            means[task] = differences.mean()
-            task_variance = smoothed_discordance(pairs) if measure == "success" else differences.variance()
-        except OverflowError:  # a spread too large for a float is an undefined uncertainty, not a crash
-            return Limits(math.nan, math.nan, math.nan, math.nan)
-        variance += task_variance / len(differences.values)
-    estimate = equal_task_mean(means)
-    standard_error = math.sqrt(variance / len(by_task) ** 2) if math.isfinite(variance) else math.nan
-    margin = critical_value * standard_error
-    return Limits(estimate, standard_error, estimate - margin, estimate + margin)
+        if len(pairs) != repetitions or {pair.baseline.repetition for pair in pairs} != set(range(repetitions)):
+            raise CorruptPairingError(f"task {task!r} does not hold exactly the frozen {repetitions} repetitions")
+        if any(pair.baseline.task != task for pair in pairs):
+            raise CorruptPairingError(f"task {task!r} holds a pair of another task")
+        for measure in MEASURES:
+            paired_differences(pairs, measure)  # refuses an unknown value
+        for pair in pairs:
+            experiments.add(pair.baseline.experiment)
+            gains += int(pair.candidate.success and not pair.baseline.success)
+            losses += int(pair.baseline.success and not pair.candidate.success)
+            baseline_costs.append(receipt_amount(pair.baseline.cost))
+            candidate_costs.append(receipt_amount(pair.candidate.cost))
+    if len(experiments) != 1:
+        raise CorruptPairingError("a decision cannot pool experiments")
+    ties = len(baseline_costs) - gains - losses
+    return Panel(len(tasks), repetitions, gains, losses, ties, tuple(baseline_costs), tuple(candidate_costs))
+
+
+def success_evidence(gains: int, losses: int, ties: int, tested_mean: Fraction) -> Fraction:
+    """Evidence against `mean of X <= tested_mean` for pairs with X in {-1, 0, 1}, from the counts of X = 1, -1 and 0.
+
+    The mean of the sixteen products of 1 + lambda_j * (X - mu0), lambda_j = j / (16 * (1 + mu0)), with mu0 = tested_mean, which
+    must lie strictly between -1 and 1 so every factor is nonnegative. Under mu0 = u / v and D = 16 * (v + u) the factor of a
+    gain is (D + j * (v - u)) / D, of a loss (D - j * (v + u)) / D and of a tie (D - j * u) / D; the sum of the sixteen
+    integer products over 16 * D ** pairs is exact, and a zero factor makes its product zero (0 ** 0 is 1). The expectation
+    is at most one when the mean of the pairs' expected X is at most mu0, however the pairs differ. Testing mean(X) >= -m is
+    this function on the swapped counts with mu0 = +m. A negative tested mean is a non-inferiority test, zero a superiority test.
+    """
+    for count in (gains, losses, ties):
+        if type(count) is not int or count < 0:
+            raise ValueError("the counts must be nonnegative integers")
+    if type(tested_mean) is not Fraction or not -1 < tested_mean < 1:
+        raise ValueError("the tested mean must be an exact fraction strictly between -1 and 1")
+    u, v = tested_mean.numerator, tested_mean.denominator
+    denominator = SUCCESS_BETS * (v + u)
+    total = sum((denominator + j * (v - u)) ** gains * (denominator - j * (v + u)) ** losses * (denominator - j * u) ** ties
+                for j in range(1, SUCCESS_BETS + 1))
+    return Fraction(total, SUCCESS_BETS * denominator ** (gains + losses + ties))
+
+
+def cost_scores(kind: str, baseline: Sequence[Fraction], candidate: Sequence[Fraction], *, cap: Fraction,
+                tolerance: Fraction) -> list[Fraction]:
+    """One score per pair of capped amounts b = min(baseline, cap) and c = min(candidate, cap), exact.
+
+    cost_improvement (b - c) / cap tests a saving, cost_tolerance ((1 + tolerance) * b - c) / cap a cost within the tolerance,
+    cost_increase (c - b) / cap a rise, and cost_excess (c - (1 + tolerance) * b) / ((1 + tolerance) * cap) a cost beyond the
+    tolerance. With the cap, every score is at least -1, so the factor 1 + score is not negative.
+    """
+    scale = 1 + tolerance
+    scores = []
+    for raw_baseline, raw_candidate in zip(baseline, candidate):
+        b, c = min(raw_baseline, cap), min(raw_candidate, cap)
+        if kind == "cost_improvement":
+            scores.append((b - c) / cap)
+        elif kind == "cost_tolerance":
+            scores.append((scale * b - c) / cap)
+        elif kind == "cost_increase":
+            scores.append((c - b) / cap)
+        elif kind == "cost_excess":
+            scores.append((c - scale * b) / (scale * cap))
+        else:
+            raise ValueError(f"cost score must be one of {COST_SCORES}")
+    return scores
+
+
+def cost_evidence(scores: Sequence[Fraction]) -> Fraction:
+    """The product of 1 + score over the pairs: one fixed bet, exact.
+
+    A score is a fraction at least -1; the factor is zero when it equals -1 and a zero factor makes the whole product zero
+    (never replaced by a small number). With the mean score at most zero and independent pairs the expectation is at most one.
+    """
+    if not scores or any(type(score) is not Fraction or score < -1 for score in scores):
+        raise ValueError("cost scores must be exact fractions, each at least -1")
+    scale = math.lcm(*(score.denominator for score in scores))
+    return Fraction(math.prod(score.numerator * (scale // score.denominator) + scale for score in scores), scale ** len(scores))
+
+
+_EVIDENCE_DIGITS = decimal.Context(prec=15)
+
+
+def evidence_text(value: Fraction) -> str:
+    """An evidence value as scientific text of 15 significant digits for a report; the label never reads it."""
+    return "0" if value == 0 else format(_EVIDENCE_DIGITS.divide(Decimal(value.numerator), Decimal(value.denominator)), ".14E")
+
+
+def reaches(evidence: Fraction, threshold: int) -> bool:
+    """The one comparison that decides a test: on exact values, with equality passing; no tolerance and no rounding."""
+    return evidence >= threshold
+
+
+@dataclass(frozen=True)
+class Gate:
+    """One product test: what it tests, its evidence value and the threshold it must reach."""
+    kind: str
+    evidence: Fraction
+    threshold: int
+    detail: Mapping[str, object]
+
+    @property
+    def passes(self) -> bool:
+        return reaches(self.evidence, self.threshold)
+
+    def as_dict(self) -> dict[str, object]:
+        return {"kind": self.kind, "evidence": evidence_text(self.evidence), "threshold": self.threshold,
+                "passes": self.passes, **self.detail}
+
+
+def _success_gate(kind: str, panel: Panel, tested_mean: Fraction, threshold: int, *, negated: bool) -> Gate:
+    """A success test on X = candidate - baseline, or on -X when `negated`, whose gains are then the baseline-only successes."""
+    gains, losses = (panel.losses, panel.gains) if negated else (panel.gains, panel.losses)
+    return Gate(kind, success_evidence(gains, losses, panel.ties, tested_mean), threshold,
+                {"tested_mean": str(tested_mean), "variable": "baseline_minus_candidate" if negated else "candidate_minus_baseline",
+                 "bets": SUCCESS_BETS, "gain_pairs": gains, "loss_pairs": losses, "tie_pairs": panel.ties})
+
+
+def _cost_gate(kind: str, panel: Panel, support: CostSupport, tolerance: Fraction, threshold: int) -> Gate:
+    scores = cost_scores(kind, panel.baseline_costs, panel.candidate_costs, cap=support.cap, tolerance=tolerance)
+    detail = {"metric": support.metric, "cap_usd": str(support.cap), "bet": 1, "pairs": panel.pairs}
+    if kind in ("cost_tolerance", "cost_excess"):
+        detail["tolerance"] = str(tolerance)
+    return Gate(kind, cost_evidence(scores), threshold, detail)
+
+
+def classify(route: str, *, nominate_success: bool, nominate_cost: bool | None, reject_success: bool,
+             reject_cost: bool | None) -> tuple[str, str]:
+    """(label, reason) for a route from which of its four product tests passed; None for a cost test means no cost support.
+
+    A nomination needs both its endpoints, a rejection either of its components, and a nomination and a rejection of the same
+    quantity cannot both hold: that is a `DecisionFault`. A rejection by success loss takes precedence over one by cost, and
+    both stay visible in the gates. Without cost support nothing is nominated, whatever the success test says, and the reason
+    says so; a success-loss rejection is still given. Anything else is inconclusive: failure to establish a requirement is not
+    equality.
+    """
+    if route not in ROUTES:
+        raise ValueError(f"route must be one of {ROUTES}")
+    if (nominate_cost is None) != (reject_cost is None):
+        raise ValueError("the cost tests are both given or both missing")
+    if (nominate_success and reject_success) or (nominate_cost and reject_cost):
+        raise DecisionFault("a nomination and a rejection of one quantity both hold")
+    if reject_success:
+        return "rejected", SUCCESS_LOSS
+    if reject_cost:
+        return "rejected", COST_INCREASE if route == "resource" else COST_BEYOND_TOLERANCE
+    if nominate_cost is None:
+        return "inconclusive", COST_SUPPORT_NOT_ESTABLISHED
+    if nominate_success and nominate_cost:
+        return "nominated", RESOURCE_ESTABLISHED if route == "resource" else CORRECTNESS_ESTABLISHED
+    return "inconclusive", NOT_ESTABLISHED
 
 
 @dataclass(frozen=True)
 class Decision:
-    """The label for one route and the limits it rests on.
+    """The label for one route with the four product tests it rests on and the exact differences it was read beside.
 
-    `success` and `resource_success` are the same candidate-minus-baseline equal-task mean difference (a fraction) with limits
-    at the correctness-success and the resource-success critical values; `cost` is the cost difference and `cost_tolerance`
-    the mean of candidate - (1 + tolerance) * baseline. Limits are undefined when the uncertainty is not finite.
+    The success difference and the cost differences are candidate minus baseline, equal-task means (the panel is rectangular,
+    so they are also the means over all pairs), exact. `cost_difference` is raw dollars; `capped_cost_difference` is the mean of
+    min(candidate, cap) - min(baseline, cap) in dollars and exists only with a cost support. Gates a missing cost support
+    prevents are None.
     """
     route: str
     label: str
     reason: str
-    success: Limits
-    resource_success: Limits
-    cost: Limits
-    cost_tolerance: Limits
-    margin: float
-    tolerance: float
-    critical_values: Mapping[str, float]
+    margin: Fraction
+    tolerance: Fraction
+    cost_support: CostSupport | None
+    tasks: int
+    repetitions: int
+    success_difference: Fraction
+    cost_difference: Fraction
+    capped_cost_difference: Fraction | None
+    gates: Mapping[str, Gate | None]
+
+    @property
+    def supported(self) -> bool:
+        return self.cost_support is not None and self.cost_support.approved
+
+    @property
+    def guarantee(self) -> str:
+        return GUARANTEE if self.supported else EXPLORATORY
 
     def as_dict(self) -> dict[str, object]:
-        return {"route": self.route, "label": self.label, "reason": self.reason,
-                "success_difference": self.success.as_dict(), "resource_success_difference": self.resource_success.as_dict(),
-                "cost_difference": self.cost.as_dict(), "cost_tolerance_contrast": self.cost_tolerance.as_dict(),
-                "success_margin": self.margin, "cost_tolerance": self.tolerance, "critical_values": dict(self.critical_values)}
+        return {"route": self.route, "label": self.label, "reason": self.reason, "guarantee": self.guarantee,
+                # What the guarantee rests on: the panel is checked complete, independence is assumed and never tested here.
+                "assumptions": {"complete_horizon": "verified", "pair_independence": "assumed",
+                                "bounded_cost_support": "approved" if self.supported else "not_established"},
+                "coverage": {"tasks": self.tasks, "pairs_per_task": self.repetitions, "pairs": self.tasks * self.repetitions},
+                "success_difference": float(self.success_difference), "cost_difference": float(self.cost_difference),
+                "capped_cost_difference": None if self.capped_cost_difference is None else float(self.capped_cost_difference),
+                "success_margin": str(self.margin), "cost_tolerance": str(self.tolerance),
+                "cost_support": None if self.cost_support is None else self.cost_support.as_dict(),
+                "gates": {name: None if gate is None else gate.as_dict() for name, gate in self.gates.items()}}
 
 
-def undefined_uncertainty(cost: Limits, contrast: Limits, *success: Limits) -> bool:
-    """Whether a study cannot support a label: a limit (of the cost difference, the cost-tolerance contrast or a success
-    difference) that is not finite, or a zero standard error on either cost quantity."""
-    return (not all(found.defined for found in (cost, contrast, *success)) or cost.standard_error == 0 or
-            contrast.standard_error == 0)
+def decide(by_task: Mapping[str, Sequence[Pair]], *, route: str, tasks: Sequence[str], repetitions: int, margin: Fraction,
+           tolerance: Fraction, cost_support: CostSupport | None) -> Decision:
+    """Label the complete frozen panel `nominated`, `rejected` or `inconclusive` for a predeclared route (see `classify`).
 
-
-def classify(route: str, margin: float, success: Limits, cost: Limits, contrast: Limits, resource_success: Limits) -> tuple[str, str]:
-    """(label, reason) for a route from the limits of S, C and E.
-
-    The resource route nominates when L(S) > -margin (S at the resource-success critical value) and U(C) < 0, the correctness
-    route when L(S) > 0 and U(E) < 0, and either route rejects when U(S) < -margin or L(E) > 0; a nomination and a rejection
-    cannot both hold. Anything else, and any undefined uncertainty or zero cost standard error, is inconclusive: failure to
-    establish a requirement is not equality.
+    The route, the horizon (every one of `tasks`, `repetitions` times), the success margin, the cost tolerance and the cost
+    support are the caller's predeclaration; nothing here chooses them, and no default cap exists. The margin is the route's: the
+    resource route nominates a success loss no worse than it (non-inferiority at -margin) and rejects a loss beyond it, the
+    correctness route nominates only a success gain (superiority) and rejects a loss beyond its margin. The resource route
+    nominates a saving, (b - c) / cap, and rejects a rise, (c - b) / cap; the correctness route nominates a cost within the
+    tolerance, ((1 + tolerance) * b - c) / cap, and rejects a cost beyond it. Nomination tests pass at 200, rejection tests at 400.
     """
     if route not in ROUTES:
         raise ValueError(f"route must be one of {ROUTES}")
-    if undefined_uncertainty(cost, contrast, success, resource_success):
-        return "inconclusive", UNDEFINED_UNCERTAINTY
-    if success.high < -margin:
-        return "rejected", SUCCESS_LOSS
-    if contrast.low > 0:
-        return "rejected", COST_BEYOND_TOLERANCE
-    if route == "resource" and resource_success.low > -margin and cost.high < 0:
-        return "nominated", RESOURCE_ESTABLISHED
-    if route == "correctness" and success.low > 0 and contrast.high < 0:
-        return "nominated", CORRECTNESS_ESTABLISHED
-    return "inconclusive", NOT_ESTABLISHED
+    if type(margin) is not Fraction or not 0 < margin < 1:
+        raise ValueError("margin must be an exact fraction strictly between 0 and 1")
+    if type(tolerance) is not Fraction or tolerance < 0:
+        raise ValueError("tolerance must be an exact nonnegative fraction")
+    if cost_support is not None and not isinstance(cost_support, CostSupport):
+        raise ValueError("cost support must be a CostSupport or None")
+    panel = _panel(by_task, tasks, repetitions)
+    resource = route == "resource"
+    gates: dict[str, Gate | None] = {
+        "nomination_success": _success_gate("non_inferiority" if resource else "superiority", panel,
+                                            -margin if resource else Fraction(0), NOMINATION_THRESHOLD, negated=False),
+        "nomination_cost": None, "rejection_success": _success_gate("success_loss", panel, margin, REJECTION_THRESHOLD, negated=True),
+        "rejection_cost": None}
+    supported = cost_support is not None and cost_support.approved
+    if supported:
+        gates["nomination_cost"] = _cost_gate("cost_improvement" if resource else "cost_tolerance", panel, cost_support,
+                                              tolerance, NOMINATION_THRESHOLD)
+        gates["rejection_cost"] = _cost_gate("cost_increase" if resource else "cost_excess", panel, cost_support,
+                                             tolerance, REJECTION_THRESHOLD)
+    passed = {name: None if gate is None else reaches(gate.evidence, gate.threshold) for name, gate in gates.items()}
+    label, reason = classify(route, nominate_success=passed["nomination_success"], nominate_cost=passed["nomination_cost"],
+                             reject_success=passed["rejection_success"], reject_cost=passed["rejection_cost"])
+    capped = None
+    if supported:
+        capped = sum((min(c, cost_support.cap) - min(b, cost_support.cap)
+                      for b, c in zip(panel.baseline_costs, panel.candidate_costs)), Fraction(0)) / panel.pairs
+    return Decision(route, label, reason, margin, tolerance, cost_support, panel.tasks, panel.repetitions,
+                    Fraction(panel.gains - panel.losses, panel.pairs),
+                    (sum(panel.candidate_costs, Fraction(0)) - sum(panel.baseline_costs, Fraction(0))) / panel.pairs,
+                    capped, gates)
 
 
-def decide(by_task: Mapping[str, Sequence[Pair]], *, route: str, margin: float, tolerance: float,
-           critical_values: Mapping[str, float] = CRITICAL_VALUES) -> Decision:
-    """Label complete paired observations `nominated`, `rejected` or `inconclusive` for a predeclared route (see `classify`).
-
-    The route and its margin are the caller's predeclaration; nothing here chooses them.
-    """
-    if route not in ROUTES:
-        raise ValueError(f"route must be one of {ROUTES}")
-    for name, value in (("margin", margin), ("tolerance", tolerance)):
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-            raise ValueError(f"{name} must be a finite nonnegative number")
-    if margin == 0:
-        raise ValueError("margin must be positive")
-    if set(critical_values) != set(ENDPOINTS):
-        raise ValueError(f"a critical value is needed for each of {ENDPOINTS}")
-    resource_success = mean_difference_limits(by_task, "success", critical_value=critical_values["resource_success"])
-    success = mean_difference_limits(by_task, "success", critical_value=critical_values["correctness_success"])
-    cost = mean_difference_limits(by_task, "cost", critical_value=critical_values["cost"])
-    contrast = mean_difference_limits(by_task, "cost", baseline_weight=1 + tolerance, critical_value=critical_values["cost_tolerance"])
-    label, reason = classify(route, margin, success, cost, contrast, resource_success)
-    return Decision(route, label, reason, success, resource_success, cost, contrast, margin, tolerance, dict(critical_values))
-
-
-# The code that turns observations into a label. Its source is the rule's identity: the calibration holds for exactly this
-# code and critical values, so editing any of it (a comment included) means a new rule and a new calibration. The
-# diagnostics, the per-task outcomes and the report views are outside it because nothing in `decide` reads them.
-DECISION_CODE = (pair_observations, PairedDifferences, paired_differences, smoothed_discordance, equal_task_mean, Limits,
-                 _require_critical_value, mean_difference_limits, undefined_uncertainty, classify, decide)
+# The code that turns observations into a label. Its source is the rule's identity: editing any of it (a comment included) means
+# a new rule. The diagnostics, the per-task outcomes and the report views are outside it because nothing in `decide` reads them.
+DECISION_CODE = (pair_observations, PairedDifferences, paired_differences, receipt_amount, CostSupport, _panel, success_evidence,
+                 cost_scores, cost_evidence, reaches, _success_gate, _cost_gate, classify, decide)
 
 
 def source_digest(code: Iterable[object]) -> str:
     return sha256_text("\n".join(textwrap.dedent(inspect.getsource(item)) for item in code))
 
 
-RULE = {"decision_source_sha256": source_digest(DECISION_CODE), "critical_values": dict(CRITICAL_VALUES)}
+# What the rule is, for the policy record and every report: its code, thresholds, bets, scores and the contrasts each route reads.
+RULE = {
+    "kind": "fixed_horizon_product_tests",
+    "decision_source_sha256": source_digest(DECISION_CODE),
+    "thresholds": {"nomination": NOMINATION_THRESHOLD, "rejection": REJECTION_THRESHOLD},
+    "success": {"counts": ["gain", "loss", "tie"], "bets": SUCCESS_BETS,
+                "grid": f"lambda_j = j / ({SUCCESS_BETS} * (1 + mu0)), j = 1..{SUCCESS_BETS}",
+                "evidence": f"arithmetic mean of the {SUCCESS_BETS} products of 1 + lambda_j * (X - mu0)"},
+    "cost": {"metric": CAPPED_DEVELOPMENT_UTILITY, "bet": 1, "evidence": "product of 1 + score",
+             "scores": {"cost_improvement": "(b - c) / B", "cost_tolerance": "((1 + tau) * b - c) / B",
+                        "cost_increase": "(c - b) / B", "cost_excess": "(c - (1 + tau) * b) / ((1 + tau) * B)"},
+             "capped": "b = min(baseline cost, B), c = min(candidate cost, B)"},
+    "contrasts": {"resource": {"nomination": ["non_inferiority at mu0 = -margin", "cost_improvement"],
+                               "rejection": ["success_loss at mu0 = +margin on -X", "cost_increase"]},
+                  "correctness": {"nomination": ["superiority at mu0 = 0", "cost_tolerance"],
+                                  "rejection": ["success_loss at mu0 = +margin on -X", "cost_excess"]}}}
 RULE_SHA256 = sha256_text(canonical_json(RULE))
 
 
@@ -464,21 +636,14 @@ def task_outcomes(by_task: Mapping[str, Sequence[Pair]]) -> list[dict[str, objec
     return rows
 
 
-def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Sequence[int]], route: str,
-                critical_values: Mapping[str, float] = CRITICAL_VALUES) -> dict[str, object]:
-    """Information only. Nothing in `decide` reads this and a verdict never changes with it.
+def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Sequence[int]]) -> dict[str, object]:
+    """Descriptive information only. Nothing in `decide` reads this and a verdict never changes with it.
 
-    The success limits and the success minimum detectable effect are at the critical value of the route's success
-    requirement, the cost ones at the cost requirement's. Every undefined quantity is None and stays None. The
-    task-clustered standard error treats the task effects as the sample, which the hand-selected tasks are not; a within-task
-    correlation is over repetitions of one task, not pooled across tasks whose difficulty differs; the minimum detectable
-    effect is conditional on the variances seen and is not achieved power; a time block keeps whole pairs.
+    No interval, power or detectable-effect figure is given: the rule has no variance estimate to base one on. Every undefined
+    quantity is None and stays None. The task-clustered standard error treats the task effects as the sample, which the
+    hand-selected tasks are not; a within-task correlation is over repetitions of one task, not pooled across tasks whose
+    difficulty differs; a time block keeps whole pairs.
     """
-    if route not in ROUTES:
-        raise ValueError(f"route must be one of {ROUTES}")
-    success_value, cost_value = critical_values[ROUTE_ENDPOINTS[route][0]], critical_values["cost"]
-    success = mean_difference_limits(by_task, "success", critical_value=success_value)
-    cost = mean_difference_limits(by_task, "cost", critical_value=cost_value)
     per_task = {measure: {task: paired_differences(pairs, measure).mean() for task, pairs in by_task.items()}
                 for measure in MEASURES}
     correlations = {}
@@ -499,16 +664,10 @@ def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Seque
                           "success_difference": (equal_task_mean_difference(inside, "success") if complete else None),
                           "cost_difference": (equal_task_mean_difference(inside, "cost") if complete else None)})
     return {
-        "fixed_task_paired_uncertainty": {"label": "conditional on these tasks; limits at the route's critical values",
-                                          "success_difference": success.as_dict(), "cost_difference": cost.as_dict()},
         "task_clustered_standard_error": {"label": "over the task effects; the tasks are not a random sample",
                                           "tasks": len(by_task),
                                           "success_difference": _clustered_se(list(per_task["success"].values())),
                                           "cost_difference": _clustered_se(list(per_task["cost"].values()))},
         "pair_counts": {task: len(pairs) for task, pairs in by_task.items()},
         "within_task_arm_dependence": correlations,
-        "conditional_minimum_detectable_effect": {
-            "label": "80% power, conditional on the variances seen; not achieved power",
-            "success_difference": _finite_or_none((success_value + POWER_VALUE) * success.standard_error),
-            "cost_difference": _finite_or_none((cost_value + POWER_VALUE) * cost.standard_error)},
         "time_blocks": summaries}

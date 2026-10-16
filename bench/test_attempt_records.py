@@ -1,4 +1,4 @@
-"""The calibration's records come from receipts, are read through the typed decoder, and name their own data by digest."""
+"""The power diagnostics' records come from receipts, are read through the typed decoder, and name their own data by digest."""
 from __future__ import annotations
 
 import hashlib
@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from bench import calibration_records as records
-from bench.decision_calibration import read_attempts
+from bench import attempt_records as records
+from bench.power_diagnostics import read_attempts
 from bench.manifest import canonical_json, sha256_text
 from bench.test_trial_records import result
 from bench.trial_records import AttemptKey, ExecutionOutcome, Grade, RecordIntegrityError, Usage, record_dict
@@ -69,7 +69,7 @@ def test_each_record_names_its_receipt_by_digest(roots: dict[str, Path]) -> None
     assert records.build_records([roots["research"]])[0]["receipt_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_records_feed_the_calibration_reader_and_unknowns_are_counted(roots: dict[str, Path]) -> None:
+def test_records_feed_the_power_diagnostics_reader_and_unknowns_are_counted(roots: dict[str, Path]) -> None:
     attempts, unknown = read_attempts(records.build_records([roots["research"]]))
     assert [(a.task, a.success) for a in attempts] == [("T1", True), ("T1", False)] and unknown == 1
 

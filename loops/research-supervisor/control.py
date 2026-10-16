@@ -55,10 +55,12 @@ from records import (
 
 VERBS = ("submit", "advance", "stop")
 
-# The vocabulary is frozen: a brief outside it is refused, never matched by synonym. Measurements are named by research.
-MECHANISM_CLASSES = ("guidance_text", "output_shape", "error_recovery", "flag_surface", "default_behavior",
-                     "validation_message")
-PRODUCT_SURFACES = ("agent_reference", "cli_output", "cli_errors", "cli_flags", "data_projection", "protocol_schema")
+# The vocabulary is frozen: a brief outside it is refused, never matched by synonym. Measurements are named by research. The
+# four classes and the four surfaces cover the hypotheses studied so far, listed in matching order but keyed as independent
+# axes. A value is added only for a distinct hypothesis that none of them describes: a file's place in the source does not
+# make its surface.
+MECHANISM_CLASSES = ("guidance_text", "flag_surface", "error_recovery", "output_shape")
+PRODUCT_SURFACES = ("agent_reference", "cli_flags", "cli_errors", "cli_output")
 DIRECTIONS = ("increase", "decrease")
 FALSIFIER_OPERATORS = {"lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge}
 VOCABULARY_SHA256 = sha256_text(canonical_json({
@@ -227,7 +229,11 @@ class PriorResult:
 
 
 def registry_key(mechanism_class: str, product_surface: str, direction: str, allowed_files: Sequence[str]) -> str:
-    """The deterministic key of a mechanism: frozen words and sorted files, so a relabel cannot change it."""
+    """The deterministic key of a brief's coarse classification: frozen words, the direction and the sorted files.
+
+    It is a repeat-review trigger, not the identity of a mechanism. The same recipe can avoid it by naming one more test file,
+    and different mechanisms can share it, so a match is not proof of equivalence and a miss is not proof of novelty. Admission
+    uses it only to demand an explicit repeat label for earlier claims that share it; nothing here stops a relabelled idea."""
     return sha256_text(canonical_json([mechanism_class, product_surface, direction, sorted(allowed_files)]))
 
 
@@ -902,7 +908,7 @@ def check_authority(authority: StartAuthority, binding: Binding, store: Store, n
 
 
 def check_registry(brief: Brief, store: Store) -> None:
-    """A brief whose mechanism key matches earlier claims must carry exactly that repeat label, and every prior result it names
+    """A brief whose registry key matches earlier claims must carry exactly that repeat label, and every prior result it names
     must be what that run's close record says."""
     claims = store.claims()
     matches = tuple(sorted(claim.slot for claim in claims if claim.registry_key == brief.registry_key))
@@ -1086,6 +1092,8 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
         raise Refused(Refusal.REQUEST_INVALID) from None
     if records.route != request.route:
         raise Refused(Refusal.BINDING_MISMATCH, ["spec_route"])
+    if records.expected.get("policy") != binding.policy_sha256:  # the policy the run decides with is the one approved
+        raise Refused(Refusal.BINDING_MISMATCH, ["spec_policy"])
     if records.product_root != binding.repository or records.baseline != request.incumbent:
         raise Refused(Refusal.SOURCE_MISMATCH, ["spec_source"])
     if records.output_root.parent != binding.runs_root:

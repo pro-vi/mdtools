@@ -61,7 +61,12 @@ POLICY = {
     # The mean success loss a route accepts. The resource route nominates a cost cut that loses up to this much; the
     # correctness route nominates only a gain, and its margin only decides when it rejects.
     "success_margin_points": {"resource": 10, "correctness": 5}, "cost_tolerance": (3, 16),
-    "statistic_sha256": stats.RULE_SHA256,
+    # What the cost tests read. A raw receipt cost has no verified upper bound, so the development target is a capped utility:
+    # each attempt is scored min(cost, cap). Totals, reservations and reports keep every raw dollar; the capped score certifies
+    # no raw saving, and an approval for it is an approval for the screen only.
+    "cost_support": {"metric": stats.CAPPED_DEVELOPMENT_UTILITY, "cap_usd": (1, 10), "provenance": stats.APPROVED_BOUNDED_METRIC},
+    # The rule itself: its thresholds, bets, scores and contrasts, and the digest of the code that applies them.
+    "statistic": stats.RULE,
 }
 POLICY_SHA256 = sha256_text(canonical_json(POLICY))
 # The resource quantities a report measures, each with the unit of its absolute candidate-minus-baseline difference.
@@ -1075,18 +1080,51 @@ def _task_resources(outcomes: list[dict[str, object]], rows: Sequence[dict[str, 
     return outcomes
 
 
-def _limitations(route: str, margin: float, task_count: int) -> list[str]:
-    """What a report must say beside a verdict. One task is 1 / task_count of the mean; `margin` is the route's."""
+# What a report says about a nominee and about the guarantee, in the words the evidence supports. A report prints them as they are.
+SELECTION_BIAS_STATEMENT = ("Its observed effect is subject to selection bias; the amount and sign of bias in an individual "
+                            "estimate are unknown.")
+SCOPE_STATEMENT = ("Development results concern this fixed 24-task panel and pinned evaluation model. A nominee is selected "
+                   "development evidence, not independently validated general improvement. " + SELECTION_BIAS_STATEMENT)
+GUARANTEE_STATEMENT = (
+    "For a frozen candidate on fresh, complete, independent paired repetitions, the specified endpoint tests are uniformly "
+    "level .005 for the fixed-panel mean targets under their stated support assumptions. Requiring both endpoints gives a "
+    "conditional false-nomination probability at most .005 for a proposal that fails at least one route requirement, without "
+    "endpoint independence. Across at most ten proposals, a union bound gives at most .05 if these conditional assumptions hold "
+    "at every slot. Adaptively choosing candidates from prior feedback does not remove the need for that conditional validity. "
+    "Neither this statement nor a simulator proves independence, cost support or unseen-task generalization. Missing support "
+    "prevents a valid cost gate.")
+
+
+def _limitations(route: str, margin: Fraction, task_count: int, supported: bool) -> list[str]:
+    """What a report must say beside a verdict. One task is 1 / task_count of the mean; `margin` is the route's. The joint
+    bound and the capped-cost reading are claimed only when the cost target was `supported`, so both endpoints had one."""
     one = 100 / task_count
-    accepts = (f"The {route} route accepts a mean success loss of up to {margin * 100:g} points, which is as much as "
-               f"{margin * 100 / one:.1f} completely broken tasks" if route == "resource" else
-               f"The {route} route nominates only a success gain, and rejects a mean success loss beyond {margin * 100:g} points")
-    return [f"The success difference is an equal-task mean: each of the {task_count} tasks weighs 1/{task_count}, so fully "
-            f"breaking one task costs {one:.3f} points. {accepts}; it protects no single task, and per-task outcomes are listed.",
-            "The tasks are hand-selected development tasks, not a random sample, and the proposer saw feedback on them.",
-            "A nomination permits independent validation only and adopts nothing. Inconclusive is not equality, and failure "
-            "to detect a loss is not preserved correctness.",
-            "Ten proposal slots at a .005 screening level each do not establish a study-wide false-nomination rate."]
+    points = float(margin * 100)
+    accepts = (f"The {route} route accepts a mean success loss of up to {points:g} points, which is as much as "
+               f"{points / one:.1f} completely broken tasks" if route == "resource" else
+               f"The {route} route nominates only a success gain, and rejects a mean success loss beyond {points:g} points")
+    lines = [SCOPE_STATEMENT, GUARANTEE_STATEMENT if supported else stats.EXPLORATORY,
+             f"The success difference is an equal-task mean: each of the {task_count} tasks weighs 1/{task_count}, so fully "
+             f"breaking one task costs {one:.3f} points. {accepts}; it protects no single task, and per-task outcomes are listed."]
+    if supported:
+        lines.append("The cost tests read a capped development utility: each attempt scored at most the cap. They certify no saving "
+                     "in raw dollars. Raw means, maxima, cap exceedances and total spend are reported beside them, and every raw "
+                     "dollar is charged.")
+    return lines + ["The tasks are hand-selected development tasks, not a random sample, and the proposer saw feedback on them.",
+                    "A nomination permits independent validation only and adopts nothing. Inconclusive is not equality, and "
+                    "failure to detect a loss is not preserved correctness."]
+
+
+def _cost_report(rows: Sequence[dict[str, object]], support: stats.CostSupport) -> dict[str, object]:
+    """Raw dollars beside the capped score the cost tests read: per arm the raw and the capped mean cost, the largest raw cost
+    and the number of attempts above the cap. Nothing is capped in the totals, the grant limits or the accounting."""
+    arms = {}
+    for role in DEVELOPMENT_CONDITIONS:
+        costs = [Fraction(row["resources"][2]) for row in rows if row["role"] == role]
+        arms[role] = {"attempts": len(costs), "mean_cost_usd": _decimal_text(sum(costs, Fraction(0)) / len(costs)),
+                      "capped_mean_cost_usd": _decimal_text(sum((min(cost, support.cap) for cost in costs), Fraction(0)) / len(costs)),
+                      "max_cost_usd": _decimal_text(max(costs)), "cap_exceedances": sum(cost > support.cap for cost in costs)}
+    return {"metric": support.metric, "cap_usd": _decimal_text(support.cap), "provenance": support.provenance, "arms": arms}
 
 
 def _assess(root: Path, spec: ResearchSpec, item: ResearchIteration, evidence: _Evidence) -> _Assessed:
@@ -1127,26 +1165,35 @@ def _assess(root: Path, spec: ResearchSpec, item: ResearchIteration, evidence: _
     return _score(spec.route, spec.config.task_ids, child.spec.identity, rows, elapsed, digest)
 
 
-def policy_margin_and_tolerance(route: str) -> tuple[float, float]:
-    """The success margin (a fraction) of a route and the cost tolerance the policy declares."""
-    return POLICY["success_margin_points"][route] / 100, POLICY["cost_tolerance"][0] / POLICY["cost_tolerance"][1]
+def policy_margin_and_tolerance(route: str) -> tuple[Fraction, Fraction]:
+    """The success margin of a route and the cost tolerance the policy declares, as exact fractions."""
+    return Fraction(POLICY["success_margin_points"][route], 100), Fraction(*POLICY["cost_tolerance"])
+
+
+def policy_cost_support() -> stats.CostSupport:
+    """The cost support the policy declares, its cap an exact fraction."""
+    support = POLICY["cost_support"]
+    return stats.CostSupport(support["metric"], Fraction(*support["cap_usd"]), support["provenance"])
 
 
 def _score(route: str, tasks: Sequence[str], experiment: str, rows: Sequence[dict[str, object]],
            elapsed: dict[tuple[str, str, int], float | None], digest: str) -> _Assessed:
-    """The label, its limits, the per-task outcomes, diagnostics and measurements of a complete set of checked rows. The
+    """The label, its limitations, the per-task outcomes, diagnostics and measurements of a complete set of checked rows. The
     label comes from `stats.decide` alone; the diagnostics are computed beside it and nothing reads them back."""
     by_task = stats.pair_observations(
         [stats.Observation(experiment, row["task"], row["repetition"], row["role"], cost=float(row["resources"][2]),
                            success=row["success"]) for row in rows], tasks)
     margin, tolerance = policy_margin_and_tolerance(route)
-    decision = stats.decide(by_task, route=route, margin=margin, tolerance=tolerance)
+    support = policy_cost_support()
+    decision = stats.decide(by_task, route=route, tasks=tasks, repetitions=POLICY["repetitions"], margin=margin,
+                            tolerance=tolerance, cost_support=support)
     detail = {"route": route, "verdict": decision.label, "reason": decision.reason,
-              "decision": decision.as_dict(), "limitations": _limitations(route, margin, len(tasks)),
+              "decision": decision.as_dict(), "limitations": _limitations(route, margin, len(tasks), decision.supported),
               "per_task": _task_resources(stats.task_outcomes(by_task), rows, elapsed), "arms": _arm_totals(rows, elapsed),
-              "diagnostics": stats.diagnostics(by_task, blocks=POLICY["time_blocks"], route=route)}
+              "cost_report": _cost_report(rows, support),
+              "diagnostics": stats.diagnostics(by_task, blocks=POLICY["time_blocks"])}
     if decision.label == "nominated":
-        detail["effect_label"] = "selected, biased upward"
+        detail["effect_label"] = SELECTION_BIAS_STATEMENT
     return _Assessed(decision.label, decision.reason, digest, detail, _measurements(experiment, tasks, rows, by_task))
 
 

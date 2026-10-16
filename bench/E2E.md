@@ -22,8 +22,8 @@ pytest discovery runs the offline tests, never the `local_test_*` native fixture
 python -m pytest bench/test_research.py bench/test_campaign_config.py bench/test_command_policy.py
 ```
 
-The research decision rule and its calibration are checked by `test_stats.py`, `test_decision_calibration.py` and
-`test_calibration_records.py`, the native lifecycle proof by `test_research_continuation.py` and `test_research_preflight.py`
+The research decision rule is checked by `test_stats.py` (exact arithmetic, enumerated nulls and two counterexamples), its power
+diagnostics by `test_power_diagnostics.py` and `test_attempt_records.py`, the native lifecycle proof by `test_research_continuation.py` and `test_research_preflight.py`
 (the proof fed with the launch controller's own output is in `loops/research-supervisor/test_control_research.py`), and
 historical routing by `test_research_replay.py`. A synthetic complete schedule costs about three seconds an attempt, so the
 controller tests shrink the schedule (`scale_policy` in `test_research.py`); only `stats.decide` and `research._score` run at
@@ -63,78 +63,112 @@ checked on macOS 26.4; it is a fixture guard, not a new security boundary for
 untrusted commands. The test controller and model CLI retain the outer network
 restriction, and Bash receives the production native profile.
 
-## Decision rule and calibration
+## Decision rule and power diagnostics
 
 A research run tests one hypothesis over every one of the 24 tasks, eight repetitions per task per arm, plus the two
 canaries: 386 attempts at most, with no retries and no early stop for either success or failure. An incomplete schedule
 has no scientific label. The label comes from `bench.stats.decide` alone, for the one route the definition names
-(`route`, `resource` or `correctness`), from complete task-paired observations:
+(`route`, `resource` or `correctness`), from the complete frozen panel of 192 task-paired observations (`decide` takes the
+tasks and the repetitions as the horizon and refuses any other panel: a missing or extra task, a task with fewer, more or
+other repetitions, a pair filed under another task, two experiments, or an unknown cost or success):
 
-- S is the success difference, C the cost difference and E the cost-tolerance contrast `candidate - 1.1875 * baseline`,
-  each an equal-task mean (every task weighs 1/24) of paired differences. Limits are `estimate +/- critical value *
-  standard error`; the standard error of a mean is `sqrt(sum(task variance / pairs) / tasks ** 2)`. A cost task
-  variance is the sample variance of that task's paired differences; a success task variance is the smoothed
-  discordance `(discordant + 1) / (pairs + 2)`, a sensitivity assumption and not an estimate.
-- Each of the four requirements a nomination rests on has its own frozen critical value (`stats.CRITICAL_VALUES`):
-  resource-route success 2.64, and 3.04 for the resource-route cost, the correctness-route success and the cost-tolerance
-  contrast. `resource` nominates when L(S) > -10 points and U(C) < 0 and rejects when U(S) < -10 points; `correctness`
-  nominates when L(S) > 0 and U(E) < 0 and rejects when U(S) < -5 points. Either route also rejects when L(E) > 0. The
-  rejection tests read the limits at 3.04: the simulator calibrates nominations, not rejections. The margin belongs to the
-  route (`research.POLICY["success_margin_points"]`). Anything else is inconclusive, as is any nonfinite uncertainty or
-  zero cost standard error. Unknown usage, a permission denial, a transport error, a timeout or missing evidence is an
-  operational hold and never a task failure; a fully accounted `budget_exhausted` attempt stays a task failure. Zero
-  successes in an arm leaves its cost per success undefined.
+- The rule is a set of fixed-horizon product tests. A test multiplies one nonnegative factor per pair into an evidence value;
+  when the pairs are independent given the frozen candidate and the null holds, the expectation of the product is at most
+  one (arithmetic-geometric mean), so by Markov's inequality it reaches a threshold T with probability at most 1/T, for every
+  distribution of the pairs and with no estimated variance or normal approximation. A test passes when its
+  evidence is at least its threshold, compared on exact integers and fractions (`stats.reaches`); a margin, a cost and a cap
+  are never floats there, and equality at the threshold passes. Nomination tests pass at 200 (alpha .005); each of the two
+  rejection components passes at 400, which splits the same .005 between them.
+- Success: with X the candidate-minus-baseline success of a pair, in {-1, 0, 1}, counts G (gains), L (losses) and T (ties)
+  give the evidence against mean(X) <= mu0: the equal-weight mean of the sixteen products of `1 + lambda_j * (X - mu0)`,
+  `lambda_j = j / (16 * (1 + mu0))`, j = 1..16 (`stats.success_evidence`). With `mu0 = u / v` and `D = 16 * (v + u)`
+  it is `sum_j (D + j(v-u))^G (D - j(v+u))^L (D - j u)^T / (16 * D^192)`, an exact integer sum. The bets are fixed before
+  the data and averaged; a maximum over them is not a test. The resource route nominates with `mu0 = -margin`
+  (non-inferiority, ten points), the correctness route with `mu0 = 0` (superiority). The all-ties panel passes both
+  non-inferiority margins and not superiority; at ten points no gain and at most six losses pass; superiority with no losses
+  needs ten gains.
+- Cost: the cost tests read a **capped development utility**, each attempt scored `min(cost, B)` with B = $0.10
+  (`research.POLICY["cost_support"]`, provenance `approved_bounded_metric`). A raw receipt cost has no verified upper
+  bound (a complete attempt may exceed its allowance), so no test on raw dollars is valid; the capped score certifies no
+  raw saving, and its approval is for the development screen only. With b and c the capped baseline and candidate costs of a
+  pair, `resource` nominates a saving, score `(b - c) / B`, and rejects a rise, `(c - b) / B`; `correctness` nominates a
+  cost within the tolerance, `((1 + tau) * b - c) / B` with tau = 3/16, and rejects a cost beyond it,
+  `(c - (1 + tau) * b) / ((1 + tau) * B)`. Each is one fixed bet: the evidence is the product of `1 + score` over the
+  pairs (`stats.cost_evidence`), exact from the decimals the receipts wrote (`stats.receipt_amount`: `0.1` is one tenth,
+  not its binary float), and a zero factor makes the product zero. Every score is at least -1 because of the cap. Without a
+  usable cost support (none given, or a provenance that is not `approved_bounded_metric`) no cost test exists, nothing is
+  nominated, and the reason is `cost_support_not_established`; a success-loss rejection is still given.
+- `resource` nominates when the non-inferiority test and the cost-saving test both pass, and rejects when the success-loss
+  test (the success test on -X at `mu0 = +margin`, ten points) or the cost-rise test passes. `correctness` nominates when
+  the superiority test and the cost-tolerance test pass, and rejects on a success loss beyond its five points or a cost beyond
+  the tolerance. A rejection by success loss takes precedence over one by cost, and both outcomes are in the report. A
+  nomination and a rejection of one quantity cannot both hold (checked over every gain, loss and tie count of the 192 pairs;
+  for cost, a pair's nomination and rejection factors multiply to at most 1.0075, so the two panel products multiply to at
+  most 1.0075^192, about 4.2, far short of the 80000 both would need);
+  if they ever do, `decide` raises `DecisionFault` and gives no label. Anything else is
+  inconclusive: failure to establish a requirement is not equality. The margin belongs to the route
+  (`research.POLICY["success_margin_points"]`). Unknown usage, a permission denial, a transport error, a timeout or missing
+  evidence is an operational hold and never a task failure; a fully accounted `budget_exhausted` attempt stays a task failure.
+  Zero successes in an arm leaves its cost per success undefined.
 - `nominated` permits independent validation and nothing else. It never replaces the incumbent: a decision has no
   retained source, and no saved record moves the incumbent. The report prints the limitation that the mean does not
   protect any single task (one broken task costs 4.167 points; the resource route accepts a mean loss of up to 10 points,
-  as much as 2.4 completely broken tasks), keeps every task's outcome, and labels a nominee's development effect "selected,
-  biased upward". Ten proposals at a .005 screening level each do not give a study-wide false-nomination rate.
+  as much as 2.4 completely broken tasks) and keeps every task's outcome.
 - The labels are `stats.LABELS` and the reasons of a scored run `stats.REASONS`; a run rejected before any trial has the
   reasons in `research.PRECHECK_REASONS`. `records.Scientific` holds a label from that vocabulary (or none) and the route.
-- A report with a completed assessment carries `assessment` (the limits, per-task outcomes with each arm's mean tokens,
-  Bash calls and elapsed seconds, per-arm totals with cost per success, the limitations and the diagnostics) and
-  `measurements`, keyed by `research.MEASUREMENT_KEYS` and built from the same pairs the rule used: candidate minus baseline
-  equal-task means of the run's own tasks, with a percent relative to the baseline's mean and undefined (null) against a
-  zero baseline. The Bash-call quantity is `bash_call_difference`, because only Bash calls are counted. A run rejected
-  before any trial carries neither.
-- The diagnostics are information only and nothing reads them back into the label: fixed-task paired uncertainty, a
-  separately labelled task-clustered standard error over the task effects, pair counts, within-task arm covariance and
-  correlation (undefined when an arm does not vary), the conditional minimum detectable effect at 80% power (not
-  achieved power), and the success and cost differences of contiguous repetition blocks that keep whole pairs.
+- A report with a completed assessment carries `assessment` (the decision with its four gates, each with its kind, tested mean
+  or score, evidence, threshold and whether it passed; the target, the cap and its provenance; the margin, tolerance and
+  pair and task coverage; the raw cost difference in dollars and, as its own named field, the capped one; the guarantee
+  status; per-task outcomes with each arm's mean tokens, Bash calls and elapsed seconds; per-arm totals with cost per
+  success; `cost_report` with each arm's raw and capped mean cost, largest raw cost and number of attempts above the cap;
+  the limitations; and the diagnostics) and `measurements`, keyed by `research.MEASUREMENT_KEYS` and built from the same pairs
+  the rule used: candidate minus baseline equal-task means of the run's own tasks, with a percent relative to the baseline's
+  mean and undefined (null) against a zero baseline. `cost_difference` is always raw dollars. The Bash-call quantity is
+  `bash_call_difference`, because only Bash calls are counted. A run rejected before any trial carries neither.
+- The report prints these two statements as they are (`research.SCOPE_STATEMENT`, `research.GUARANTEE_STATEMENT`):
 
-`stats.RULE_SHA256` binds the source text of the functions that decide a label (`stats.DECISION_CODE`) and the critical
-values, and it is part of the policy identity, so editing any of them, a comment included, is another rule that needs a new
-calibration. `bench/calibration/decision-rule.json` is the committed evidence for the values and
-`test_decision_calibration.py` ties `stats.CRITICAL_VALUES` and `stats.RULE_SHA256` to it.
+  > Development results concern this fixed 24-task panel and pinned evaluation model. A nominee is selected development
+  > evidence, not independently validated general improvement. Its observed effect is subject to selection bias; the amount
+  > and sign of bias in an individual estimate are unknown.
 
-Rebuilding the evidence takes two argument-driven steps, neither of which reads anything it is not given:
+  > For a frozen candidate on fresh, complete, independent paired repetitions, the specified endpoint tests are uniformly
+  > level .005 for the fixed-panel mean targets under their stated support assumptions. Requiring both endpoints gives a
+  > conditional false-nomination probability at most .005 for a proposal that fails at least one route requirement, without
+  > endpoint independence. Across at most ten proposals, a union bound gives at most .05 if these conditional assumptions hold
+  > at every slot. Adaptively choosing candidates from prior feedback does not remove the need for that conditional validity.
+  > Neither this statement nor a simulator proves independence, cost support or unseen-task generalization. Missing support
+  > prevents a valid cost gate.
 
-    python -I bench/calibration_records.py RUN_ROOT ... --output RECORDS.json
-    python -I bench/decision_calibration.py RECORDS.json --workers 12 > decision-rule.json
+  The status line is `fixed_panel_guarantee_conditional` when the cost support is approved and, until then,
+  `exploratory mechanism diagnostic; not nomination-eligible`.
+- The diagnostics are descriptive and nothing reads them back into the label: a separately labelled task-clustered standard
+  error over the task effects, pair counts, within-task arm covariance and correlation (undefined when an arm does not
+  vary), and the success and cost differences of contiguous repetition blocks that keep whole pairs. They give no interval,
+  power or detectable-effect figure: the rule has no variance estimate to base one on.
+
+`stats.RULE` is the rule as data (thresholds, bets, scores, contrasts and the digest of the code that applies them),
+`stats.RULE_SHA256` its identity, and both are part of the policy identity (`research.POLICY`, with the margins, the
+tolerance and the cost support), so editing the decision code (`stats.DECISION_CODE`, a comment included) or any constant is
+another rule and another policy. No constant of the rule is chosen from simulation.
+
+`bench/power_diagnostics.py` is the one offline tool that simulates the rule. It reports power, never validity: a decision
+rule's guarantee is the argument above, and no number here changes it.
+
+    python -I bench/attempt_records.py RUN_ROOT ... --output RECORDS.json
+    python -I bench/power_diagnostics.py RECORDS.json --workers 12 > power.json
 
 The first reads the assessment attempt results under the given run roots through the typed decoder and writes one record
 per attempt (task, cost, success, run, repetition, role, receipt digest; unknown stays null) as canonical JSON. The second
-simulates the rule on those records. Its defaults are the recorded calibration: 30000 calibration and 60000 validation draws
-per null cell, seed 1729, selection target 0.004, the policy's repetitions, resource margin and cost tolerance, and every task.
-Its scenarios are empirical and smoothed A/A, cheap failures and shared run shocks; it puts each endpoint exactly on its null
-boundary with the other strongly favourable. The cost and correctness requirements share the smallest critical value (on a
-0.01 grid, no lower than the one-sided nominal normal value) whose route-joint false-pass upper bound is within 0.004 on
-calibration draws in all 16 null cells; the resource-success requirement takes the smallest value that holds on its own
-four boundary cells alone. Every null cell, and every cell with both endpoints of a route on their boundaries at once, must
-then show a 95% upper bound on its false nomination rate within .005 on separate fixed-seed validation draws. The report
-also gives the power of each requirement and each route for fixes of whole tasks and for 10, 20 and 30% cost cuts, the
-digest of the records file it read and the rule it ran against. The check qualifies the simulated worlds only.
-
-Calibrated on the 791 known development attempts (792 records, one with an unknown value), the values are 2.64 for the
-resource-success requirement and 3.04 for the other three; the largest validation upper bound is 0.0034 (the
-resource-success boundary in the smoothed world). The 3.04 is what the cost endpoints need alone: at the nominal 2.576
-their false-pass rates are already close to .005. At the old 5-point margin the resource route's success requirement passed
-only 2-3% of the time when success was truly unchanged, because the smoothed success uncertainty is wider than the margin;
-the 10-point margin and its own value give the resource route a joint power at a true 10, 20 and 30% cost cut of 45, 81 and
-81% in the empirical world and 12, 41 and 42% in the pessimistic smoothed world. The correctness route is unchanged: for
-fixes of two, three and four whole tasks its joint power is 22, 86 and 98% empirical and 10, 42 and 75% smoothed. The
-review flag (`review` in the report) says in which simulated worlds the resource route's joint power at a true 20% cost cut
-is below 80%: it is the smoothed world only, so the flag is set for owner review. It changes nothing in the rule.
+draws studies from four worlds built from those records (empirical and smoothed A/A, cheap failures, and shared run shocks,
+whose pairs are not independent and which is only a dependence sensitivity check) and runs the same `stats.decide` on them.
+A success cell states its true effect as `mean_success_gain_points`, spread over the tasks in proportion to their headroom
+(one task fixed adds its own headroom, not 1/24); a cost cell states a nominal raw cut. Because the cost tests read the capped
+score, every cell also reports the expected effect it actually tests, computed analytically from the world after the cap
+and the scaling (`expected`: the success difference in points, the capped means of both arms, the capped cut that remains
+and the probability an attempt exceeds the cap), beside the Monte Carlo draws. The power of each endpoint and the joint power of
+each route are reported apart (a route's joint power cannot exceed either endpoint), each with its standard error and a Wilson
+95% interval, and `review` says in which worlds the resource route's joint power at a true 20% nominal cost cut is below 80%.
+The defaults are 2000 draws per cell, seed 1729, the policy's repetitions, margins, tolerance and cap, and every task.
 
 ## Historical report replay
 
