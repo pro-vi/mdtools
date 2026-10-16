@@ -33,6 +33,7 @@ sys.path.insert(0, str(REPO))
 
 import containment  # noqa: E402
 import control  # noqa: E402
+import launch  # noqa: E402
 import records  # noqa: E402
 import usage  # noqa: E402
 from bench import research  # noqa: E402
@@ -41,8 +42,11 @@ from bench.claude_shell import ContainmentError, ProcessIdentity, process_state 
 from bench.manifest import canonical_json, sha256_file, sha256_text  # noqa: E402
 from bench.trial_records import RecordIntegrityError  # noqa: E402
 from inventory import InventoryReason, InventoryRefused  # noqa: E402
+import quota_reader  # noqa: E402
 from quota import CLOCK_SKEW_SECONDS, QUOTA_MAX_AGE_SECONDS, QuotaBucket, QuotaObservation, QuotaReason, QuotaWindow  # noqa: E402
+from quota_reader import PassiveQuotaReader, QuotaRead, QuotaReadOutcome  # noqa: E402
 from records import Outcome, Refusal, Scientific  # noqa: E402
+from test_records import dead  # noqa: E402
 
 NOW = 1_800_000_000.0
 GOLD = "The quarterly rollout plan ships on Tuesday afternoon"
@@ -56,6 +60,10 @@ GUIDE = 'pub const GUIDE: &str = "Use md read to fetch a section.";\n'
 ANCHOR = "Use md read to fetch a section."
 REPLACEMENT = "Use md read --section HEADING to fetch one section."
 ACCEPTED = records.Outcome.AWAITING_GOAL.value
+# Texts Codex 0.162.0 reads as the mention of a host skill, and texts with a dollar sign that mention nothing: what the objective and the
+# first message of the run, and every path they carry, may and may not hold.
+SKILL_MENTIONS = ["$user-skill", "$a", "$_x", "$9", "$a:b", "[$user-skill](skill:///x/SKILL.md)"]
+NOT_MENTIONS = ["$", "$(x)", "$/x", "$.", "a$", "$$"]
 # What admission asks of the research port, in order: the read-only checks and the dependency fetch come before the claim,
 # the write after it.
 ADMISSION = ["check", "prefetch", "initialize"]
@@ -97,6 +105,7 @@ class FakeResearch:
         self.source_fault: str | None = None
         self.prefetch_fault = False
         self.registered = False
+        self.shown: set[tuple[str, str]] = set()
         self.hooks: dict[str, Callable[[], object]] = {}
 
     def hook(self, name: str) -> None:
@@ -157,6 +166,19 @@ class FakeResearch:
         created, self.registered = not self.registered, True
         return {"iteration_id": hexed("iteration"), "number": 1, "created": created, "provider_calls": 0,
                 "next_action": "advance with the same supplied grant"}
+
+    def show(self, name, receipt) -> None:
+        """The rollout now shows ``receipt`` under ``name`` in the output of an ``exec`` call, as the proof reads it."""
+        self.shown.add((name, canonical_json(receipt)))
+
+    def receipt_shown(self, records_, start, name, receipt):
+        self.hook("receipt_shown")
+        return (name, canonical_json(receipt)) in self.shown
+
+    def qualification_collected(self, records_, start, receipt, client):
+        """The rollout shows the qualification answer collected through ``exec`` from the client it first showed still running;
+        ``show`` stands for all of that here, and the real parser's rules are exercised against real traces in ``test_relay.py``."""
+        return self.receipt_shown(records_, start, "qualification", receipt)
 
     def terminal_receipt(self, records_):
         """Research's receipt for the report as it stands; a test that has set none gets the receipt of a bare finished report."""
@@ -232,14 +254,22 @@ class World:
     observation: QuotaObservation | None
     now: float = NOW
     qualified: list[tuple[Path, Path, str]] = field(default_factory=list)
+    probed: list[dict] = field(default_factory=list)
     ended: list[ProcessIdentity] = field(default_factory=list)
     ports: control.Ports = None
+    machine: launch.Machine = None
 
     def store(self) -> records.Store:
         return records.Store(self.state)
 
     def tick(self, seconds: float = 10.0) -> None:
         self.now += seconds
+
+
+def machine_ports(binding: control.Binding, machine: launch.Machine) -> dict[str, object]:
+    """The ports that read the configuration layers of a machine, over the synthetic ``machine`` and not over this one."""
+    launcher = launch.Launcher(machine)
+    return {"inventory": control.session_inventory(binding, launcher), "prepare_launch": control.session_launch(binding, launcher)}
 
 
 def make_ledger(*research_ids: str, **changes) -> control.EnvelopeLedger:
@@ -306,18 +336,19 @@ def world(tmp_path: Path) -> World:
     built = World(root, repo, state, work, runs, watcher, codex_home, incumbent, binding, FakeResearch(repo), Spawner(),
                   make_ledger(), observe())
 
-    def qualify(config, *, export, scratch, protected_probe, codex):
+    def qualify(config, *, export, scratch, protected_probe, codex, home=None, overrides=()):
         built.qualified.append((export, scratch, codex))
+        built.probed.append({"home": home, "overrides": list(overrides)})
         return {"export_writable": True}
 
     def end_owned(identity):
         built.ended.append(identity)
         return "interrupted"
 
+    machine = built.machine = launch.Machine.rooted(root / "machine")
     built.ports = control.Ports(
-        research=built.research, envelope=lambda: built.ledger, quota=lambda route: built.observation,
-        inventory=control.session_inventory(binding), qualify=qualify, end_owned=end_owned, popen=built.spawner,
-        clock=lambda: built.now)
+        research=built.research, envelope=lambda: built.ledger, quota=lambda route: built.observation, **machine_ports(binding, machine),
+        qualify=qualify, end_owned=end_owned, popen=built.spawner, clock=lambda: built.now)
     yield built
     built.spawner.reap()
 
@@ -787,6 +818,76 @@ def test_a_refusal_keeps_the_evidence_gathered_before_it(world: World) -> None:
     assert result.evidence_sha256 == expected
 
 
+@pytest.mark.parametrize("outcome, code", [(QuotaReadOutcome.TIMEOUT, None), (QuotaReadOutcome.REJECTED, -32600),
+                                            (QuotaReadOutcome.START_FAILED, None), (QuotaReadOutcome.HOME_MISMATCH, None)])
+def test_a_passive_read_that_observed_nothing_refuses_with_the_evidence_of_any_source_that_returned_nothing(world: World, monkeypatch, outcome,
+                                                                                                            code) -> None:
+    """Why a read saw nothing is not kept in the refusal's evidence: a refusal keeps only the digest of it, so the reason would be
+    unreadable there. ``qualify.admit_command`` shows it on the error stream, where it can be read."""
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    monkeypatch.setattr(quota_reader, "read_quota", lambda *args, **kwargs: QuotaRead(outcome, error_code=code))
+    reader = PassiveQuotaReader.for_binding(world.binding)
+    result = refused(world, request, brief, Refusal.QUOTA_UNAVAILABLE, detail="no_observation", ports=replace(world.ports, quota=reader))
+    expected = records.digest({"request_sha256": request.identity, "reason": "quota_unavailable", "detail": ["no_observation"]})
+    assert result.evidence_sha256 == expected and reader.last.outcome is outcome
+
+
+def test_a_good_read_adds_only_its_observation_and_the_controller_names_no_reader_class(world: World, monkeypatch) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    plain = refused(world, request, brief, Refusal.QUOTA_UNAVAILABLE, detail="no_observation",
+                    ports=replace(world.ports, quota=lambda route: None))  # a double that returns nothing says nothing more
+    assert plain.evidence_sha256 == records.digest({"request_sha256": request.identity, "reason": "quota_unavailable",
+                                                    "detail": ["no_observation"]})
+    monkeypatch.setattr(quota_reader, "read_quota", lambda *args, **kwargs: QuotaRead(QuotaReadOutcome.OBSERVED, world.observation))
+    run = admitted(world, ports=replace(world.ports, quota=PassiveQuotaReader.for_binding(world.binding)))
+    assert "quota_read" not in json.loads(world.store().evidence_path(run.claim.evidence_sha256).read_text())
+    code = Path(control.__file__).read_text()
+    assert "PassiveQuotaReader" not in code and "import quota_reader" not in code and "from quota_reader" not in code
+    assert "ReadReporting" not in code and "read_report" not in code  # the controller keeps nothing of how a source reports its read
+
+
+def test_the_schedule_size_and_the_latest_advance_each_have_one_definition(world: World) -> None:
+    import qualify
+    import relay
+    run = admitted(world)
+    assert control.SCHEDULED_STARTS == 386
+    assert not hasattr(relay, "SCHEDULED_STARTS") and not hasattr(qualify, "SCHEDULE_ATTEMPTS")  # no other module names it again
+    here = Path(control.__file__).resolve().parent
+    for name in ("relay.py", "qualify.py"):
+        code = (here / name).read_text()
+        assert "len(research.TASKS) *" not in code and "def _last_advance" not in code, name  # the schedule is computed in control only
+    assert control.last_advance(run) is None
+    preflight(world, run)
+    assert submit_exact(world, run).accepted and advance(world, run, 2).accepted
+    assert control.last_advance(run) == run.load("advance/0002-result.json")
+
+
+def test_a_repeat_of_a_request_shows_no_receipt_of_any_kind() -> None:
+    assert control.RECEIPT_NAMES == (research.REGISTRATION, research.TERMINAL, "qualification")
+    shown = {**{name: {"number": 1} for name in control.RECEIPT_NAMES}, "finished": True}
+    response = records.Response(True, "r", 1, "advance", None, None, False, shown)
+    repeat = control.without_receipts(response)
+    assert repeat.replayed is True and repeat.detail == {"finished": True} and response.detail["qualification"] == {"number": 1}
+
+
+def test_the_records_of_a_run_that_other_modules_read_are_read_through_the_controller(world: World) -> None:
+    run = admitted(world)
+    assert not control.registered(run) and not control.preflighted(run) and not control.preflight_started(run)
+    assert control.session_binding_of(run) is None and control.advance_steps(run) == (set(), set())
+    assert control.admission_evidence(world.store(), run.claim) == json.loads(world.store().evidence_path(run.claim.evidence_sha256).read_text())
+    preflight(world, run)
+    assert control.preflight_started(run) and control.preflighted(run) and not control.registered(run)
+    assert control.preflight_start_of(run) == run.load("preflight-start.json")
+    assert control.session_binding_of(run) == records.make(usage.SessionBinding, run.load("session-binding.json"), "binding", role=usage.Role)
+    assert submit_exact(world, run).accepted and advance(world, run, 2).accepted
+    assert control.registered(run) and control.advance_steps(run) == ({"0002"}, {"0002"})
+    records.write_once(run.dir / "advance" / "0003-started.json", records.json_bytes({"sequence": 3}))  # a step that began and left no result
+    assert control.advance_steps(run) == ({"0002", "0003"}, {"0002"})
+    assert (run.dir / control.REGISTERED_FILE).is_file() and (run.dir / control.PREFLIGHT_FILE).is_file()
+
+
 def test_admission_refuses_an_altered_identity_and_consumes_no_slot(world: World) -> None:
     brief = make_brief(world)
     request = make_request(world, brief)
@@ -1066,9 +1167,7 @@ def test_an_exited_process_is_not_a_survivor_even_while_unreaped(world: World) -
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         identity = identity_of(child)
-        deadline = time.monotonic() + 30
-        while process_state(child.pid) is not None and time.monotonic() < deadline:
-            time.sleep(0.05)
+        assert dead(child.pid)
         assert process_state(child.pid) is None and child.returncode is None  # exited, not yet reaped
         plant_registry(world, identity)
         assert admit(world)[0].outcome is Outcome.AWAITING_GOAL
@@ -1256,11 +1355,20 @@ def test_text_only_targets_are_checked_against_the_incumbent(world: World) -> No
     assert (world.repo / "src/protocol.rs").read_text().count(ANCHOR) == 1
 
 
+def test_admission_qualifies_the_sandbox_against_the_bound_home_with_the_override_vector_the_session_will_use(world: World) -> None:
+    run = admitted(world)
+    plan = launch.load_plan(control.work_directory(world.binding, run.claim.request_sha256))
+    assert world.probed == [{"home": world.codex_home, "overrides": [f"{key}={text}" for key, text in plan.overrides]}]
+    evidence = json.loads(world.store().evidence_path(run.claim.evidence_sha256).read_text())
+    assert evidence["qualification"] == {"scope": "bound_home", "launch_sha256": plan.digest, "passed": True}
+    assert evidence["launch_sha256"] == plan.digest
+
+
 def test_a_sandbox_that_cannot_be_qualified_refuses_and_leaves_nothing(world: World) -> None:
     brief = make_brief(world)
     request = make_request(world, brief)
 
-    def failing(config, *, export, scratch, protected_probe, codex):
+    def failing(config, *, export, scratch, protected_probe, codex, home=None, overrides=()):
         raise SandboxRefused(Reason.CODEX_UNQUALIFIED, "profile failed")
 
     refused(world, request, brief, Refusal.SANDBOX_UNQUALIFIED, detail="codex_profile_unqualified",
@@ -1286,6 +1394,26 @@ def test_objective_text_never_carries_a_forbidden_character(character: str) -> N
     with pytest.raises(records.Refused) as error:
         control.objective_for(**ids, brief_view=Path("/view/brief.json"), export=Path(f"/work{character}export"))
     assert error.value.reason is Refusal.OBJECTIVE_UNSAFE
+
+
+@pytest.mark.parametrize("token", SKILL_MENTIONS)
+def test_an_objective_that_names_a_skill_through_a_path_is_refused_and_never_rewritten(token: str, world: World) -> None:
+    """Codex 0.162.0 loads an enabled host skill that a message mentions as ``$name`` whatever the catalog switches say, and a
+    path in the objective can hold such a token."""
+    ids = dict(run_id=hexed("run"), research_id=hexed("r"), slot=1, brief_sha256=hexed("b"))
+    with pytest.raises(records.Refused) as error:
+        control.objective_for(**ids, brief_view=Path("/view/brief.json"), export=Path(f"/work/{token}/export"))
+    assert error.value.reason is Refusal.OBJECTIVE_UNSAFE
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    result = control.admit(request, brief, binding=replace(world.binding, work_root=world.root / f"work{token}"), ports=world.ports)
+    assert result.outcome is Outcome.REFUSED_BEFORE_START and result.reason == "objective_unsafe" and world.store().claims() == []
+
+
+@pytest.mark.parametrize("text", NOT_MENTIONS)
+def test_an_objective_path_with_a_dollar_that_names_nothing_is_not_refused(text: str) -> None:
+    ids = dict(run_id=hexed("run"), research_id=hexed("r"), slot=1, brief_sha256=hexed("b"))
+    assert text in control.objective_for(**ids, brief_view=Path("/view/brief.json"), export=Path(f"/work/{text}/export"))
 
 
 def test_an_objective_longer_than_codex_allows_is_refused() -> None:
@@ -1351,7 +1479,7 @@ def test_a_stop_that_lands_between_the_checks_and_the_claim_spends_no_slot(world
     brief = make_brief(world)
     request = make_request(world, brief)
 
-    def qualify_then_stop(config, *, export, scratch, protected_probe, codex):
+    def qualify_then_stop(config, *, export, scratch, protected_probe, codex, home=None, overrides=()):
         records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop", sequence=1, ending=world.ports)
         return {"export_writable": True}
 
@@ -1753,6 +1881,35 @@ def test_every_advance_rechecks_identities_and_a_change_means_zero_spawns(world:
     assert stopped.outcome is Outcome.STOPPED and stopped.operational.reason == "identity_changed"
     again = advance(world, run, 4)
     assert not again.accepted and again.reason is Refusal.RUN_STOPPED and len(world.spawner.argvs) == 1
+
+
+def test_the_digest_of_every_launch_component_is_frozen_at_admission(world: World) -> None:
+    run = admitted(world)
+    frozen = run.load("identities.json")
+    here = Path(control.__file__).resolve().parent
+    assert set(control.COMPONENTS) >= {"control.py", "records.py", "containment.py", "inventory.py", "launch.py", "relay.py", "relay_client.py",
+                                       "quota.py", "quota_reader.py", "qualify.py", "usage.py"}
+    for name in control.COMPONENTS:
+        assert frozen["component." + name] == sha256_file(here / name), name
+
+
+@pytest.mark.parametrize("component", ["relay.py", "launch.py", "control.py", "qualify.py", "inventory.py"])
+def test_a_launch_component_that_changes_after_admission_ends_the_run_before_the_next_spawn(world: World, monkeypatch, component: str) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted and advance(world, run, 2).accepted
+    spawned = len(world.spawner.argvs)
+    real = control.component_digests
+    monkeypatch.setattr(control, "component_digests", lambda: {**real(), component: "1" * 64})
+    response = advance(world, run, 3)
+    assert not response.accepted and response.reason is Refusal.IDENTITY_CHANGED and response.detail["detail"] == ["component." + component]
+    assert len(world.spawner.argvs) == spawned and run.current().operational.reason == "identity_changed"
+
+
+def test_admission_refuses_a_launch_whose_component_is_missing(world: World, monkeypatch) -> None:
+    monkeypatch.setattr(control, "COMPONENTS", (*control.COMPONENTS, "not-there.py"))
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    refused(world, request, brief, Refusal.IDENTITY_CHANGED, detail="component.not-there.py")
 
 
 @pytest.mark.parametrize("target,named", [("watcher", "file.watcher"), ("fingerprint", "research.controller"),
@@ -2646,7 +2803,7 @@ def test_an_inventory_that_cannot_be_compared_or_has_lost_entries_holds_review(w
     if how == "missing_reader":
         ports = replace(world.ports, inventory=None)
     elif how == "refused_reader":
-        def credential_store():
+        def credential_store(work=None):
             raise InventoryRefused(InventoryReason.UNREADABLE, "codex-config: the path could not be read")
         ports = replace(world.ports, inventory=credential_store)
     elif how == "file_appeared":
@@ -2825,10 +2982,7 @@ def test_the_command_reader_is_bounded_in_time_and_output_and_reaps_what_it_star
     with pytest.raises(records.Refused) as error:
         control.command_envelope([sys.executable, "-I", str(slow)], tmp_path)()
     assert error.value.reason is Refusal.ACCOUNTING_UNRESOLVED and time.monotonic() - started < 60
-    deadline = time.monotonic() + 30
-    while process_state(int(pidfile.read_text())) is not None and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert process_state(int(pidfile.read_text())) is None  # the replay did not outlive its deadline
+    assert dead(int(pidfile.read_text())) and process_state(int(pidfile.read_text())) is None  # the replay did not outlive its deadline
 
 
 def test_the_default_ports_read_the_inventory_of_the_executable_that_is_qualified(world: World) -> None:
@@ -2859,20 +3013,22 @@ def test_the_default_research_port_decodes_through_the_bench_constructors(world:
 def test_the_run_agent_profile_is_built_by_the_containment_module(world: World) -> None:
     brief = make_brief(world)
     work = world.work / "profile"
-    export, scratch, view, manifest, config = control.build_run_agent(world.binding, brief, world.incumbent, work)
+    export, scratch, view, manifest, config = control.build_run_agent(world.binding, brief, world.incumbent, work,
+                                                                     profile=containment.PROFILE_NAME)
     assert manifest == containment.verify_export(export) and "src/protocol.rs" in manifest and ".git" not in str(list(manifest))
     assert f'"{export}" = "write"' in config and f'"{scratch}" = "write"' in config and f'"{view}" = "read"' in config
     assert 'approval_policy = "never"' in config and "CARGO_BUILD_JOBS" in config and "enabled = false" in config
     assert (view / "brief.json").read_bytes() == records.json_bytes(brief)
     assert not any(part in config for part in ("bench/expected", str(world.repo)))
     with pytest.raises(Exception):
-        control.build_run_agent(world.binding, brief, world.incumbent, work)  # a fresh directory only
+        control.build_run_agent(world.binding, brief, world.incumbent, work, profile=containment.PROFILE_NAME)  # a fresh directory only
 
 
 def test_the_run_agent_directories_are_private_whatever_the_umask(world: World) -> None:
     previous = os.umask(0)
     try:
-        control.build_run_agent(world.binding, make_brief(world), world.incumbent, world.root / "fresh/deep/work")
+        control.build_run_agent(world.binding, make_brief(world), world.incumbent, world.root / "fresh/deep/work",
+                                profile=containment.PROFILE_NAME)
     finally:
         os.umask(previous)
     for name in ("fresh", "fresh/deep", "fresh/deep/work", "fresh/deep/work/scratch", "fresh/deep/work/view", "fresh/deep/work/export"):
@@ -2882,7 +3038,8 @@ def test_the_run_agent_directories_are_private_whatever_the_umask(world: World) 
 @needs_codex
 def test_the_built_profile_qualifies_with_the_installed_codex(world: World) -> None:
     work = world.work / "real"
-    export, scratch, view, manifest, config = control.build_run_agent(world.binding, make_brief(world), world.incumbent, work)
+    export, scratch, view, manifest, config = control.build_run_agent(world.binding, make_brief(world), world.incumbent, work,
+                                                                     profile=containment.PROFILE_NAME)
     observed = containment.qualify_run_agent_config(config, export=export, scratch=scratch,
                                                     protected_probe=world.binding.qualification_probe, codex=shutil.which("codex"))
     assert all(observed.values())
@@ -3105,3 +3262,166 @@ def test_a_registration_that_was_not_new_shows_created_false(world: World) -> No
     assert submit_exact(world, run).accepted
     world.research.registered = True  # research already held the iteration
     assert advance(world, run, 2).detail["registration"]["created"] is False
+
+
+# --- The run session's launch: built and checked before the claim, and the inventory it freezes ----------------------------------
+
+
+def test_admission_builds_and_checks_the_launch_between_the_export_and_the_claim(world: World) -> None:
+    seen: list[tuple[str, bool, bool, bool]] = []
+    real = world.ports.prepare_launch
+    claim = lambda: world.store().claim_path(1).exists()
+
+    def watching(work, config, export):
+        seen.append(("prepare", export.is_dir(), claim(), (work / "launch.json").exists()))
+        plan = real(work, config, export)
+        seen.append(("prepared", export.is_dir(), claim(), (work / "launch.json").exists()))
+        return plan
+
+    def qualify(config, *, export, scratch, protected_probe, codex, home=None, overrides=()):
+        seen.append(("qualify", export.is_dir(), claim(), (control.work_directory(world.binding, request.identity) / "launch.json").exists()))
+        return {"export_writable": True}
+
+    ports = replace(world.ports, prepare_launch=watching, qualify=qualify)
+    request = make_request(world, make_brief(world))
+    result = control.admit(request, make_brief(world), binding=world.binding, ports=ports)
+    assert result.outcome == ACCEPTED
+    assert seen == [("prepare", True, False, False), ("prepared", True, False, True), ("qualify", True, False, True)]
+
+
+def test_the_claim_freezes_the_inventory_of_the_launch_and_records_its_digests(world: World) -> None:
+    run = admitted(world)
+    stored = loaded(run, "inventory.json")
+    labels = {entry["label"]: entry for entry in stored["entries"]}
+    assert {"launch-effective", "launch-plan", "user-rules", "system-rules", "export-project-config",
+            "managed-requirements", "codex-executable", "codex-config", "agents-md"} <= set(labels)
+    assert not {"memories", "skills", "user-skills", "admin-skills"} & set(labels)  # none of these is an input of a session whose catalog is hidden and whose inputs name no skill
+    assert labels["launch-effective"]["kind"] == "value" and labels["user-rules"]["kind"] == "rules"
+    assert loaded(run, "identities.json")["inventory"] == stored["digest"] == control.stored_inventory(run).digest
+    work = control.work_directory(world.binding, run.claim.request_sha256)
+    plan = launch.load_plan(work)
+    evidence = json.loads(world.store().evidence_path(run.claim.evidence_sha256).read_text())
+    assert evidence["launch_sha256"] == plan.digest and evidence["effective_sha256"] == labels["launch-effective"]["digest"]
+    assert evidence["inventory_sha256"] == stored["digest"] and "derived" not in json.dumps(evidence)
+
+
+def test_the_permission_profile_of_a_run_is_named_by_its_request_and_its_paths_by_the_request_directory(world: World) -> None:
+    first = admitted(world, label="a")
+    plan = launch.load_plan(control.work_directory(world.binding, first.claim.request_sha256))
+    assert plan.profile == containment.run_profile_name(first.claim.request_sha256)
+    assert f'default_permissions = "{plan.profile}"' in (control.work_directory(world.binding, first.claim.request_sha256) / "config.toml").read_text()
+    world.research.fingerprints = dict(world.research.fingerprints)
+    stop(world, first)
+    assert close(world, first).accepted
+    world.ledger = make_ledger(first.claim.research_id)
+    second = admitted(world, second_brief(world), label="b", slot=2)
+    other = launch.load_plan(control.work_directory(world.binding, second.claim.request_sha256))
+    assert other.profile != plan.profile and other.export != plan.export
+
+
+def test_a_launch_that_is_refused_spends_no_slot_and_leaves_no_export_behind(world: World) -> None:
+    world.machine.managed_config.parent.mkdir(parents=True)
+    world.machine.managed_config.write_text('approval_policy = "on-request"\n')
+    brief = make_brief(world)
+    result = refused(world, make_request(world, brief), brief, Refusal.SANDBOX_UNQUALIFIED, detail="launch_managed_override")
+    assert "approval_policy" in result.detail and world.research.calls == ["check", "prefetch"]
+    world.machine.managed_config.unlink()
+    assert admit(world, brief)[0].outcome == ACCEPTED
+
+
+def test_policy_the_launch_does_not_evaluate_refuses_admission(world: World) -> None:
+    world.machine.requirements.parent.mkdir(parents=True)
+    world.machine.requirements.write_text("")
+    brief = make_brief(world)
+    refused(world, make_request(world, brief), brief, Refusal.SANDBOX_UNQUALIFIED, detail="launch_requirements_present")
+
+
+def test_a_configuration_that_cannot_be_parsed_refuses_admission_as_an_unreadable_inventory(world: World) -> None:
+    (world.codex_home / "config.toml").write_text('model = "model-x"\n')
+    world.machine.managed_config.parent.mkdir(parents=True)
+    world.machine.managed_config.write_text("not [valid")
+    brief = make_brief(world)
+    refused(world, make_request(world, brief), brief, Refusal.INVENTORY_UNAVAILABLE, detail="inventory_unparseable")
+
+
+def test_admission_without_a_launch_port_refuses_before_it_builds_anything(world: World) -> None:
+    brief = make_brief(world)
+    refused(world, make_request(world, brief), brief, Refusal.INVENTORY_UNAVAILABLE, detail="launch_unavailable",
+            ports=replace(world.ports, prepare_launch=None))
+    assert world.qualified == []
+
+
+@pytest.mark.parametrize("what, reason, detail", [("head", Refusal.SOURCE_MISMATCH, "tracked_changes"),
+                                                   ("pin", Refusal.IDENTITY_CHANGED, "file.watcher")])
+def test_the_checkout_and_pins_are_looked_at_again_after_the_launch_is_built(world: World, what: str, reason: Refusal, detail: str) -> None:
+    real = world.ports.prepare_launch
+
+    def moving(work, config, export):
+        plan = real(work, config, export)
+        if what == "head":
+            (world.repo / "src" / "protocol.rs").write_text("changed while the launch was built\n")
+        else:
+            world.watcher.write_text("changed while the launch was built\n")
+        return plan
+
+    brief = make_brief(world)
+    refused(world, make_request(world, brief), brief, reason, detail=detail, ports=replace(world.ports, prepare_launch=moving))
+
+
+def test_the_early_checks_still_refuse_before_any_export_is_built(world: World) -> None:
+    (world.repo / "src" / "protocol.rs").write_text("changed before admission\n")
+    brief = make_brief(world)
+    refused(world, make_request(world, brief), brief, Refusal.SOURCE_MISMATCH, detail="tracked_changes")
+    assert world.qualified == []
+
+
+RESTRICT = 'prefix_rule(pattern=["cargo"], decision="forbidden")\n'
+
+
+def test_unrelated_churn_in_the_codex_home_does_not_stop_an_advance(world: World) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    (world.codex_home / "memories").mkdir()
+    (world.codex_home / "memories" / "unused.md").write_text("a memory the run does not use\n")
+    (world.codex_home / "skills" / "unused").mkdir(parents=True)  # the catalog is hidden and no input names a skill, so none is an input
+    (world.codex_home / "skills" / "unused" / "SKILL.md").write_text("a skill the run cannot see\n")
+    (world.codex_home / "config.toml").write_text(
+        (world.codex_home / "config.toml").read_text() + '\n[projects."/another/project"]\ntrust_level = "trusted"\n'
+        '\n[mcp_servers.unused]\ncommand = "x"\nenabled = false\n')
+    response = advance(world, run, 2)
+    assert response.accepted and response.reason is None
+
+
+@pytest.mark.parametrize("edit, detail", [
+    (lambda w: (w.codex_home / "AGENTS.md").write_text("changed instructions\n"), "inventory:agents-md"),
+    (lambda w: ((w.codex_home / "rules").mkdir(), (w.codex_home / "rules" / "default.rules").write_text(RESTRICT)), "inventory:user-rules"),
+    (lambda w: (w.codex_home / "config.toml").write_text('model = "model-x"\n[mcp_servers.fresh]\ncommand = "x"\n'), "inventory:launch-effective"),
+    (lambda w: ((w.machine.system_config.parent / "rules").mkdir(parents=True), (w.machine.system_config.parent / "rules" / "x.rules").write_text(RESTRICT)),
+     "inventory:system-rules"),
+])
+def test_drift_in_what_the_session_consumes_stops_the_next_advance_and_names_the_entry(world: World, edit, detail: str) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    edit(world)
+    response = advance(world, run, 2)
+    assert response.reason is Refusal.IDENTITY_CHANGED and detail in response.detail["detail"] and world.spawner.argvs == []
+
+
+@pytest.mark.parametrize("edit, clean, changed", [
+    (lambda w: ((w.codex_home / "memories").mkdir(), (w.codex_home / "memories" / "unused.md").write_text("unused\n")), True, []),
+    (lambda w: ((w.codex_home / "skills" / "s").mkdir(parents=True), (w.codex_home / "skills" / "s" / "SKILL.md").write_text("added\n")), True, []),
+    (lambda w: ((w.codex_home / "rules").mkdir(), (w.codex_home / "rules" / "default.rules").write_text(RESTRICT)), False, ["user-rules"]),
+])
+def test_close_reports_unrelated_churn_as_clean_and_a_changed_rule_as_a_hold(world: World, edit, clean: bool, changed: list[str]) -> None:
+    run, candidate = ready_to_close(world)
+    edit(world)
+    assert close(world, run).accepted
+    record = loaded(run, "close.json")
+    assert record["inventory"]["ok"] is clean and record["review_hold"] is (not clean)
+    assert sorted(record["inventory"]["changed"] + record["inventory"]["appeared"]) == changed
+
+
+def test_the_default_ports_prepare_and_read_the_launch_of_the_binding(world: World) -> None:
+    ports = control.default_ports(world.binding)
+    assert ports.prepare_launch is not None and ports.inventory is not None
+    assert [fact.label for fact in ports.inventory().facts if fact.kind.value == "value"] == []  # the base read has no launch fact

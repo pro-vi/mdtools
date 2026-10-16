@@ -43,6 +43,15 @@ records and stop path `records.py` are checked by `test_control.py` and `test_re
 for the accounting replay, the quota read and the sandbox qualification, and real processes where the
 check is about a process. `test_control_research.py` runs admit, preflight, submit, advance and close
 through `bench/research.py` on the synthetic product of `bench/test_research.py` and starts no provider.
+The launch packet, admission wiring, session start, relay start, close and summary of one qualification run
+(`qualify.py`, with the terminal, session-discovery and relay-start pieces in `launch.py`) are checked by
+`test_qualify.py` and `test_launch.py` with doubles for the terminal, the quota read, the envelope replay and the
+relay process. The run's relay and its client script (`relay.py`, `relay_client.py`) are checked by `test_relay.py`
+against the controller's doubles and, for the lifecycle, the research controller of this checkout; the passive quota
+reader (`quota_reader.py`) is checked by `test_quota_reader.py` against a stub app-server. Three of these tests run
+the installed Codex (0.162.0) offline on a throwaway home: one in `test_launch.py` under a seatbelt profile that denies
+the network, and two in `test_relay.py` through its `sandbox` command. They are skipped when it is not installed. None
+of these tests starts a model session, touches a terminal or opens a credential store.
 
 Native fixture tests require `MDTOOLS_U5_RUNNER` to name the explicit preserved
 executable. `local_test_research_cli_scripted_campaign_and_retention` runs the

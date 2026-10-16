@@ -1,9 +1,11 @@
 """Digest of the nonsecret files and keys that shape a Codex session.
 
-This module is the secret-handling boundary of the research loop. Only listed paths are opened; a credential
-store is refused even when listed, a value under a secret-named key never reaches a hash input, and nothing
-but digests, labels and counts leaves it. File layouts and key names are those of Codex 0.162.0 (tag
-``rust-v0.162.0``).
+This module is the secret-handling boundary of the research loop. Only listed paths are opened (for a rules entry,
+its direct ``*.rules`` files); a credential store is refused even when listed, a value under a secret-named key
+never reaches a hash input, and nothing but digests, labels and counts leaves it. The one exception is
+``read_toml_document``, the only function that hands a whole parsed configuration file to a caller: the caller
+must reduce it to nonsecret settings before it keeps or prints anything. File layouts and key names are those of
+Codex 0.162.0 (tag ``rust-v0.162.0``).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import Iterable, Mapping
 
@@ -30,6 +33,8 @@ from bench.trial_records import require_text
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
 CHUNK_BYTES = 1 << 20
+MAX_RULES_FILES = 256  # chosen: a rules directory holds a few small files
+RULES_EXTENSION = ".rules"
 EXCLUDED = "<excluded>"  # stands in the hashed structure for a value that must not be hashed
 
 
@@ -113,6 +118,8 @@ class InventoryKind(str, Enum):
     EXECUTABLE = "executable"  # hash a program's bytes
     NAMES = "names"  # hash a directory's file names without reading any file
     ABSENT = "absent"  # record whether a path exists, never reading it
+    RULES = "rules"  # hash the names and bytes of the files in a directory that Codex loads as execution-policy rules
+    VALUE = "value"  # a fact the caller computed from nonsecret data, never read from a path
 
 
 class InventoryReason(str, Enum):
@@ -151,6 +158,8 @@ class InventoryEntry:
         require_text(self.label, "inventory label")
         if _LABEL.fullmatch(self.label) is None:
             raise ValueError("an inventory label uses letters, digits and _.:-")
+        if self.kind is InventoryKind.VALUE:
+            raise ValueError("a value fact is computed by the caller, not read from a path: use derived_fact")
         if not self.path.is_absolute():
             raise ValueError("an inventory path must be absolute, so the digest does not depend on the working directory")
         if (self.kind is InventoryKind.KEYS) != bool(self.keys):
@@ -314,8 +323,30 @@ def _executable_digest(entry: InventoryEntry, path: str) -> str:
         return _digest(iter(partial(handle.read, CHUNK_BYTES), b""))
 
 
+def _rules_digest(entry: InventoryEntry, path: str) -> str:
+    """SHA-256 over the names and exact bytes of the files that Codex 0.162.0 loads as execution-policy rules from a directory
+    (``collect_policy_files``, codex-rs/core/src/exec_policy.rs), in name order: its direct children that are regular files, a link
+    not followed, and whose extension is ``rules``. A nested file, another extension or a link is no input of Codex's and none of
+    this one's. A missing directory holds none. A file with a credential-store name is listed by name and never opened."""
+    items: list[list[str]] = []
+    if os.path.exists(path):  # a missing directory holds no file, which is what an empty one holds
+        if not os.path.isdir(path):
+            raise NotADirectoryError(path)
+        try:
+            for name in sorted(os.listdir(path)):
+                full = os.path.join(path, name)
+                if not name.endswith(RULES_EXTENSION) or name == RULES_EXTENSION or not stat.S_ISREG(os.lstat(full).st_mode):
+                    continue
+                if len(items) >= MAX_RULES_FILES:
+                    raise InventoryRefused(InventoryReason.TOO_LARGE, f"{entry.label}: the directory holds too many rules files")
+                items.append([name, "credential-name" if _credential_path(name) else _digest([_read_small(entry, full)])])
+        except OSError:
+            raise InventoryRefused(InventoryReason.UNREADABLE, f"{entry.label}: the directory could not be read") from None
+    return _digest([canonical_json(items).encode()])
+
+
 _DIGESTS = {InventoryKind.FILE: _file_digest, InventoryKind.KEYS: _keys_digest, InventoryKind.NAMES: _names_digest,
-            InventoryKind.EXECUTABLE: _executable_digest}
+            InventoryKind.EXECUTABLE: _executable_digest, InventoryKind.RULES: _rules_digest}
 
 
 def _fact(entry: InventoryEntry) -> InventoryFact:
@@ -330,15 +361,44 @@ def _fact(entry: InventoryEntry) -> InventoryFact:
     return InventoryFact(entry.label, entry.kind, True, digest, entry.keys)
 
 
-def configuration_inventory(entries: Iterable[InventoryEntry]) -> Inventory:
+def read_toml_document(path: Path, label: str) -> dict | None:
+    """A whole TOML configuration file as a table, or ``None`` when it is absent. The caller reduces it to nonsecret
+    settings (``derived_fact`` withholds the rest) and must not keep, print or log it. A credential store is refused, a file over
+    the nonsecret size limit is refused, and a parse failure is raised without the parser's message, which can hold text
+    of the document."""
+    entry = InventoryEntry(label, path, InventoryKind.FILE)
+    try:
+        data = _read_small(entry, _guard(entry))
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise InventoryRefused(InventoryReason.UNREADABLE, f"{label}: the path could not be read") from None
+    if entry.path.suffix.lower() != ".toml":
+        raise InventoryRefused(InventoryReason.UNSUPPORTED_FORMAT, f"{label}: a configuration table is read from a .toml file")
+    return dict(_load_document(entry, data))
+
+
+def derived_fact(label: str, value: object) -> InventoryFact:
+    """A fact over data the caller computed, such as a merged configuration reduced to the settings a launch consumes. The
+    value passes through the same withholding as a read file: text under a secret-named key and every value of an
+    environment-like table become ``EXCLUDED``. Lists, not tuples, so the withholding reaches every table."""
+    require_text(label, "inventory label")
+    if _LABEL.fullmatch(label) is None:
+        raise ValueError("an inventory label uses letters, digits and _.:-")
+    return InventoryFact(label, InventoryKind.VALUE, True, _digest([canonical_json(_hashable(value)).encode()]))
+
+
+def configuration_inventory(entries: Iterable[InventoryEntry], *, derived: Iterable[InventoryFact] = ()) -> Inventory:
     """Digest the allowlisted nonsecret configuration. Only the listed paths and keys are opened; a credential
     store is refused even if listed, a value under a secret-named key is never hashed, and nothing is kept
     beyond digests. Credentials are recognised by key name and by table, so one written into a free-form string
-    under a neutral name (a command line, a URL, instruction text) is hashed as written."""
+    under a neutral name (a command line, a URL, instruction text) is hashed as written. ``derived`` facts come from
+    ``derived_fact`` and join the same sorted roster."""
     roster = tuple(entries)
-    if len({entry.label for entry in roster}) != len(roster):
+    computed = tuple(derived)
+    if len({entry.label for entry in roster} | {fact.label for fact in computed}) != len(roster) + len(computed):
         raise ValueError("inventory entries must have distinct labels")
-    facts = tuple(sorted((_fact(entry) for entry in roster), key=lambda fact: fact.label))
+    facts = tuple(sorted((*(_fact(entry) for entry in roster), *computed), key=lambda fact: fact.label))
     digest = _digest([canonical_json([[fact.label, fact.kind.value, fact.present, fact.digest, list(fact.keys)]
                                       for fact in facts]).encode()])
     return Inventory(facts, digest)
@@ -368,7 +428,8 @@ def run_session_entries(*, codex_home: Path, codex: Path) -> tuple[InventoryEntr
     """The entries every run-session inventory carries, for Codex 0.162.0's layout: the executable that will run,
     the hashed config keys, hooks, the instruction files, the memory and skill file names, and whether a ``.env``
     exists. Add entries for files that a hashed key names by path. The memory and skill entries cover names only,
-    not file contents."""
+    not file contents. This is the inventory taken before a launch plan exists; the claim freezes the inventory of
+    ``launch.Launcher.inventory``, which reads what that plan consumes."""
     home = Path(codex_home)
     return (
         InventoryEntry("codex-executable", Path(codex), InventoryKind.EXECUTABLE),

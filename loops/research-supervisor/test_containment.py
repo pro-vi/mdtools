@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO))
 
 import containment  # noqa: E402
 from bench.candidate_sandbox import Reason, SandboxRefused  # noqa: E402
+from bench.command_policy import tomllib  # noqa: E402
 
 GOLD = "GOLD-ANSWER-7d3f91"
 CARGO = Path.home() / ".cargo/bin/cargo"
@@ -163,7 +164,8 @@ def agent(world: World) -> dict:
     environment = {"PATH": f"{toolchain_bin}:/usr/bin:/bin", "TMPDIR": str(scratch), "HOME": str(scratch), "LC_ALL": "C",
                    "CARGO_HOME": str(Path.home() / ".cargo"), "CARGO_TARGET_DIR": str(scratch / "target"), "CARGO_BUILD_JOBS": "1"}
     config = containment.run_agent_config(export=world.export, scratch=scratch, runtime=runtime,
-                                          protected=(world.original, world.receipts), environment=environment)
+                                          protected=(world.original, world.receipts), environment=environment,
+                                          profile=containment.PROFILE_NAME)
     return {"scratch": scratch, "config": config, "runtime": runtime}
 
 
@@ -189,8 +191,8 @@ def test_codex_config_is_restricted_not_workspace_write(world: World, agent: dic
 ], ids=["nested", "shared-temp", "allowance-inside-protected", "runtime-contains-protected"])
 def test_codex_config_refuses_overlapping_or_shared_locations(world: World, agent: dict, build) -> None:
     with pytest.raises(SandboxRefused) as caught:
-        containment.run_agent_config(**build(world, agent))
-    assert caught.value.reason is Reason.POLICY_INVALID
+        containment.run_agent_config(**build(world, agent), environment={"PATH": "/usr/bin"}, profile=containment.PROFILE_NAME)
+    assert caught.value.reason is Reason.POLICY_INVALID and "environment" not in str(caught.value)  # refused for the location it names
 
 
 def qualify(world: World, agent: dict, config: str | None = None) -> dict:
@@ -264,3 +266,67 @@ def test_a_directory_that_only_leads_to_the_allowlist_is_a_directory_not_a_file(
     containment.check_product_path("bench/inputs", directory=True)
     with pytest.raises(SandboxRefused):
         containment.check_product_path("bench/expected", directory=True)
+
+
+def test_the_generated_configuration_turns_notify_memory_and_the_inherited_environment_off(world: World, agent: dict) -> None:
+    parsed = tomllib.loads(agent["config"])
+    assert parsed["notify"] == [] and parsed["features"]["memories"] is False and parsed["features"]["hooks"] is False
+    assert parsed["memories"] == {"generate_memories": False, "use_memories": False, "dedicated_tools": False}
+    policy = parsed["shell_environment_policy"]
+    assert policy["inherit"] == "none" and policy["experimental_use_profile"] is False
+    assert policy["include_only"] and policy["include_only"] == sorted(policy["set"])  # include_only runs after every layer's set
+
+
+def test_the_generated_configuration_ends_the_walk_up_to_the_ancestors_and_hides_the_skills_catalog(world: World, agent: dict) -> None:
+    """With no root markers Codex 0.162.0 looks for project configuration, instruction files and skills in the working directory only,
+    and with the catalog and the bundled skills off no skill is listed to the model. That is not a disable of every skill: a host
+    skill that a message names as ``$name`` is still loaded, which ``mention_token`` keeps out of the run's inputs."""
+    parsed = tomllib.loads(agent["config"])
+    assert parsed["project_root_markers"] == []
+    assert parsed["skills"] == {"include_instructions": False, "bundled": {"enabled": False}}
+
+
+@pytest.mark.parametrize("text", ["$user-skill", "use $skill now", "/work/$user-skill/export", "[$user-skill](skill:///x/SKILL.md)",
+                                  "$a", "$Z", "$9", "$_x", "$-x", "$a:b", "path/$user-skill", "x$y", "$HOME", "$$a"])
+def test_a_token_codex_reads_as_a_skill_mention_is_found_wherever_it_stands(text: str) -> None:
+    assert containment.mention_token(text)
+
+
+@pytest.mark.parametrize("text", ["", "plain text", "$", "cost $ 5", "$(id)", "$/x", "$.", "$ x", "a$", "$$", "${x}", "$@", "$é", "$\n",
+                                  "/work/ab/export", "[link](skill:///x)"])
+def test_text_with_no_dollar_name_is_not_a_skill_mention(text: str) -> None:
+    assert not containment.mention_token(text)
+
+
+@pytest.mark.parametrize("environment, profile", [
+    *((environment, containment.PROFILE_NAME)  # the environment must name plain variables, and at least one
+      for environment in (None, {}, {"A*": "1"}, {"a b": "1"}, {"": "x"}, {"1A": "x"}, {"A?": "x"}, {"OK": "1", "B-C": "2"})),
+    *(({"PATH": "/usr/bin"}, profile)  # the profile is a plain name
+      for profile in ("", ":workspace", "has space", "a.b", "x" * 65, "run\nagent", "-leading"))])
+def test_a_configuration_needs_an_environment_of_plain_variables_and_a_plain_profile_name(
+        world: World, agent: dict, environment, profile: str) -> None:
+    with pytest.raises(SandboxRefused) as caught:
+        containment.run_agent_config(export=world.export, scratch=agent["scratch"], environment=environment, profile=profile)
+    assert caught.value.reason is Reason.POLICY_INVALID
+
+
+def test_the_configuration_selects_the_profile_it_defines_and_no_other(world: World, agent: dict) -> None:
+    name = containment.run_profile_name("a" * 64)
+    config = containment.run_agent_config(export=world.export, scratch=agent["scratch"], runtime=agent["runtime"],
+                                          protected=(world.original,), environment={"PATH": "/usr/bin"}, profile=name)
+    parsed = tomllib.loads(config)
+    assert containment.selected_profile(config) == name and list(parsed["permissions"]) == [name]
+    assert containment.selected_profile(agent["config"]) == containment.PROFILE_NAME
+    for broken in (config.replace(f'default_permissions = "{name}"', 'default_permissions = "other"'),
+                   config.replace(f'default_permissions = "{name}"\n', ""), "not [toml"):
+        with pytest.raises(SandboxRefused) as caught:
+            containment.selected_profile(broken)
+        assert caught.value.reason is Reason.POLICY_INVALID
+
+
+@needs_codex
+def test_codex_enforces_a_request_specific_profile_name_without_a_model(world: World, agent: dict) -> None:
+    config = agent["config"].replace(containment.PROFILE_NAME, containment.run_profile_name("b" * 64))
+    assert containment.run_profile_name("b" * 64) in config and containment.PROFILE_NAME + '"' not in config
+    observed = qualify(world, agent, config)
+    assert all(observed.values()), observed

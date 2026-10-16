@@ -97,14 +97,25 @@ def identity_of(process: subprocess.Popen) -> ProcessIdentity:
     return process_state(process.pid).identity
 
 
+def alive(pid: int) -> bool:
+    """Whether the process runs: one that has ended and is not yet reaped, or is gone, does not."""
+    state = process_state(pid)
+    return state is not None and state.status != records.SZOMB
+
+
 def dead(pid: int, seconds: float = 30) -> bool:
+    """Wait for the process to end, and say whether it had when ``seconds`` were up."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        state = process_state(pid)
-        if state is None or state.status == records.SZOMB:
+        if not alive(pid):
             return True
         time.sleep(0.05)
     return False
+
+
+def test_the_open_outcomes_are_those_of_a_run_whose_session_may_still_act() -> None:
+    assert records.OPEN_OUTCOMES == (Outcome.AWAITING_GOAL, Outcome.AWAITING_PREFLIGHT, Outcome.ACTIVE)
+    assert set(Outcome) - set(records.OPEN_OUTCOMES) == {Outcome.REFUSED_BEFORE_START, Outcome.STOPPED, Outcome.CLOSED}
 
 
 def test_the_outcome_vocabulary_is_closed_and_decoded_strictly() -> None:
@@ -225,6 +236,47 @@ def test_a_streamed_record_is_checked_and_a_short_stream_leaves_nothing(tmp_path
     with pytest.raises(OSError):
         records.write_once(tmp_path / "archive/other.bin", broken())
     assert not (tmp_path / "archive/other.bin").exists() and [item.name for item in path.parent.iterdir()] == ["stream.bin"]
+
+
+def test_a_replaced_file_is_whole_old_or_new_reaches_the_disk_and_leaves_nothing_beside_it(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "state.json"
+    previous = os.umask(0)
+    try:
+        records.replace_file(path, b"one\n")
+        assert path.read_bytes() == b"one\n" and stat.S_IMODE(path.stat().st_mode) == 0o644
+        synced: list[Path] = []
+        monkeypatch.setattr(records, "fsync_directory", lambda directory: synced.append(directory))
+        records.replace_file(path, b"two\n", mode=0o600)  # the new bytes replace the old whole; the mode is the one given to the new file
+        assert path.read_bytes() == b"two\n" and stat.S_IMODE(path.stat().st_mode) == 0o600 and synced == [tmp_path]
+    finally:
+        os.umask(previous)
+    assert [item.name for item in tmp_path.iterdir()] == ["state.json"]
+
+
+def test_a_file_is_opened_for_reading_only_when_it_is_a_regular_file_reached_without_a_link(tmp_path: Path) -> None:
+    (tmp_path / "file").write_bytes(b"x")
+    (tmp_path / "link").symlink_to(tmp_path / "file")
+    (tmp_path / "directory").mkdir()
+    os.mkfifo(tmp_path / "pipe")
+    descriptor, info = records.open_regular(tmp_path / "file")
+    try:
+        assert os.read(descriptor, 10) == b"x" and info.st_size == 1
+    finally:
+        os.close(descriptor)
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        descriptor, _ = records.open_regular("file", dir_fd=directory)  # a name in a directory the caller holds
+        os.close(descriptor)
+        for refused in ("directory", "pipe"):  # a pipe is not waited for
+            with pytest.raises(records.NotRegularFile):
+                records.open_regular(refused, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with pytest.raises(OSError) as linked:
+        records.open_regular(tmp_path / "link")
+    assert not isinstance(linked.value, records.NotRegularFile)  # the open itself refuses a link
+    with pytest.raises(FileNotFoundError):
+        records.open_regular(tmp_path / "absent")
 
 
 def test_a_record_reaches_the_disk_before_it_is_reported(tmp_path: Path, monkeypatch) -> None:

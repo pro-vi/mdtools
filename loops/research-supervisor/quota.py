@@ -24,7 +24,8 @@ from bench.trial_records import require_quantity, require_text
 
 RATE_LIMITS_METHOD = "account/rateLimits/read"
 # Parameters of a passive read as of Codex 0.162.0: no automatic reserve fallback (``supportsLunaReserve``) and
-# no separate reset-credit lookup. Wrap in ``dict()`` to serialise; sending the request needs separate authority.
+# no separate reset-credit lookup. Wrap in ``dict()`` to serialise. This module sends nothing; ``quota_reader.py`` sends
+# the request, under the standing authority of the launch it belongs to, and nowhere else.
 RATE_LIMITS_PARAMS = MappingProxyType({"supportsLunaReserve": False, "excludeResetCreditDetails": True})
 # As of Codex 0.162.0 the backend's base limit is the "codex" bucket and ``ordinaryUsageAllowed`` is that
 # limit's permission. The response carries no permission for any additional bucket, so only this one is admitted.

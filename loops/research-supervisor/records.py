@@ -22,6 +22,7 @@ import math
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -178,30 +179,68 @@ class Written:
     sha256: str
 
 
+def _temporary_beside(path: Path) -> Path:
+    return path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+
+
+def _write_temporary(temporary: Path, chunks: Iterable[bytes], mode: int) -> str:
+    """Write ``chunks`` to the new file ``temporary`` and flush them to disk; returns the SHA-256 of what was written."""
+    hasher = hashlib.sha256()
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as handle:
+        for chunk in chunks:
+            hasher.update(chunk)
+            handle.write(chunk)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return hasher.hexdigest()
+
+
 def write_once(path: Path, content: bytes | Iterable[bytes], *, mode: int = 0o600) -> Written:
     """Create ``path`` whole, atomically and durably; identical content already there is a success and different content a
     refusal. ``content`` may be a stream of chunks, so a large file is never held in memory."""
     chunks = (content,) if isinstance(content, bytes) else content
     private_directory(path.parent)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
-    hasher = hashlib.sha256()
+    temporary = _temporary_beside(path)
     try:
-        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as handle:
-            for chunk in chunks:
-                hasher.update(chunk)
-                handle.write(chunk)
-            handle.flush()
-            os.fsync(handle.fileno())
+        written = _write_temporary(temporary, chunks, mode)
         try:
             os.link(temporary, path)
         except FileExistsError:
-            if sha256_file(path) != hasher.hexdigest():
+            if sha256_file(path) != written:
                 raise RecordIntegrityError("conflicting immutable record") from None
-            return Written(False, hasher.hexdigest())
+            return Written(False, written)
     finally:
         temporary.unlink(missing_ok=True)
     fsync_directory(path.parent)
-    return Written(True, hasher.hexdigest())
+    return Written(True, written)
+
+
+def replace_file(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    """Put ``data`` at ``path`` whole and durably, replacing what is there: a reader holds the old file or the new one."""
+    temporary = _temporary_beside(path)
+    try:
+        _write_temporary(temporary, (data,), mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    fsync_directory(path.parent)
+
+
+class NotRegularFile(OSError):
+    """``open_regular`` opened something that is not a regular file."""
+
+
+def open_regular(path: str | Path, *, dir_fd: int | None = None) -> tuple[int, os.stat_result]:
+    """Open ``path`` (or the name ``path`` in the directory ``dir_fd``) for reading, without following a link, without blocking on a
+    pipe and without leaving the descriptor to a child process; returns the descriptor and its status. A pipe, socket, directory
+    or device is refused with ``NotRegularFile`` (the descriptor is closed); a link, or a path that cannot be opened, with the
+    ``OSError`` of ``open``. The caller closes the descriptor."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(descriptor)
+        raise NotRegularFile(f"{path}: not a regular file")
+    return descriptor, info
 
 
 def read_checked(path: Path) -> bytes:
@@ -268,6 +307,9 @@ class Outcome(str, Enum):
     STOPPED = "stopped"
     CLOSED = "closed"
 
+
+# The outcomes of a run that has been admitted and is not over: its session may still act.
+OPEN_OUTCOMES = (Outcome.AWAITING_GOAL, Outcome.AWAITING_PREFLIGHT, Outcome.ACTIVE)
 
 TRANSITIONS: Mapping[Outcome | None, set[Outcome]] = {
     None: {Outcome.AWAITING_GOAL, Outcome.STOPPED},

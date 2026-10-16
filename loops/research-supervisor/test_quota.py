@@ -23,18 +23,23 @@ ROUTE = QuotaRoute(route_id="route-a", account_id="account-1", window_minutes=10
 
 
 def snapshot(bucket: str = "codex", *, primary: tuple[int, int] | None = (40, NOW + 3600),
-             secondary: tuple[int, int] | None = (30, NOW + 86_400), reached: str | None = None) -> dict:
+             secondary: tuple[int, int] | None = (30, NOW + 86_400), reached: str | None = None, sentinel: str | None = None) -> dict:
+    """One bucket as the server sends it. With ``sentinel`` every text the decoder never reads is that sentinel, so that any output
+    that carried one would show it."""
     def window(item: tuple[int, int] | None, minutes: int):
         return None if item is None else {"usedPercent": item[0], "windowDurationMins": minutes, "resetsAt": item[1]}
-    return {"limitId": bucket, "limitName": None, "normalModelSlug": None, "primary": window(primary, 300),
-            "secondary": window(secondary, 10080), "credits": {"hasCredits": True, "unlimited": False, "balance": None},
-            "individualLimit": None, "spendControlReached": None, "planType": "pro", "rateLimitReachedType": reached}
+    return {"limitId": bucket, "limitName": sentinel, "normalModelSlug": sentinel, "primary": window(primary, 300),
+            "secondary": window(secondary, 10080), "credits": {"hasCredits": True, "unlimited": False, "balance": sentinel},
+            "individualLimit": None, "spendControlReached": None, "planType": "pro" if sentinel is None else sentinel,
+            "rateLimitReachedType": reached}
 
 
-def read_response(*, allowed: bool | None = True, account: str | None = "account-1", main: dict | None = None) -> dict:
-    main = main or snapshot()
+def read_response(*, allowed: bool | None = True, account: str | None = "account-1", main: dict | None = None,
+                  sentinel: str | None = None) -> dict:
+    main = main or snapshot(sentinel=sentinel)
     return {"ordinaryUsageAllowed": allowed, "rateLimits": main,
-            "rateLimitsByLimitId": {main["limitId"]: main, "codex_other": snapshot("codex_other", primary=(5, NOW + 60), secondary=None)},
+            "rateLimitsByLimitId": {main["limitId"]: main,
+                                    "codex_other": snapshot("codex_other", primary=(5, NOW + 60), secondary=None, sentinel=sentinel)},
             "rateLimitResetCredits": {"availableCount": 0, "credits": None}, "accountId": account,
             "rateLimitUpsell": {"banner": SECRET}}
 

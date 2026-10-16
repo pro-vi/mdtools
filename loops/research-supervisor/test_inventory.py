@@ -8,6 +8,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -594,7 +595,7 @@ def test_a_fault_in_the_callers_entries_is_a_plain_value_error(tmp_path):
 
 def test_the_kinds_are_a_string_enum():
     assert InventoryKind("file") is FILE and FILE == "file"
-    assert [kind.value for kind in InventoryKind] == ["file", "keys", "executable", "names", "absent"]
+    assert [kind.value for kind in InventoryKind] == ["file", "keys", "executable", "names", "absent", "rules", "value"]
 
 
 def test_the_inventory_projection_holds_labels_kinds_and_digests_only(home):
@@ -605,3 +606,147 @@ def test_the_inventory_projection_holds_labels_kinds_and_digests_only(home):
     assert set(projection) == {"digest", "entries"}
     assert all(set(item) == {"label", "kind", "present", "digest", "keys"} for item in projection["entries"])
     assert str(home) not in json.dumps(projection)
+
+
+# --- Rules directories, derived facts and whole configuration tables ----------------------------------------------------------
+
+RULES, VALUE = InventoryKind.RULES, InventoryKind.VALUE
+
+
+def rules_digest(root: Path) -> str:
+    return inventory.configuration_inventory([InventoryEntry("rules", root, RULES)]).facts[0].digest
+
+
+def test_a_rules_digest_covers_the_names_and_bytes_of_the_direct_rules_files(tmp_path):
+    root = tmp_path / "rules"
+    root.mkdir()
+    (root / "default.rules").write_text('prefix_rule(pattern=["a"], decision="allow")\n')
+    first = rules_digest(root)
+    assert first == rules_digest(root)
+    (root / "default.rules").write_text('prefix_rule(pattern=["a"], decision="forbidden")\n')
+    second = rules_digest(root)
+    (root / "default.rules").rename(root / "other.rules")
+    third = rules_digest(root)
+    (root / "extra.rules").write_text("x")
+    assert len({first, second, third, rules_digest(root)}) == 4
+
+
+def test_a_rules_entry_has_no_way_to_leave_a_name_out(tmp_path):
+    with pytest.raises(TypeError):
+        InventoryEntry("t", tmp_path, RULES, skip=("default.rules",))
+
+
+def test_only_a_file_codex_loads_as_a_rules_file_is_an_input(tmp_path):
+    """Codex 0.162.0 loads the direct children of ``rules/`` that are regular files (a link is not one) with the extension ``rules``."""
+    root = tmp_path / "rules"
+    root.mkdir()
+    (root / "default.rules").write_text("one")
+    before = rules_digest(root)
+    for name in ("notes.txt", "default.rules.bak", "UPPER.RULES", ".rules", ".DS_Store", "rules"):
+        (root / name).write_text("x")
+    (root / "nested").mkdir()
+    (root / "nested" / "deep.rules").write_text("x")
+    (root / "directory.rules").mkdir()
+    (root / "link.rules").symlink_to(root / "default.rules")
+    (root / "dangling.rules").symlink_to(tmp_path / "gone")
+    assert rules_digest(root) == before
+    (root / "default.rules").write_text("two")
+    assert rules_digest(root) != before
+
+
+def test_a_rules_directory_that_is_missing_holds_what_an_empty_one_holds_and_one_that_is_a_file_is_unreadable(tmp_path):
+    missing = inventory.configuration_inventory([InventoryEntry("rules", tmp_path / "none", RULES)]).facts[0]
+    (tmp_path / "empty").mkdir()
+    empty = inventory.configuration_inventory([InventoryEntry("rules", tmp_path / "empty", RULES)]).facts[0]
+    assert missing == empty and missing.present and missing.digest is not None
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(InventoryRefused) as caught:
+        rules_digest(tmp_path / "file")
+    assert caught.value.reason is InventoryReason.UNREADABLE
+
+
+def test_a_rules_file_with_a_credential_store_name_is_listed_by_name_and_never_opened(tmp_path, monkeypatch):
+    root = tmp_path / "rules"
+    root.mkdir()
+    (root / "ok.rules").write_text("fine\n")
+    (root / ".env.rules").write_text(SECRET)
+    opened: list[str] = []
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda path, *args, **kwargs: (opened.append(str(path)), real_open(path, *args, **kwargs))[1])
+    first = rules_digest(root)
+    monkeypatch.undo()
+    assert not any(path.endswith(".env.rules") for path in opened)
+    (root / ".env.rules").write_text("another secret")
+    assert rules_digest(root) == first  # the name is an input; the bytes are not
+    (root / ".env.rules").unlink()
+    assert rules_digest(root) != first
+
+
+def test_a_rules_directory_over_its_bounds_is_refused(tmp_path, monkeypatch):
+    root = tmp_path / "rules"
+    root.mkdir()
+    for index in range(3):
+        (root / f"f{index}.rules").write_text("x")
+    monkeypatch.setattr(inventory, "MAX_RULES_FILES", 2)
+    with pytest.raises(InventoryRefused) as many:
+        rules_digest(root)
+    assert many.value.reason is InventoryReason.TOO_LARGE
+    monkeypatch.setattr(inventory, "MAX_RULES_FILES", 10)
+    monkeypatch.setattr(inventory, "MAX_FILE_BYTES", 5)
+    (root / "big.rules").write_text("x" * 10)
+    with pytest.raises(InventoryRefused) as big:
+        rules_digest(root)
+    assert big.value.reason is InventoryReason.TOO_LARGE
+
+
+def test_a_derived_fact_withholds_secret_values_and_joins_the_sorted_roster(tmp_path):
+    value = {"servers": {"a": True}, "api_key": SECRET, "set": {"PATH": SECRET}, "nested": [{"token": SECRET, "n": 3}]}
+    fact = inventory.derived_fact("effective", value)
+    assert fact.kind is VALUE and fact.present and fact.keys == ()
+    seen: list[bytes] = []
+    real = inventory._digest
+    inventory._digest = lambda chunks: real([seen.append(chunk) or chunk for chunk in chunks])
+    try:
+        again = inventory.derived_fact("effective", value)
+    finally:
+        inventory._digest = real
+    assert again == fact and not any(SECRET.encode() in chunk for chunk in seen)
+    assert inventory.derived_fact("effective", {**value, "api_key": "other"}) == fact  # a withheld value is not an input
+    assert inventory.derived_fact("effective", {**value, "servers": {"a": False}}) != fact
+    (tmp_path / "AGENTS.md").write_text("x")
+    result = inventory.configuration_inventory([InventoryEntry("z", tmp_path / "AGENTS.md", FILE)], derived=[fact])
+    assert [item.label for item in result.facts] == ["effective", "z"] and SECRET not in json.dumps(result.projection())
+
+
+def test_derived_labels_are_distinct_from_entries_and_a_value_is_not_an_entry(tmp_path):
+    fact = inventory.derived_fact("same", {"a": 1})
+    with pytest.raises(ValueError):
+        inventory.configuration_inventory([InventoryEntry("same", tmp_path / "a", ABSENT)], derived=[fact])
+    with pytest.raises(ValueError):
+        inventory.configuration_inventory([], derived=[fact, fact])
+    with pytest.raises(ValueError):
+        InventoryEntry("v", tmp_path / "a", VALUE)
+    with pytest.raises(ValueError):
+        inventory.derived_fact("bad label", {})
+
+
+def test_a_whole_configuration_table_is_read_without_its_text_leaking_and_a_credential_store_is_refused(tmp_path):
+    assert inventory.read_toml_document(tmp_path / "absent.toml", "x") is None
+    (tmp_path / "config.toml").write_text(f'model = "m"\n[a]\nb = "{SECRET}"\n')
+    assert inventory.read_toml_document(tmp_path / "config.toml", "x") == {"model": "m", "a": {"b": SECRET}}
+    (tmp_path / "bad.toml").write_text(f'key = "{SECRET}\n')
+    with pytest.raises(InventoryRefused) as bad:
+        inventory.read_toml_document(tmp_path / "bad.toml", "x")
+    assert bad.value.reason is InventoryReason.UNPARSEABLE and SECRET not in str(bad.value)
+    (tmp_path / "auth.json").write_text("{}")
+    with pytest.raises(InventoryRefused) as credential:
+        inventory.read_toml_document(tmp_path / "auth.json", "x")
+    assert credential.value.reason is InventoryReason.CREDENTIAL_PATH
+    (tmp_path / "notes.json").write_text("{}")
+    with pytest.raises(InventoryRefused) as wrong_format:
+        inventory.read_toml_document(tmp_path / "notes.json", "x")
+    assert wrong_format.value.reason is InventoryReason.UNSUPPORTED_FORMAT
+    (tmp_path / "huge.toml").write_text("x" * (inventory.MAX_FILE_BYTES + 1))
+    with pytest.raises(InventoryRefused) as huge:
+        inventory.read_toml_document(tmp_path / "huge.toml", "x")
+    assert huge.value.reason is InventoryReason.TOO_LARGE

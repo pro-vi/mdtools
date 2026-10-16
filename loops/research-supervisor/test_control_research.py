@@ -25,6 +25,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 
 import control  # noqa: E402
+import launch  # noqa: E402
 import records  # noqa: E402
 import usage  # noqa: E402
 from bench import harness, research  # noqa: E402
@@ -35,6 +36,7 @@ from bench.test_research_continuation import (  # noqa: E402
 from bench.trial_records import record_dict  # noqa: E402
 from quota import QuotaBucket, QuotaObservation, QuotaWindow  # noqa: E402
 from records import Outcome, Refusal, Scientific  # noqa: E402
+from test_control import machine_ports  # noqa: E402
 
 NOW = 1_800_000_000.0
 CANDIDATE_FILE = "src/data.rs"
@@ -99,9 +101,10 @@ class Case:
         bucket = QuotaBucket("codex", (window,), None)
         self.observation = QuotaObservation("account-1", "route-a", NOW - 30, NOW - 29, True, "codex", (bucket,))
         self.advanced: list[dict[str, object]] = []
+        machine = launch.Machine.rooted(self.root / "machine")
         self.ports = control.Ports(
             research=control.BenchResearch(), envelope=lambda: self.ledger, quota=lambda route: self.observation,
-            inventory=control.session_inventory(self.binding), qualify=lambda *a, **k: {"export_writable": True},
+            **machine_ports(self.binding, machine), qualify=lambda *a, **k: {"export_writable": True},
             popen=self.advance_in_process, clock=lambda: NOW)
 
     def advance_in_process(self, argv, *, cwd, env, stdout, stderr):

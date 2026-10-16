@@ -37,18 +37,19 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import containment
+import launch
 import usage
 from bench import harness, research, stats
 from bench.candidate_sandbox import SandboxRefused, discard
 from bench.claude_shell import ContainmentError, ProcessIdentity, ProcessState, process_state
 from bench.manifest import CORPUS_PATHS, canonical_json, sha256_file, sha256_text
 from bench.process_lifecycle import PhaseTimings, capture_command, stop_and_reap, wait_for_exit
-from bench.trial_records import SCHEMA, RecordIntegrityError, decode_record_json
+from bench.trial_records import SCHEMA, RecordIntegrityError, decode_record_json, require_text
 from inventory import (Inventory, InventoryFact, InventoryKind, InventoryRefused, compare_inventories, configuration_inventory,
                        run_session_entries)
 from quota import CLOCK_SKEW_SECONDS, QuotaDecision, QuotaObservation, QuotaReason, QuotaRoute, quota_admission
 from records import (
-    Accounting, Chain, Claim, Continuation, MAX_DETAIL_IDENTIFIERS, Operational, Outcome, OwnedRecord, Record, Refusal, Refused,
+    Accounting, Chain, Claim, Continuation, MAX_DETAIL_IDENTIFIERS, OPEN_OUTCOMES, Operational, Outcome, OwnedRecord, Record, Refusal, Refused,
     Response, Run, Scientific, STOP_REASONS, STUDY_SLOTS, Store, StopReceipt, Submission, UNAVAILABLE, bytes_digest, choice,
     decline, digest, end_owned_work, finish_stop, hex_digest, integer, is_live, json_bytes, jsonable, load, lock_held, lock_or_none,
     make, nested, optional, private_directory, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
@@ -87,10 +88,28 @@ PROTECTED_PRODUCT_PATHS = (*research.PRODUCT_PATHS, *CORPUS_PATHS)
 # environment never reaches a child, and the usage-log path never does either.
 CHILD_ENVIRONMENT = ("PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR")
 _SAFE_PATH = re.compile(r"[A-Za-z0-9_.\-/]+")
-_SAFE_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,100}")
+SAFE_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,100}")
 _SAFE_TEST = re.compile(r"[A-Za-z0-9_.:/\-]{1,200}")
 _GIT_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "HOME": os.devnull}
+
+
+# The programs that carry out a launch: the controller and every module it imports, the relay and its client, and the qualification
+# commands that start them. A run is judged by the bytes of all of them, so a change to any one after admission ends the run.
+COMPONENTS = ("control.py", "records.py", "containment.py", "inventory.py", "launch.py", "quota.py", "quota_reader.py", "usage.py",
+              "relay.py", "relay_client.py", "qualify.py")
+ABSENT = "absent"
+
+
+def _digest_or_absent(path: Path) -> str:
+    """The SHA-256 of the file at ``path``, or ``ABSENT`` when it is not a file."""
+    return sha256_file(path) if path.is_file() else ABSENT
+
+
+def component_digests() -> dict[str, str]:
+    """The SHA-256 of each launch component beside this file, or ``ABSENT`` for one that is not a file."""
+    here = Path(__file__).resolve().parent
+    return {name: _digest_or_absent(here / name) for name in COMPONENTS}
 
 
 def child_environment(source: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -105,7 +124,7 @@ def _number(value: object, what: str) -> Decimal:
     return Decimal(str(value))
 
 
-def _decimal(value: object) -> Decimal:
+def amount(value: object) -> Decimal:
     return Decimal(text(value, "amount", limit=64))
 
 
@@ -337,7 +356,7 @@ class RoleBinding:
         text(self.effort, "effort", limit=50)
 
 
-def _pins(raw: object) -> dict[str, PinnedFile]:
+def pins(raw: object) -> dict[str, PinnedFile]:
     if type(raw) is not dict:
         raise RecordIntegrityError("pinned files must be a mapping")
     return {name: make(PinnedFile, pin, "pinned file") for name, pin in raw.items()}
@@ -383,7 +402,7 @@ class Binding:
                      *self.runtime_roots, *self.protected_paths):
             if not Path(path).is_absolute():
                 raise RecordIntegrityError("binding paths must be absolute")
-        if type(self.study_id) is not str or not _SAFE_NAME.fullmatch(self.study_id):
+        if type(self.study_id) is not str or not SAFE_NAME.fullmatch(self.study_id):
             raise RecordIntegrityError("study id must be a plain name")
         text(self.envelope_id, "envelope id", limit=200)
         hex_digest(self.policy_sha256, "policy digest")
@@ -413,7 +432,7 @@ class Binding:
     @classmethod
     def from_dict(cls, raw: object) -> Binding:
         return make(cls, raw, "binding", repository=Path, state_root=Path, work_root=Path, runs_root=Path,
-                    minimum_remaining_usd=_decimal, per_run_max_usd=_decimal, pinned_files=_pins, role=nested(RoleBinding, "role"),
+                    minimum_remaining_usd=amount, per_run_max_usd=amount, pinned_files=pins, role=nested(RoleBinding, "role"),
                     codex_home=Path, runtime_roots=sequence(Path), protected_paths=sequence(Path), qualification_probe=Path,
                     agent_environment=dict, envelope_command=sequence())
 
@@ -565,6 +584,29 @@ class RunRecords:
     grant: object
 
 
+QUALIFICATION_RECEIPT = "qualification"  # the name the relay gives the qualification answer under ``detail``
+# Every receipt a response can carry under ``detail``. Each is shown once, by the call that earned it, and no repeat shows one.
+RECEIPT_NAMES = (research.REGISTRATION, research.TERMINAL, QUALIFICATION_RECEIPT)
+
+
+def _running_sessions(payload: Record) -> Iterator[int]:
+    """The session ids that the output of an ``exec`` call shows for a process still running: a text block that is a unified-exec
+    result naming a ``session_id`` and no ``exit_code`` (as of Codex 0.162.0, ``ExecCommandToolOutput``, ``code_mode_result``), where
+    the id is one a poll program can name (``launch.poll_program``). The proof's output parser (``_native_execution_outputs``) takes
+    finished results only, which is the one fact this reads that it drops."""
+    blocks = payload.get("output")
+    for block in blocks if type(blocks) is list else ():
+        if type(block) is not dict or block.get("type") != "input_text" or type(block.get("text")) is not str:
+            continue
+        try:
+            captured = decode_record_json(block["text"])
+        except ValueError:
+            continue
+        session = captured.get("session_id") if type(captured) is dict and "exit_code" not in captured else None
+        if type(session) is int and 0 <= session <= launch.MAX_SESSION_NUMBER:
+            yield session
+
+
 class BenchResearch:
     """The research controller of this checkout, ``bench/research.py``."""
 
@@ -624,6 +666,85 @@ class BenchResearch:
         # One attempt per call, so the controller can recheck identities before every spawn.
         return [interpreter, "-I", str(research.__file__), "advance", str(records.output_root), "--grant", str(grant),
                 "--goal-reading", str(goal_reading), "--stop-after", "1"]
+
+    def native_turn(self, records: RunRecords, start: Record) -> tuple[str, bool] | None:
+        """The turn the run's rollout is in now and whether it is an active automatic Goal turn, read from the saved preflight-start
+        boundary with the observer the continuation proof uses (``verify_continuation``), so forbidden input, an aborted turn or a
+        changed Goal raise ``RecordIntegrityError`` exactly where the proof would. None when the rollout shows no turn after the
+        boundary."""
+        last = None
+        for _, _, turn, active in self._turn_records(records, start):
+            last = (turn, active)
+        return last
+
+    @staticmethod
+    def _turn_records(records: RunRecords, start: Record) -> Iterator[tuple[Record, object, str, bool]]:
+        """The proof's own walk over the rollout from the saved preflight-start boundary (``_native_continuation_records``): each
+        record with the turn it is in and whether that turn is an active automatic Goal turn."""
+        context = start["context"]
+        return research._native_continuation_records(context, records.research_id, research.complete_trace_size(Path(context["trace_path"])))
+
+    @classmethod
+    def _exec_outputs(cls, records: RunRecords, start: Record) -> Iterator[tuple[str, str, Record]]:
+        """Each output of an ``exec`` call that began in an active automatic Goal turn and was recorded in the same turn, in the
+        order of the rollout, as the call's id, its source and the output record. The window and the observer are the proof's own
+        (``_native_continuation_records``); the call and its output are paired as ``verify_continuation`` pairs them."""
+        calls: dict[str, tuple[str, str]] = {}
+        for record, _, turn, automatic in cls._turn_records(records, start):
+            if record.get("type") != "response_item":
+                continue
+            payload = record["payload"]
+            kind = payload.get("type")
+            if kind == "custom_tool_call" and payload.get("name") == "exec":
+                call_id = payload.get("call_id")
+                require_text(call_id, "native execution call")
+                if call_id in calls:
+                    raise RecordIntegrityError("duplicate native execution call")
+                source = payload.get("input")
+                calls[call_id] = (turn if automatic else "", source if type(source) is str else "")
+            elif kind == "custom_tool_call_output" and automatic and calls.get(payload.get("call_id"), ("", ""))[0] == turn:
+                yield payload["call_id"], calls[payload["call_id"]][1], payload
+
+    def receipt_shown(self, records: RunRecords, start: Record, name: str, receipt: Record) -> bool:
+        """Whether the run agent was shown ``receipt`` under ``name`` in the form ``verify_continuation`` reads it: in the output of an
+        ``exec`` call that began in an active automatic Goal turn and finished in the same turn, as one JSON object whose ``detail``
+        holds it. The window, the observer and the output parser are the proof's own (``_native_continuation_records``,
+        ``_native_execution_outputs``, ``_shown_receipts``); only the walk over them is repeated here, for a receipt that the proof
+        reads at close and the controller must be sure of before it spends. A bare ``wait`` output is not an ``exec`` call's."""
+        wanted = canonical_json(receipt)
+        return any(self._payload_shows(payload, name, wanted) for _, _, payload in self._exec_outputs(records, start))
+
+    @staticmethod
+    def _payload_shows(payload: Record, name: str, wanted: str) -> bool:
+        """Whether an output of the ``exec`` call recorded as ``payload`` shows the receipt ``name`` whose canonical text is
+        ``wanted``, as the proof reads it (``_native_execution_outputs``, ``_shown_receipts``)."""
+        return any(canonical_json(research._shown_receipts(output).get(name)) == wanted
+                   for output in research._native_execution_outputs(payload))
+
+    def qualification_collected(self, records: RunRecords, start: Record, receipt: Record, client: str) -> bool:
+        """Whether the rollout shows the qualification answer ``receipt`` collected the way a long request must be, from the client at
+        ``client``: an ``exec`` call whose whole source is the qualification start program for that client returned while the client was
+        still running (its output names a ``session_id`` and no ``exit_code``), and a later ``exec`` call whose whole source is the poll
+        program for that session printed the finished result, which holds ``receipt`` in the form ``receipt_shown`` reads. The programs
+        are ``launch.qualification_start_program`` and ``launch.poll_program``, the ones the run agent was told to write. A source is
+        compared whole because a part of it does not say what the call did: a poll named in a comment or a string, a session given as
+        ``17 + 1``, or a result changed before it is printed. The answer is held for longer than the first call waits, so an answer the
+        first call itself printed was not a yielded process's, and one collected by a bare ``wait`` is not read at all. As of Codex
+        0.162.0 a finished unified-exec result carries no session id (``ExecCommandToolOutput``, ``code_mode_result``), so the recorded
+        source of the collecting call is what names the process. A running process that another call showed is not the client's, and a
+        poll that found the client still running adds nothing. What stays trusted is the host's record of each call's source and
+        output, and that the host's tools return the process's own output to the program that prints it; the marker in the answer,
+        printed by the one client execution the relay answered, says that process was the client."""
+        wanted = canonical_json(receipt)
+        started = launch.qualification_start_program(client)
+        running: set[int] = set()
+        for _, source, payload in self._exec_outputs(records, start):
+            if launch.is_recorded_program(source, started):
+                running.update(_running_sessions(payload))
+            elif any(launch.is_recorded_program(source, launch.poll_program(number)) for number in running):
+                if self._payload_shows(payload, QUALIFICATION_RECEIPT, wanted):
+                    return True
+        return False
 
     def report(self, records: RunRecords) -> Record:
         return research.report_research(records.output_root)
@@ -744,14 +865,17 @@ class Ports:
     """Everything the controller reaches outside itself through, injected so tests use doubles.
 
     ``quota`` returns one passive account observation (or None) for a route, as ``quota.py`` decodes it; ``inventory`` digests the
-    run session's configuration, as ``inventory.py`` does. Without either, admission refuses and a close holds for review.
-    ``end_owned`` and ``clock`` are also what the stop path in ``records.py`` asks of its caller.
+    run session's configuration, as ``inventory.py`` does: called with nothing it reads the files every session depends on, and
+    called with the work directory of a prepared launch it reads what that launch consumes. ``prepare_launch`` builds and verifies
+    that launch from the generated configuration, once, at admission. Without any of these admission refuses, and without the
+    inventory a close holds for review. ``end_owned`` and ``clock`` are also what the stop path in ``records.py`` asks of its caller.
     """
 
     research: BenchResearch
     envelope: Callable[[], EnvelopeLedger]
     quota: Callable[[QuotaRoute], QuotaObservation | None] | None = None
-    inventory: Callable[[], Inventory] | None = None
+    inventory: Callable[..., Inventory] | None = None
+    prepare_launch: Callable[[Path, str, Path], launch.LaunchPlan] | None = None
     scan_corpus: Callable[[Path, str], ScanCorpus] = load_scan_corpus
     qualify: Callable[..., Record] = containment.qualify_run_agent_config
     process_state: Callable[[int], ProcessState | None] = process_state
@@ -760,19 +884,36 @@ class Ports:
     clock: Callable[[], float] = time.time
 
 
-def session_inventory(binding: Binding) -> Callable[[], Inventory]:
-    """The inventory of the run session's nonsecret configuration, for the Codex executable that is qualified."""
+def session_inventory(binding: Binding, launcher: launch.Launcher | None = None) -> Callable[..., Inventory]:
+    """The inventory of the run session's nonsecret configuration, for the Codex executable that is qualified. Given the work
+    directory of a prepared launch it reads what that launch consumes (``launch.Launcher.inventory``)."""
+    launcher = launcher or launch.Launcher(launch.Machine.system())
 
-    def read() -> Inventory:
-        return configuration_inventory(run_session_entries(codex_home=binding.codex_home, codex=Path(binding.codex)))
+    def read(work: Path | None = None) -> Inventory:
+        if work is None:
+            return configuration_inventory(run_session_entries(codex_home=binding.codex_home, codex=Path(binding.codex)))
+        return launcher.inventory(codex=Path(binding.codex), home=binding.codex_home, work=work)
 
     return read
 
 
+def session_launch(binding: Binding, launcher: launch.Launcher | None = None) -> Callable[[Path, str, Path], launch.LaunchPlan]:
+    """Builds the launch plan for the generated configuration under the binding's executable, home, model and effort."""
+    launcher = launcher or launch.Launcher(launch.Machine.system())
+
+    def prepare(work: Path, config: str, export: Path) -> launch.LaunchPlan:
+        return launcher.prepare(codex=binding.codex, home=binding.codex_home, work=work, export=export, model=binding.role.model,
+                                effort=binding.role.effort, config=config)
+
+    return prepare
+
+
 def default_ports(binding: Binding, *, quota: Callable[[QuotaRoute], QuotaObservation | None] | None = None) -> Ports:
-    """The ports of a real launch. A quota reader needs a Codex call, which needs separate authority, so none is made here."""
+    """The ports of a real launch. A quota reader is injected by the caller that holds the authority to make the Codex call it
+    needs; without one, admission refuses."""
+    launcher = launch.Launcher(launch.Machine.system())
     return Ports(research=BenchResearch(), envelope=command_envelope(binding.envelope_command, binding.repository), quota=quota,
-                 inventory=session_inventory(binding))
+                 inventory=session_inventory(binding, launcher), prepare_launch=session_launch(binding, launcher))
 
 
 @dataclass(frozen=True)
@@ -781,22 +922,24 @@ class Observation:
     inventory: Inventory
 
 
-def observe_identities(binding: Binding, records: RunRecords, ports: Ports) -> Observation:
+def observe_identities(binding: Binding, records: RunRecords, ports: Ports, work: Path | None = None) -> Observation:
     """Digests of everything a run must not change under: pinned files, research sources, the configuration inventory, the
-    checkout's tree and the binding itself, and the route the run is judged by. Computed fresh each time, never taken from a
-    caller; the route is the one the run's saved definition names."""
+    checkout's tree and the binding itself, the route the run is judged by, and each launch component (``COMPONENTS``: the
+    controller, the modules it imports, the relay and its client, and the qualification commands). Computed fresh each time, never
+    taken from a caller; the route is the one the run's saved definition names. With ``work`` the inventory is the one of the launch
+    prepared there."""
     if ports.inventory is None:
         raise Refused(Refusal.INVENTORY_UNAVAILABLE)
     try:
-        configuration = ports.inventory()
+        configuration = ports.inventory() if work is None else ports.inventory(work)
     except InventoryRefused as error:
         raise Refused(Refusal.INVENTORY_UNAVAILABLE, [error.reason_code]) from None
     identities = {"binding": binding.identity, "policy": binding.policy_sha256, "inventory": configuration.digest,
                   "incumbent_tree": _checkout_tree(binding.repository), "route": records.route}
     for name, pin in sorted(binding.pinned_files.items()):
-        path = Path(pin.path)
-        identities["file." + name] = sha256_file(path) if path.is_file() else "absent"
+        identities["file." + name] = _digest_or_absent(Path(pin.path))
     identities.update({"research." + name: value for name, value in ports.research.current(records).items()})
+    identities.update({"component." + name: value for name, value in component_digests().items()})
     return Observation(identities, configuration)
 
 
@@ -927,7 +1070,7 @@ def check_registry(brief: Brief, store: Store) -> None:
 def check_prior_runs(store: Store) -> None:
     for claim in store.claims():
         latest = store.run(claim).current()
-        if latest is None or latest.outcome in (Outcome.AWAITING_GOAL, Outcome.AWAITING_PREFLIGHT, Outcome.ACTIVE):
+        if latest is None or latest.outcome in OPEN_OUTCOMES:
             raise Refused(Refusal.CONCURRENT_RUN, [f"slot:{claim.slot}"])
         if latest.outcome is not Outcome.CLOSED:
             raise Refused(Refusal.PRIOR_NOT_CLOSED, [f"slot:{claim.slot}"])
@@ -951,10 +1094,12 @@ OBJECTIVE_TEMPLATE = (
 def objective_for(run_id: str, research_id: str, slot: int, brief_sha256: str, brief_view: Path, export: Path) -> str:
     """The identity-bound text of the one native Goal. The run agent creates the Goal; this only supplies text. Codex 0.162.0
     writes the objective into its automatic continuation with ``&``, ``<`` and ``>`` escaped (codex-rs/ext/goal/src/steering.rs,
-    escape_xml_text), so the text the native proof reads back would differ from the Goal's; such an objective is refused."""
+    escape_xml_text), so the text the native proof reads back would differ from the Goal's; such an objective is refused. So is one
+    that holds a token Codex reads as a skill mention (``containment.mention_token``): the objective names paths, and a path can."""
     objective = OBJECTIVE_TEMPLATE.format(run_id=run_id, research_id=research_id, slot=slot, brief_sha256=brief_sha256,
                                           brief_view=brief_view, export=export)
-    if any(character in objective for character in "&<>") or not objective.isprintable() or len(objective) > MAX_OBJECTIVE_CHARACTERS:
+    if (any(character in objective for character in "&<>") or not objective.isprintable() or len(objective) > MAX_OBJECTIVE_CHARACTERS or
+            containment.mention_token(objective)):
         raise Refused(Refusal.OBJECTIVE_UNSAFE)
     return objective
 
@@ -963,22 +1108,33 @@ def work_directory(binding: Binding, request_sha256: str) -> Path:
     return binding.work_root / request_sha256[:16]
 
 
+RELAY_CLIENT = "relay_client.py"
+
+
 @dataclass(frozen=True)
 class AgentPaths:
-    """Where the run agent works: the supervisor starts Codex in ``export`` with ``config`` as its configuration."""
+    """Where the run agent works: the supervisor starts Codex in ``export`` with ``config`` as its configuration. ``inbox`` is the
+    directory the agent writes relay requests to (inside its scratch); ``replies`` and ``client`` are read-only to it, and the
+    client is the one script that sends a request and prints its reply."""
 
     export: str
     scratch: str
     brief_view: str
     config: str
+    inbox: str
+    replies: str
+    client: str
 
 
 def agent_paths(work: Path) -> AgentPaths:
-    return AgentPaths(str(work / "export"), str(work / "scratch"), str(work / "view/brief.json"), str(work / "config.toml"))
+    return AgentPaths(str(work / "export"), str(work / "scratch"), str(work / "view/brief.json"), str(work / "config.toml"),
+                      str(work / "scratch/relay-inbox"), str(work / "relay/replies"), str(work / "relay/client" / RELAY_CLIENT))
 
 
-def build_run_agent(binding: Binding, brief: Brief, incumbent: str, work: Path) -> tuple[Path, Path, Path, dict[str, str], str]:
-    """The run agent's product export, scratch directory and Codex profile, built by the containment module in a fresh ``work``."""
+def build_run_agent(binding: Binding, brief: Brief, incumbent: str, work: Path,
+                    profile: str) -> tuple[Path, Path, Path, dict[str, str], str]:
+    """The run agent's product export, scratch directory and Codex profile, built by the containment module in a fresh ``work``.
+    ``profile`` names the permission profile; admission derives it from the request identity."""
     private_directory(work.parent)
     work.mkdir(mode=0o700)
     archive = _git(binding.repository, *containment.product_archive_argv(incumbent)[1:])
@@ -988,8 +1144,16 @@ def build_run_agent(binding: Binding, brief: Brief, incumbent: str, work: Path) 
     scratch.mkdir(mode=0o700)
     view.mkdir(mode=0o700)
     Path(paths.brief_view).write_bytes(json_bytes(brief))
-    config = containment.run_agent_config(export=export, scratch=scratch, runtime=[*binding.runtime_roots, view],
-                                          protected=binding.protected_paths, environment=binding.agent_environment)
+    # The relay's directory is read-only to the agent: the replies the relay writes and an immutable copy of the client script.
+    # The inbox is the one place the agent writes a request, inside the scratch it may already write.
+    relay = Path(paths.replies).parent
+    Path(paths.inbox).mkdir(mode=0o700)
+    relay.mkdir(mode=0o700)
+    Path(paths.replies).mkdir(mode=0o700)
+    Path(paths.client).parent.mkdir(mode=0o700)
+    write_once(Path(paths.client), Path(__file__).with_name(RELAY_CLIENT).read_bytes(), mode=0o444)
+    config = containment.run_agent_config(export=export, scratch=scratch, runtime=[*binding.runtime_roots, view, relay],
+                                          protected=binding.protected_paths, environment=binding.agent_environment, profile=profile)
     Path(paths.config).write_text(config)
     return export, scratch, view, manifest, config
 
@@ -1070,7 +1234,9 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
               evidence: dict[str, object]) -> tuple[Claim, RunRecords, Observation, dict[str, str]]:
     """Every admission check, in order; the first failure refuses and creates no claim. The cheap request checks come first, then
     the decoded records and the identities, then the research definition's own checks and the dependency fetch, then ownership,
-    accounting and quota, and last the run agent's export and its sandbox. Returns the claim and what preparing the run needs."""
+    accounting and quota, and last the run agent's export, its launch and its sandbox. The launch is built and verified before the
+    inventory that the claim freezes is taken, so that inventory covers what the session will consume, and the checkout is
+    checked once more after it. Returns the claim and what preparing the run needs."""
     now = ports.clock()
     if store.request_latch(request.identity).exists():
         raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
@@ -1105,6 +1271,7 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
     frozen = observation.identities
     wrong = [name for name, pin in binding.pinned_files.items() if frozen["file." + name] != pin.sha256]
     wrong += ["research." + name for name, expected in records.expected.items() if frozen.get("research." + name) != expected]
+    wrong += [name for name, value in frozen.items() if name.startswith("component.") and value == ABSENT]
     if wrong:
         raise Refused(Refusal.IDENTITY_CHANGED, wrong)
     faults = source_faults(binding, request.incumbent)
@@ -1124,23 +1291,46 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
     ledger = ports.envelope()
     check_accounting(binding, ledger, records, store, ports.clock())
     decision = check_quota(binding, ports, evidence)
+    if ports.prepare_launch is None:
+        raise Refused(Refusal.INVENTORY_UNAVAILABLE, ["launch_unavailable"])
     # The objective is checked with a placeholder run id before the slot is spent on an unsafe text.
     work = work_directory(binding, request.identity)
     where = agent_paths(work)
     objective_for("0" * 64, records.research_id, request.slot, brief.identity, Path(where.brief_view), Path(where.export))
     try:
-        export, scratch, _, manifest, config = build_run_agent(binding, brief, request.incumbent, work)
+        export, scratch, _, manifest, config = build_run_agent(binding, brief, request.incumbent, work,
+                                                               profile=containment.run_profile_name(request.identity))
+        plan = ports.prepare_launch(work, config, export)
+        # The probe runs against the bound Codex home with the override vector the session will use, so it sees the layers and the
+        # managed requirements the session sees; a probe of a throwaway home would say nothing of this machine.
         observed = ports.qualify(config, export=export, scratch=scratch, protected_probe=binding.qualification_probe,
-                                 codex=binding.codex)
+                                 codex=binding.codex, home=binding.codex_home, overrides=plan.assignments)
+    except launch.LaunchRefused as error:
+        raise Refused(Refusal.SANDBOX_UNQUALIFIED, [error.reason_code, *error.detail]) from None
+    except InventoryRefused as error:
+        raise Refused(Refusal.INVENTORY_UNAVAILABLE, [error.reason_code]) from None
     except SandboxRefused as error:
         raise Refused(Refusal.SANDBOX_UNQUALIFIED, [error.reason_code]) from None
     if not all(observed.values()):
         raise Refused(Refusal.SANDBOX_UNQUALIFIED, [name for name, ok in observed.items() if not ok])
+    # Recapture what the session will consume now that it is fixed, and look at the checkout again: the claim freezes this
+    # inventory, and nothing but the inventory may differ from the identities of the early check.
+    observation = observe_identities(binding, records, ports, work)
+    moved = [name for name in changed_identities(frozen, observation.identities) if name != "inventory"]
+    if moved:
+        raise Refused(Refusal.IDENTITY_CHANGED, moved)
+    faults = source_faults(binding, request.incumbent)
+    if faults:
+        raise Refused(Refusal.SOURCE_MISMATCH, faults)
+    frozen = observation.identities
     identities_sha256 = digest(frozen)
     evidence.update({
         "ledger_sha256": ledger.ledger_sha256, "settlements_sha256": ledger.settlements_sha256, "quota_decision": decision.projection(),
         "inventory_sha256": observation.inventory.digest, "export_manifest_sha256": digest(manifest),
         "config_sha256": sha256_text(config), "qualification_sha256": digest(dict(sorted(observed.items()))),
+        "qualification": {"scope": "bound_home", "launch_sha256": plan.digest, "passed": True},
+        "launch_sha256": plan.digest, "relay_client_sha256": sha256_file(Path(where.client)),
+        "effective_sha256": next((fact.digest for fact in observation.inventory.facts if fact.label == launch.EFFECTIVE_LABEL), None),
         "identities_sha256": identities_sha256, "incumbent_tree": frozen["incumbent_tree"]})
     claim = Claim(
         request_sha256=request.identity, study_id=request.study_id, slot=request.slot, route=request.route,
@@ -1216,6 +1406,13 @@ def stored_inventory(run: Run) -> Inventory:
     return Inventory(facts, hex_digest(raw["digest"], "inventory digest"))
 
 
+def session_binding_of(run: Run) -> usage.SessionBinding | None:
+    """The session binding the controller saved at preflight, decoded, or None for a run that has not reached it."""
+    if not run.exists(SESSION_BINDING_FILE):
+        return None
+    return make(usage.SessionBinding, run.load(SESSION_BINDING_FILE), "session binding", role=usage.Role)
+
+
 def verify_run(run: Run) -> Chain:
     """Refuse a run whose frozen records no longer match its claim: the brief, request, identities, inventory and session binding,
     the outcome chain and any close record. Returns the verified chain, so a request walks it once."""
@@ -1231,12 +1428,12 @@ def verify_run(run: Run) -> Chain:
                 raise RecordIntegrityError("identities.json")
             if run.exists("inventory.json") and stored_inventory(run).digest != frozen.get("inventory"):
                 raise RecordIntegrityError("inventory.json")
-        if run.exists("session-binding.json"):
-            session = make(usage.SessionBinding, run.load("session-binding.json"), "session binding", role=usage.Role)
+        session = session_binding_of(run)
+        if session is not None:
             admitted = AdmissionRequest.from_dict(run.load("request.json")).role
             if (session.run, session.brief) != (run.id, claim.brief_sha256) or (
                     session.role, session.model, session.effort) != (admitted.role, admitted.model, admitted.effort):
-                raise RecordIntegrityError("session-binding.json")
+                raise RecordIntegrityError(SESSION_BINDING_FILE)
         chain = run.outcomes()
         _verify_close(run, chain)
         return chain
@@ -1261,7 +1458,7 @@ def check_goal_reading(reading: object, run: Run) -> Record:
 def _recheck(run: Run, binding: Binding, ports: Ports, chain: Chain) -> None:
     """Fresh identities against the frozen ones, and the checkout against the incumbent: any difference ends the run and nothing
     spawns. The checkout's tree is read from git now, and a changed inventory names the entries that changed."""
-    observation = observe_identities(binding, records_of(run, ports), ports)
+    observation = observe_identities(binding, records_of(run, ports), ports, work_directory(binding, run.claim.request_sha256))
     changed = changed_identities(run.load("identities.json"), observation.identities)
     if "inventory" in changed:
         change = compare_inventories(stored_inventory(run), observation.inventory)
@@ -1315,14 +1512,14 @@ def _preflight(run_id: str, binding: Binding, ports: Ports, goal_reading: object
             try:
                 if finish:
                     receipt = ports.research.preflight_record(records) or ports.research.complete_preflight(records, goal_reading=reading)
-                    saved = run.publish("preflight.json", receipt)
+                    saved = run.publish(PREFLIGHT_FILE, receipt)
                     run.append(chain, Outcome.ACTIVE, evidence=saved, phase=usage.Phase.PREFLIGHT, at=ports.clock(),
                                continuation=Continuation(saved, None))
                 else:
                     start = ports.research.preflight_start_record(records) or ports.research.begin_preflight(
                         records, trace=Path(trace), goal_reading=reading)
-                    saved = run.publish("preflight-start.json", start)
-                    run.publish("session-binding.json", _session_binding(run, binding, reading))
+                    saved = run.publish(PREFLIGHT_START_FILE, start)
+                    run.publish(SESSION_BINDING_FILE, _session_binding(run, binding, reading))
                     run.append(chain, Outcome.AWAITING_PREFLIGHT, evidence=saved, phase=usage.Phase.GOAL, at=ports.clock())
             except UNAVAILABLE:
                 raise Refused(Refusal.PREFLIGHT_REFUSED) from None
@@ -1398,6 +1595,74 @@ def _fields(raw: object, names: set[str], what: str) -> dict[str, object]:
     return raw
 
 
+def without_receipts(response: Response) -> Response:
+    """A response as a repeat of its request shows it. A receipt is shown once, by the call that earned it. A repeat could be sent
+    from another turn, so it carries none: the native proof must not take a receipt from a call that did not make the registration."""
+    detail = {key: value for key, value in response.detail.items() if key not in RECEIPT_NAMES}
+    return replace(response, replayed=True, detail=detail)
+
+
+# One hypothesis's whole schedule of attempts: each role's canary and every task's repetitions, as many times as the policy allows an
+# iteration, which is also the most a grant may allow (``research.ResearchGrant``).
+SCHEDULED_STARTS = (len(research.DEVELOPMENT_CONDITIONS) * (1 + len(research.TASKS) * research.POLICY["repetitions"]) *
+                    research.POLICY["maximum_iterations"])
+
+
+# The run's records of its launch, which the relay reads through the predicates below and not by name.
+REGISTERED_FILE = "registered.json"
+PREFLIGHT_FILE = "preflight.json"
+PREFLIGHT_START_FILE = "preflight-start.json"
+SESSION_BINDING_FILE = "session-binding.json"
+
+
+def registered(run: Run) -> bool:
+    """Whether an advance has registered the run's proposal."""
+    return run.exists(REGISTERED_FILE)
+
+
+def preflighted(run: Run) -> bool:
+    """Whether the run's preflight has finished."""
+    return run.exists(PREFLIGHT_FILE)
+
+
+def preflight_started(run: Run) -> bool:
+    """Whether the run's preflight has begun, which is when the boundary in the rollout was saved."""
+    return run.exists(PREFLIGHT_START_FILE)
+
+
+def preflight_start_of(run: Run) -> Record:
+    """The boundary saved when the run's preflight began."""
+    return run.load(PREFLIGHT_START_FILE)
+
+
+def admission_evidence(store: Store, claim: Claim) -> Record:
+    """The evidence record admission saved for ``claim``. Whether it is the record the claim names (its digest) is for the caller to
+    check where it must: a report of a closed run states what the record says whatever its digest."""
+    return load(store.evidence_path(claim.evidence_sha256))
+
+
+def advance_steps(run: Run) -> tuple[set[str], set[str]]:
+    """The numbers of the run's advance steps that began and of those that left a result."""
+    directory = run.dir / "advance"
+    if not directory.is_dir():
+        return set(), set()
+    return ({path.name.split("-")[0] for path in directory.glob("*-started.json")},
+            {path.name.split("-")[0] for path in directory.glob("*-result.json")})
+
+
+def last_advance(run: Run) -> Mapping[str, object] | None:
+    """The saved result of the run's latest advance, or None before the first."""
+    directory = run.dir / "advance"
+    results = sorted(directory.glob("*-result.json")) if directory.is_dir() else []
+    return run.load(f"advance/{results[-1].name}") if results else None
+
+
+def handled_requests(run: Run) -> int:
+    """How many endpoint requests the run has answered: the next one is numbered one more."""
+    directory = run.dir / "endpoint"
+    return len(list(directory.glob("*.json"))) if directory.is_dir() else 0
+
+
 def handle_request(raw: object, *, binding: Binding, ports: Ports) -> Response:
     """The run agent's only way to act. Anything outside the closed request shape changes nothing."""
     try:
@@ -1422,11 +1687,8 @@ def handle_request(raw: object, *, binding: Binding, ports: Ports) -> Response:
                 saved = make(EndpointRecord, load(ledger), "endpoint record", response=_response_of)
                 if saved.request_sha256 != request.identity:
                     raise Refused(Refusal.SEQUENCE_CONFLICT)
-                # A receipt is shown once, by the call that earned it. A repeat could be sent from another turn, so it
-                # carries none: the native proof must not take a receipt from a call that did not make the registration.
-                detail = {key: value for key, value in saved.response.detail.items() if key not in (research.REGISTRATION, research.TERMINAL)}
-                return replace(saved.response, replayed=True, detail=detail)
-            handled = len(list((run.dir / "endpoint").glob("*.json"))) if (run.dir / "endpoint").is_dir() else 0
+                return without_receipts(saved.response)
+            handled = handled_requests(run)
             if request.sequence != handled + 1:
                 raise Refused(Refusal.SEQUENCE_CONFLICT, [f"expected:{handled + 1}"])
             try:
@@ -1577,11 +1839,11 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
     records = records_of(run, ports)
     run.publish(f"goal-readings/{sequence_number:04d}.json", reading)
     receipts: dict[str, Record] = {}
-    if not run.exists("registered.json"):
+    if not registered(run):
         receipts[research.REGISTRATION] = ports.research.register(
             records, {"baseline": run.claim.incumbent, "candidate": submission.candidate, "hypothesis": brief_of(run).mechanism},
             goal_reading=reading)
-        run.publish("registered.json", {"candidate": submission.candidate})
+        run.publish(REGISTERED_FILE, {"candidate": submission.candidate})
     # The checks that gate the spawn run last, with nothing between them and the spawn.
     if run.latch.exists():
         raise Refused(Refusal.RUN_STOPPED)
@@ -1814,7 +2076,7 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> Clo
     except UNAVAILABLE:
         raise Refused(Refusal.OWNERSHIP_AMBIGUOUS) from None  # metadata that cannot be read is not an empty set of survivors
     survivors = live_survivors(sorted(owned, key=lambda item: item.pid), ports)
-    changes = _inventory_check(run, ports)
+    changes = _inventory_check(run, ports, work_directory(binding, claim.request_sha256))
     submission = run.submission()
     diff, scan, scope = None, None, Scope(None, (), None, None)
     if submission is not None:
@@ -1836,8 +2098,7 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> Clo
     if not stopped:
         try:
             report = ports.research.report(records)
-            proof = (ports.research.verify_continuation(records, run.load("preflight-start.json"))
-                     if run.exists("preflight-start.json") else None)
+            proof = ports.research.verify_continuation(records, preflight_start_of(run)) if preflight_started(run) else None
             measurements = ports.research.measurements(report)
             ledger = ports.envelope()
         except (*UNAVAILABLE, Refused):
@@ -1868,22 +2129,22 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> Clo
         inventory=changes, review_hold=review, owned_survivors=len(survivors))
 
 
-def _inventory_check(run: Run, ports: Ports) -> dict[str, object]:
+def _inventory_check(run: Run, ports: Ports, work: Path) -> dict[str, object]:
     """The configuration inventory now against the one admission recorded: which entries changed. A reader that is missing or
     refuses is a change that cannot be shown, which holds the close for review."""
     if ports.inventory is None:
         return {"ok": False, "unavailable": True}
     try:
-        change = compare_inventories(stored_inventory(run), ports.inventory())
+        change = compare_inventories(stored_inventory(run), ports.inventory(work))
     except InventoryRefused as error:
         return {"ok": False, "unavailable": True, "reason": error.reason_code}
     return change.projection()
 
 
 def _trace_path(run: Run) -> Path | None:
-    if not run.exists("preflight-start.json"):
+    if not preflight_started(run):
         return None
-    start = run.load("preflight-start.json")
+    start = preflight_start_of(run)
     context = start.get("context") if type(start) is dict else None
     trace = context.get("trace_path") if type(context) is dict else None
     return Path(trace) if type(trace) is str else None
@@ -1955,11 +2216,7 @@ def reconcile(*, binding: Binding, ports: Ports, supervisor_restarted: bool = Fa
 
 
 def _advance_interrupted(run: Run) -> bool:
-    directory = run.dir / "advance"
-    if not directory.is_dir():
-        return False
-    started = {path.name.split("-")[0] for path in directory.glob("*-started.json")}
-    finished = {path.name.split("-")[0] for path in directory.glob("*-result.json")}
+    started, finished = advance_steps(run)
     return bool(started - finished)
 
 
@@ -2034,7 +2291,7 @@ def _succeeded(result: object) -> bool:
     return True
 
 
-def _print(value: object) -> None:
+def print_json(value: object) -> None:
     print(canonical_json(jsonable(value)))
 
 
@@ -2051,12 +2308,12 @@ def main(argv: Sequence[str] | None = None, *, ports_factory: Callable[[Binding]
         binding = load_binding(args.binding)
         result = COMMANDS[args.action][1](args, binding, (ports_factory or default_ports)(binding))
     except Refused as error:
-        _print({"refused": error.reason.value, "detail": list(error.detail)})
+        print_json({"refused": error.reason.value, "detail": list(error.detail)})
         return 1
     except UNAVAILABLE as error:
-        _print({"invalid": True, "error": type(error).__name__})
+        print_json({"invalid": True, "error": type(error).__name__})
         return 2
-    _print(result)
+    print_json(result)
     return 0 if _succeeded(result) else 1
 
 

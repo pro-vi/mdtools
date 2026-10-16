@@ -25,7 +25,7 @@ if __package__ in (None, ""):
 
 from bench.candidate_sandbox import (Reason, SandboxRefused, cargo_cache_roots, developer_roots, discard,
                                      kernel_refused, probe, real_path)
-from bench.command_policy import DEVELOPMENT_EXTRA_PATHS, PACKAGE_SOURCE_PATHS
+from bench.command_policy import DEVELOPMENT_EXTRA_PATHS, PACKAGE_SOURCE_PATHS, tomllib
 from bench.manifest import sha256_file
 
 CODEX_VERSION = "0.162.0"
@@ -115,13 +115,25 @@ def verify_export(root: Path) -> dict[str, str]:
 
 PROFILE_NAME = "mdtools-run"
 # Features that open a route past the profile's file rules, or ask for more permission, as of
-# Codex 0.162.0 (`codex features list`); the goal tools stay enabled.
+# Codex 0.162.0 (`codex features list`); the goal tools stay enabled. ``memories`` is the extraction and
+# consolidation of memory files, which the run agent must neither read nor write.
 CLOSED_FEATURES = (
     "apps", "browser_use", "browser_use_external", "browser_use_full_cdp_access", "computer_use",
-    "exec_permission_approvals", "hooks", "image_generation", "multi_agent", "multi_agent_v2", "network_proxy",
-    "plugin_sharing", "plugins", "remote_plugin", "request_permissions_tool", "skill_mcp_dependency_install",
-    "tool_suggest",
+    "exec_permission_approvals", "hooks", "image_generation", "memories", "multi_agent", "multi_agent_v2",
+    "network_proxy", "plugin_sharing", "plugins", "remote_plugin", "request_permissions_tool",
+    "skill_mcp_dependency_install", "tool_suggest",
 )
+# The ``[memories]`` switches the run session turns off (as of Codex 0.162.0: ``MemoriesToml``, codex-rs/config/src/types.rs).
+MEMORY_SWITCHES = ("generate_memories", "use_memories", "dedicated_tools")
+_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# As of Codex 0.162.0 a ``$`` followed by a letter, a digit, ``_``, ``-`` or ``:`` in the text of a user message starts a tool
+# mention, and the name runs on through those characters (``extract_tool_mentions``, codex-rs/skills/src/mentions.rs). The turn then
+# loads the file of an enabled host skill of that name whatever ``skills.include_instructions`` says
+# (``collect_explicit_skill_mentions``, codex-rs/skills/src/selection.rs; ``run_turn``, codex-rs/core/src/session/turn.rs). Codex
+# skips a few names that are common environment variables (``$HOME``); this check does not copy that list and refuses those too.
+_MENTION_TOKEN = re.compile(r"\$[A-Za-z0-9_:-]")
+# Environment names go into ``include_only``, whose patterns are case-insensitive globs: only a plain name is exact.
+ENVIRONMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # As of Codex 0.162.0 the `:minimal` defaults also grant read and write here unless denied.
 IMPLICIT_SCRATCH = ("/private/tmp", "/private/var/tmp")
 
@@ -130,6 +142,12 @@ def _toml(text: str) -> str:
     if not text.isascii() or any(ord(char) < 32 for char in text):
         raise SandboxRefused(Reason.POLICY_INVALID, "profile text must be printable ASCII")
     return json.dumps(text)
+
+
+def mention_token(text: str) -> bool:
+    """Whether ``text`` holds a token that Codex 0.162.0 would read as a skill mention. The run's own inputs (its Goal objective and
+    first message, with every path they name) are refused when it does, never rewritten."""
+    return _MENTION_TOKEN.search(text) is not None
 
 
 def rust_agent_runtime(cargo: Path, home: Path | None = None) -> tuple[tuple[Path, ...], Path]:
@@ -148,10 +166,27 @@ def rust_agent_runtime(cargo: Path, home: Path | None = None) -> tuple[tuple[Pat
     return tuple(path for path in roots if os.path.lexists(path)), toolchain / "bin"
 
 
+def run_profile_name(request_sha256: str) -> str:
+    """The permission-profile name of one run session. Configuration tables merge by name (Codex 0.162.0,
+    ``codex-rs/config/src/merge.rs``), so a profile of the same name in the user's own configuration would add its
+    entries to this one; a name derived from the request identity is one no inherited profile has."""
+    if not re.fullmatch(r"[0-9a-f]{64}", request_sha256):
+        raise SandboxRefused(Reason.POLICY_INVALID, "a profile name derives from a request digest")
+    return f"{PROFILE_NAME}-{request_sha256[:16]}"
+
+
 def run_agent_config(*, export: Path, scratch: Path, runtime: Sequence[Path] = (),
-                     protected: Sequence[Path] = (), environment: Mapping[str, str] | None = None) -> str:
+                     protected: Sequence[Path] = (), environment: Mapping[str, str] | None = None, profile: str) -> str:
     """The Codex ``config.toml`` for the run session: default-deny, writes to ``export`` and ``scratch``
-    only, ``protected`` unreadable, no approval, no network, ``environment`` as the whole environment."""
+    only, ``protected`` unreadable, no approval, no network, ``environment`` as the whole environment, legacy
+    ``notify`` command off, memories off, no walk up to the ancestors' project files and the skills catalog and the bundled skills
+    off (not a disable of every skill: see ``mention_token``). ``include_only`` names exactly the environment: it runs after the
+    configured ``set`` of every layer, so an inherited entry outside the list cannot reach a command."""
+    if _PROFILE.fullmatch(profile) is None:
+        raise SandboxRefused(Reason.POLICY_INVALID, "the profile name is not a plain name")
+    names = sorted((environment or {}))
+    if not names or any(ENVIRONMENT_NAME.fullmatch(name) is None for name in names):
+        raise SandboxRefused(Reason.POLICY_INVALID, "the environment must name plain variables, and at least one")
     export, scratch = real_path(export), real_path(scratch)
     runtime_roots = tuple(dict.fromkeys(real_path(path) for path in runtime))
     blocked = tuple(dict.fromkeys(real_path(path) for path in protected))
@@ -169,41 +204,77 @@ def run_agent_config(*, export: Path, scratch: Path, runtime: Sequence[Path] = (
                *((str(path), "deny") for path in blocked), *((str(path), "deny") for path in shared)]
     lines = [
         "# Generated for one run session. Reads and writes are default-deny.",
-        f"default_permissions = {_toml(PROFILE_NAME)}",
+        f"default_permissions = {_toml(profile)}",
         'approval_policy = "never"',
         'web_search = "disabled"',
         "allow_login_shell = false",
-        "", "[shell_environment_policy]", 'inherit = "none"',
+        "notify = []",
+        # An empty list of root markers turns off the walk up from the working directory: no ancestor's project configuration,
+        # instruction files or skills directory is read (as of Codex 0.162.0: ``codex-rs/config/src/loader/mod.rs``,
+        # ``discover_project_root``; ``codex-rs/core/src/agents_md.rs``; ``codex-rs/ext/skills/src/host_roots.rs``).
+        "project_root_markers = []",
+        "", "[memories]", *(f"{name} = false" for name in MEMORY_SWITCHES),
+        # The catalog is not rendered into the model's context and the bundled skills are off. That does not disable host skills: a
+        # ``$name`` in a user message still loads an enabled one (``mention_token``), so every input of the run is checked for such a
+        # token, and the skill files stay outside the agent's read roots.
+        "", "[skills]", "include_instructions = false", "", "[skills.bundled]", "enabled = false",
+        "", "[shell_environment_policy]", 'inherit = "none"', "experimental_use_profile = false",
+        "include_only = [" + ", ".join(_toml(name) for name in names) + "]",
         "set = {" + ", ".join(f"{_toml(key)} = {_toml(value)}" for key, value in sorted((environment or {}).items())) + "}",
-        "", f"[permissions.{PROFILE_NAME}]", 'description = "mdtools run agent: product export and scratch only"',
-        "", f"[permissions.{PROFILE_NAME}.filesystem]",
+        "", f"[permissions.{profile}]", 'description = "mdtools run agent: product export and scratch only"',
+        "", f"[permissions.{profile}.filesystem]",
         *(f"{_toml(path)} = {_toml(access)}" for path, access in entries),
-        "", f"[permissions.{PROFILE_NAME}.network]", "enabled = false",
+        "", f"[permissions.{profile}.network]", "enabled = false",
         "", "[features]", *(f"{name} = false" for name in sorted(CLOSED_FEATURES)),
     ]
     return "\n".join(lines) + "\n"
 
 
+def selected_profile(config: str) -> str:
+    """The profile a generated configuration selects, read back from the text itself, so a probe and a launch cannot name a
+    different one than the file defines."""
+    try:
+        document = tomllib.loads(config)
+    except ValueError:
+        raise SandboxRefused(Reason.POLICY_INVALID, "the generated configuration is not TOML") from None
+    name, profiles = document.get("default_permissions"), document.get("permissions")
+    if type(name) is not str or not isinstance(profiles, dict) or name not in profiles:
+        raise SandboxRefused(Reason.POLICY_INVALID, "the configuration selects no profile it defines")
+    return name
+
+
 def qualify_run_agent_config(config: str, *, export: Path, scratch: Path, protected_probe: Path,
-                             codex: str = "codex") -> dict[str, bool]:
+                             codex: str = "codex", home: Path | None = None,
+                             overrides: Sequence[str] = ()) -> dict[str, bool]:
     """Check the installed Codex enforces ``config``, starting no model session.
 
-    A denial counts only when the probe fails with the kernel's "Operation not permitted".
+    By default the profile is the one in ``config``, written to a throwaway Codex home. With ``home`` and ``overrides`` the
+    probe instead runs against that existing home with each ``key=TOML-value`` override given as ``-c``: the same
+    configuration layers and override vector a session consumes, and the home is neither written nor removed here.
+    ``--include-managed-config`` makes the probe apply the machine's managed requirements, as a session does; without it
+    a profile probe ignores them (Codex 0.162.0, ``codex-rs/cli/src/debug_sandbox.rs``). A denial counts only when the
+    probe fails with the kernel's "Operation not permitted".
     """
     export, scratch, protected_probe = real_path(export), real_path(scratch), real_path(protected_probe)
+    profile = selected_profile(config)
     executable = shutil.which(codex)
     if executable is None:
         raise SandboxRefused(Reason.CODEX_UNQUALIFIED, "codex is not installed")
     export_file, scratch_file = export / ".probe", scratch / ".probe"
     outside_file, shared_file = export.parent / ".outside-probe", Path("/private/tmp/.mdtools-probe")
+    flags = [argument for override in overrides for argument in ("-c", override)]
+    if (home is None) != (not flags):
+        raise SandboxRefused(Reason.POLICY_INVALID, "a probe of an existing home needs its override vector")
     listener = socket.socket()
-    home = Path(os.path.realpath(tempfile.mkdtemp(prefix="mdtools-codex-")))
+    probe_home = Path(os.path.realpath(tempfile.mkdtemp(prefix="mdtools-codex-"))) if home is None else Path(home)
     try:
-        (home / "config.toml").write_text(config)
-        environment = {"PATH": "/usr/bin:/bin", "HOME": str(home), "CODEX_HOME": str(home)}
+        if home is None:
+            (probe_home / "config.toml").write_text(config)
+        environment = {"PATH": "/usr/bin:/bin", "HOME": str(probe_home if home is None else Path.home()),
+                       "CODEX_HOME": str(probe_home)}
 
         def codex_run(*argv: str) -> subprocess.CompletedProcess[bytes]:
-            return probe([executable, *argv], env=environment, cwd=export)
+            return probe([executable, *flags, *argv], env=environment, cwd=export)
 
         version = codex_run("--version")
         if version.returncode != 0 or version.stdout.decode().split()[-1:] != [CODEX_VERSION]:
@@ -215,7 +286,7 @@ def qualify_run_agent_config(config: str, *, export: Path, scratch: Path, protec
         connect = ("/usr/bin/nc", "-vz", "-w", "2", "127.0.0.1", str(listener.getsockname()[1]))
 
         def sandboxed(*command: str) -> subprocess.CompletedProcess[bytes]:
-            return codex_run("sandbox", "-P", PROFILE_NAME, "-C", str(export), "--", *command)
+            return codex_run("sandbox", "-P", profile, "--include-managed-config", "-C", str(export), "--", *command)
 
         def allowed(*command: str) -> bool:
             return sandboxed(*command).returncode == 0
@@ -238,7 +309,8 @@ def qualify_run_agent_config(config: str, *, export: Path, scratch: Path, protec
         }
     finally:
         listener.close()
-        discard(home)
+        if home is None:
+            discard(probe_home)
         for leftover in (export_file, scratch_file, outside_file, shared_file):
             leftover.unlink(missing_ok=True)
     if not all(observed.values()):
