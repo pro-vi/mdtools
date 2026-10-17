@@ -377,10 +377,15 @@ def test_child_admission_hold_keeps_its_cause(research_case: dict, monkeypatch: 
 def test_product_test_timeout_stops_descendants_not_sentinel(research_case: dict, monkeypatch: pytest.MonkeyPatch) -> None:
     case = research_case
     capture = candidate_sandbox.capture_command
+    markers = []
     def bounded(argv, **kwargs):
-        if candidate_sandbox.inner_argv(argv)[1:2] == ["test"]:
-            kwargs["timeout_seconds"] = 0.5
-        return capture(argv, **kwargs)
+        if candidate_sandbox.inner_argv(argv)[1:2] != ["test"]:
+            return capture(argv, **kwargs)
+        kwargs["timeout_seconds"] = 0.5
+        try:
+            return capture(argv, **kwargs)
+        finally:  # the double's marker is in the sandbox's scratch, which is removed once the check ends
+            markers.append(json.loads((Path(kwargs["env"]["TMPDIR"]) / "product-child.json").read_bytes()))
     monkeypatch.setattr(candidate_sandbox, "capture_command", bounded)
     sentinel = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
     survivor = None
@@ -389,7 +394,7 @@ def test_product_test_timeout_stops_descendants_not_sentinel(research_case: dict
         register(case, "test hang")
         result = research.advance_research(case["root"], grant=case["grant"])
         assert result["state"] == "held" and not result["decisions"] and result["started_attempts"] == 0
-        marker = json.loads((case["root"] / "pins/0001/candidate/source/product-child.json").read_bytes())
+        [marker] = markers
         assert marker["observed_alive"] is True
         survivor = process_state(marker["pid"])
         assert sentinel.poll() is None

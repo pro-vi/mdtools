@@ -32,7 +32,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bench import harness, stats
-from bench.candidate_sandbox import Reason, cargo_policy, run_contained
+from bench.candidate_sandbox import CandidateSandbox, Reason, cargo_test_policy
 from bench.claude_shell import ContainmentError
 from bench.agg_util import estimated_usd_total
 from bench.command_policy import (CliCondition, ConditionPin, ToolGuidance,
@@ -767,9 +767,11 @@ def _run_product_check(command: list[str], source: Path, environment: dict[str, 
 
 def _run_candidate_check(command: list[str], source: Path, environment: dict[str, str],
                          *, repo: Path) -> subprocess.CompletedProcess[bytes]:
-    """Run candidate-controlled product tests in a kernel-enforced sandbox, never on the host."""
-    return run_contained(cargo_policy(Path(command[0]), source, repo), command, cwd=source, env=environment,
-                         timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
+    """Run candidate-controlled product tests in a kernel-enforced sandbox, never on the host. The sandbox may only read
+    the source, so Cargo builds into its scratch."""
+    with CandidateSandbox(cargo_test_policy(Path(command[0]), source, repo)) as sandbox:
+        return sandbox.run(command, cwd=source, env={**environment, "CARGO_TARGET_DIR": str(sandbox.scratch / "target")},
+                           timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
 
 
 def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:

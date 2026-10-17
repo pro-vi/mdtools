@@ -101,6 +101,8 @@ class SandboxPolicy:
 
     ``protected`` wins over every allowance and may carve out part of an allowed tree.
     ``children`` lets the code start processes; md starts none.
+    Scratch is always writable. With no ``write`` root it is the one writable tree, and only then may code set setuid and
+    setgid bits, and only in scratch.
     """
 
     runtime: tuple[Path, ...] = ()
@@ -147,6 +149,11 @@ def render_profile(policy: SandboxPolicy, scratch: Path) -> str:
         "(allow file-write* " + " ".join(_selector(path) for path in writable) + ")",
         '(allow file-write-data (literal "/dev/null"))',
     ]
+    if not policy.write:
+        # As of macOS 26.7.1, file-write* does not grant setting a setuid or setgid bit, and a permissions call can succeed
+        # with those bits cleared. A file keeps its bits when renamed or linked, so scratch may set them only while it is the
+        # one writable tree: a marked file then stays in scratch, which ends with the sandbox.
+        lines.append(f"(allow file-write-setugid {_selector(scratch)})")
     if policy.protected:
         lines.append("(deny file-read* file-write* " + " ".join(_selector(path) for path in policy.protected) + ")")
         # Renaming a directory above a carve-out would move it to a name no rule covers.
@@ -186,8 +193,17 @@ def protected_beside(repo: Path, *allowed: Path) -> tuple[Path, ...]:
 
 
 def cargo_policy(cargo: Path, source: Path, repo: Path) -> SandboxPolicy:
-    """Cargo on candidate source; a process it detaches keeps exactly this access: write ``source`` and scratch only."""
+    """Cargo building candidate source in place, its output under ``source/target``; a process it detaches keeps exactly
+    this access: write ``source`` and scratch only."""
     return SandboxPolicy(runtime=rust_toolchain_roots(cargo), write=(Path(source),),
+                         protected=protected_beside(repo, source), children=True)
+
+
+def cargo_test_policy(cargo: Path, source: Path, repo: Path) -> SandboxPolicy:
+    """Cargo tests on candidate source, which they only read; the caller points Cargo's output into scratch with
+    ``CARGO_TARGET_DIR``. A process they detach keeps exactly this access: read ``source``, write scratch only, so a test
+    may set setuid and setgid bits there."""
+    return SandboxPolicy(runtime=rust_toolchain_roots(cargo), read=(Path(source),),
                          protected=protected_beside(repo, source), children=True)
 
 
@@ -286,8 +302,10 @@ class CandidateSandbox:
         self._profile: Path | None = None
         try:
             _require_enforcement()
-            self.scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="mdtools-scratch-")))
             self._control = Path(os.path.realpath(tempfile.mkdtemp(prefix="mdtools-profile-")))
+            # Inside the private control folder, which the profile can neither write nor recreate, so scratch cannot be
+            # made again at the same path, or reached by another account, once the sandbox is closed.
+            self.scratch = Path(tempfile.mkdtemp(prefix="mdtools-scratch-", dir=self._control))
             resolved = policy.resolved()
             for tree in (*resolved.read, *resolved.write, self.scratch):
                 assert_no_foreign_links(tree)

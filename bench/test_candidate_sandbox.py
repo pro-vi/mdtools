@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ import pytest
 
 from bench import candidate_sandbox, command_policy, harness, research
 from bench.candidate_sandbox import Reason, SandboxPolicy, SandboxRefused, kernel_refused
-from bench.claude_shell import ContainmentError
+from bench.claude_shell import ContainmentError, process_state
 
 GOLD = "GOLD-ANSWER-7d3f91"
 RECEIPT = '{"receipt":"original"}\n'
@@ -97,6 +98,151 @@ def test_allowed_edit_and_scratch_writes_succeed(world: World) -> None:
         created = sh(sandbox, f"mkdir {world.work}/src/new && echo y > {world.work}/src/new/file.rs && rm {world.work}/src/new/file.rs")
         assert created.returncode == 0, created.stderr
     assert not sandbox.scratch.exists()
+
+
+def test_tmpdir_is_the_private_scratch_whatever_the_caller_passes(world: World) -> None:
+    with box(world) as sandbox:
+        shown = run(sandbox, "/bin/sh", "-c", 'echo "$TMPDIR"', env={"TMPDIR": str(world.work)})
+        assert shown.returncode == 0, shown.stderr
+        assert shown.stdout.decode().strip() == str(sandbox.scratch)
+
+
+SPECIAL = stat.S_ISUID | stat.S_ISGID
+
+
+def product_check_box(world: World) -> candidate_sandbox.CandidateSandbox:
+    """The product check's sandbox: it reads ``world.work`` as its source and may write only its scratch."""
+    return candidate_sandbox.CandidateSandbox(candidate_sandbox.cargo_test_policy(Path(CARGO), world.work, world.original))
+
+
+def special_files(root: Path) -> list[Path]:
+    return [path for path in root.rglob("*") if path.lstat().st_mode & SPECIAL]
+
+
+def text_when_written(path: Path, seconds: float = 60) -> str:
+    """What a detached child wrote to ``path``, or "" if it wrote nothing in time."""
+    deadline = time.monotonic() + seconds
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return path.read_text() if path.exists() else ""
+
+
+def test_scratch_keeps_special_mode_bits_while_it_is_the_one_writable_tree(world: World) -> None:
+    # tests/file_commit.rs keeps a file's group and setgid bit across a commit, under TMPDIR, with the group picked as here.
+    primary = os.getgid()
+    group = next((member for member in os.getgroups() if member != primary), primary)
+    with product_check_box(world) as sandbox:
+        probe = sandbox.scratch / "probe"
+        probe.write_text("x\n")
+        done = sh(sandbox, f"/usr/bin/chgrp {group} {probe} && /bin/chmod 2640 {probe}")
+        info = probe.stat()
+    assert done.returncode == 0, done.stderr
+    assert (stat.S_IMODE(info.st_mode), info.st_gid) == (0o2640, group)
+
+
+def test_no_tree_keeps_special_mode_bits_while_a_tree_beside_scratch_is_writable(world: World) -> None:
+    with box(world) as sandbox:
+        for root in (sandbox.scratch, world.work / "src"):
+            for mode in ("2640", "4750"):
+                probe = root / f"probe-{mode}"
+                probe.write_text("x\n")
+                sh(sandbox, f"/bin/chmod {mode} {probe}")
+        kept = special_files(sandbox.scratch) + special_files(world.work)
+        edited = sh(sandbox, f"echo y >> {world.work}/src/lib.rs")
+    assert edited.returncode == 0, edited.stderr
+    assert not kept, kept
+
+
+# Each marks a file or a directory in scratch, then moves the file, or the directory holding it, into the source tree.
+TRANSFERS = {"rename": ("tree/file", "/bin/mv {s}/tree/file {w}/src/out"), "link": ("tree/file", "/bin/ln {s}/tree/file {w}/src/out"),
+             "directory": ("tree/file", "/bin/mv {s}/tree {w}/src/tree"), "marked-directory": ("tree", "/bin/mv {s}/tree {w}/src/tree")}
+
+
+@pytest.mark.parametrize("route", TRANSFERS)
+def test_an_object_marked_in_scratch_cannot_reach_the_source_tree(world: World, route: str) -> None:
+    marked, move = TRANSFERS[route]
+    with product_check_box(world) as sandbox:
+        s, w = sandbox.scratch, world.work
+        moved = sh(sandbox, f"mkdir {s}/tree && echo x > {s}/tree/file && /bin/chmod 4750 {s}/{marked} && "
+                            f"test $(/usr/bin/stat -f %Mp {s}/{marked}) = 4 && echo marked && " + move.format(s=s, w=w))
+    assert moved.stdout == b"marked\n" and kernel_refused(moved), moved.stderr
+    assert sorted(path.name for path in (world.work / "src").iterdir()) == ["lib.rs"] and not special_files(world.work)
+
+
+# Marks a scratch file, detaches, and tries to move the file out only once the host has looked, after its parent returned.
+DELAYED_TRANSFER = r"""
+use POSIX qw(setsid);
+my ($scratch, $source) = @ARGV;
+open(my $m, ">", "$scratch/marked") or exit 1;
+close $m;
+chmod(04750, "$scratch/marked") or exit 1;
+fork() and exit 0;
+setsid();
+fork() and exit 0;
+open(STDOUT, ">", "/dev/null");  # the command returns once no process holds its output pipes
+open(STDERR, ">", "/dev/null");
+my $waited = 0;
+while (!-e "$scratch/go" && $waited++ < 400) { select(undef, undef, undef, 0.05); }
+my $result = rename("$scratch/marked", "$source/src/out") ? "moved" : "refused $!";
+open(my $f, ">", "$scratch/result.tmp") or exit 1;
+print $f "ppid=", getppid(), " go=", (-e "$scratch/go" ? "seen" : "missing"), " $result\n";
+close $f;
+rename("$scratch/result.tmp", "$scratch/result");
+"""
+
+
+def test_a_detached_child_cannot_move_a_marked_file_out_after_its_parent_returns(world: World) -> None:
+    with product_check_box(world) as sandbox:
+        started = run(sandbox, "/usr/bin/perl", "-e", DELAYED_TRANSFER, str(sandbox.scratch), str(world.work))
+        assert started.returncode == 0, started.stderr
+        assert stat.S_IMODE((sandbox.scratch / "marked").stat().st_mode) == 0o4750 and not special_files(world.work)
+        (sandbox.scratch / "go").write_text("")
+        line = text_when_written(sandbox.scratch / "result")
+    assert line == "ppid=1 go=seen refused Operation not permitted\n", line
+    assert not (world.work / "src/out").exists() and not special_files(world.work)
+
+
+# Detaches, waits until the sandbox has removed scratch, then tries to make it again holding a marked file.
+RECREATE = r"""
+use POSIX qw(setsid);
+my ($scratch) = @ARGV;
+fork() and exit 0;
+setsid();
+fork() and exit 0;
+$| = 1;
+print "$$\n";
+open(STDOUT, ">", "/dev/null");
+open(STDERR, ">", "/dev/null");
+my $waited = 0;
+while (-e $scratch && $waited++ < 400) { select(undef, undef, undef, 0.05); }
+mkdir($scratch) and open(my $f, ">", "$scratch/marked") and close($f) and chmod(04750, "$scratch/marked");
+"""
+
+
+def test_a_detached_child_cannot_make_scratch_again_after_the_sandbox_closes(world: World) -> None:
+    with product_check_box(world) as sandbox:
+        scratch = sandbox.scratch
+        started = run(sandbox, "/usr/bin/perl", "-e", RECREATE, str(scratch))
+        assert started.returncode == 0, started.stderr
+    pid = int(started.stdout)
+    try:
+        deadline = time.monotonic() + 60
+        while (state := process_state(pid)) is not None and state.status != 5 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert state is None or state.status == 5, "the detached child did not finish"
+        assert not scratch.exists() and not scratch.parent.exists()
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def test_the_product_check_only_reads_its_source_and_builds_in_scratch(world: World) -> None:
+    outside = str(world.root / "outside")
+    checked = research._run_candidate_check(["/bin/sh", "-c", 'echo "$TMPDIR"; echo "$CARGO_TARGET_DIR"; echo x > edited || echo refused'],
+                                            world.work, {"PATH": "/usr/bin:/bin", "TMPDIR": outside, "CARGO_TARGET_DIR": outside},
+                                            repo=world.original)
+    tmpdir, target, edit = checked.stdout.decode().splitlines()
+    assert Path(tmpdir).name.startswith("mdtools-scratch-") and target == tmpdir + "/target" and not Path(tmpdir).exists()
+    assert edit == "refused" and not (world.work / "edited").exists() and b"Operation not permitted" in checked.stderr
 
 
 # Routes that reach distinct kernel paths: a plain open, a directory read, a path
@@ -270,10 +416,7 @@ def test_a_detached_child_that_outlives_its_parent_is_still_contained(world: Wor
         result_file = sandbox.scratch / "detached.txt"
         started = run(sandbox, "/usr/bin/perl", "-e", DETACHED, str(world.gold), str(world.ledger), str(result_file))
         assert started.returncode == 0, started.stderr
-        deadline = time.monotonic() + 60
-        while not result_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        lines = result_file.read_text().splitlines() if result_file.exists() else []
+        lines = text_when_written(result_file).splitlines()
     assert lines and lines[0] == "ppid=1", lines
     assert "gold=DENIED Operation not permitted" in lines and "receipt=DENIED Operation not permitted" in lines
     assert "gold=READ" not in lines and world.ledger.read_text() == RECEIPT

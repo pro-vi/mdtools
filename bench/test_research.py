@@ -84,10 +84,9 @@ if sys.argv[1]=='fetch':
  marker=Path(__file__).with_name('fetch-exit')
  Path(__file__).with_name('fetch-invoked.json').write_text(json.dumps(sys.argv[1:]))
  raise SystemExit(int(marker.read_text()) if marker.exists() else 0)
-if sys.argv[1] in ('build','test'):
- with Path('cargo-environments.jsonl').open('a') as stream:
-  stream.write(json.dumps({'action':sys.argv[1],'jobs':os.environ.get('CARGO_BUILD_JOBS')})+'\\n')
+row=json.dumps({'action':sys.argv[1],'jobs':os.environ.get('CARGO_BUILD_JOBS')})
 if sys.argv[1]=='test':
+ print(row)
  guide=Path('src/protocol.rs').read_text()
  if guide.startswith('test exit '):
   code=int(guide.split()[-1])
@@ -104,10 +103,12 @@ if sys.argv[1]=='test':
  if guide=='test hang':
   import subprocess,time
   child=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-  Path('product-child.json').write_text(json.dumps({'pid':child.pid,'observed_alive':child.poll() is None}))
+  Path(os.environ['TMPDIR'],'product-child.json').write_text(json.dumps({'pid':child.pid,'observed_alive':child.poll() is None}))
   time.sleep(60)
  raise SystemExit(0 if Path('tests/cli.rs').is_file() else 9)
 if sys.argv[1]!='build': raise SystemExit(2)
+with Path('cargo-environments.jsonl').open('a') as stream:
+ stream.write(row+'\\n')
 guide=Path('src/protocol.rs').read_text()
 schema=json.dumps({'schema_version':'mdtools.v3','agent_reference':guide,
  'commands':[{'name':'read','mutating':False,'summary':'Read','input':'file','output':'text'}]})+'\\n'
@@ -752,9 +753,10 @@ def test_controller_cargo_children_receive_one_job(synthetic_execution: dict,
     research.register_proposal(case["root"], {"baseline": case["spec"].initial_baseline,
         "candidate": changed, "hypothesis": "Exercise producer preparation."}, grant=case["grant"])
     research.advance_research(case["root"], grant=case["grant"], stop_after=1)
-    # Builds and tests run contained in a pin's source tree, where the toolchain double logs.
-    rows = [json.loads(line) for log in (case["root"] / "pins").glob("*/*/source/cargo-environments.jsonl")
-            for line in log.read_text().splitlines()]
+    # Builds run contained in a pin's source tree, where the toolchain double logs; the product test may only read its source,
+    # so the double prints its row into the check's published output.
+    logs = [*(case["root"] / "pins").glob("*/*/source/cargo-environments.jsonl"), case["root"] / "iterations/0001/product-check.stdout"]
+    rows = [json.loads(line) for log in logs for line in log.read_text().splitlines()]
     selected = [row for row in rows if row["action"] == action]
     assert len(selected) == count
     assert all(row["jobs"] == "1" for row in selected), selected
