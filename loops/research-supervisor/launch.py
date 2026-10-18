@@ -1,12 +1,14 @@
 """The run session's launch: the exact Codex argument vector, the configuration it consumes, the pane it starts in, the message it
 starts with, and how its session and its relay are then found and started.
 
-The session runs the user's existing Codex home and its native authentication. No credential store is opened, copied or
-linked, and no credential value is persisted or output through the projection of the configuration; the configuration files
-themselves are parsed whole in memory (``inventory.read_toml_document``), where one can hold an inline value, and are reduced to
-settings before anything is kept. No other home is created. Everything Codex consumes is given on the command line as ``-c key=TOML-value``
-overrides, because Codex 0.162.0 has no option that loads an arbitrary configuration file for the interactive command
-(``--profile NAME`` reads ``$CODEX_HOME/NAME.config.toml``) and a profile file would be a global edit. The claims below about
+The session runs the Codex home the binding names, with that home's native authentication: the user's own home, or one kept for
+runs whose login file is a link to the user's, made before admission. Either way this module opens, copies or links no credential
+store and creates no home, and no credential value is persisted or output through the projection of the configuration; the
+configuration files themselves are parsed whole in memory (``inventory.read_toml_document``), where one can hold an inline value,
+and are reduced to settings before anything is kept. Run-specific settings are supplied as ``-c key=TOML-value`` overrides, because
+Codex 0.162.0 has no option that loads an arbitrary configuration file for the interactive command (``--profile NAME`` reads
+``$CODEX_HOME/NAME.config.toml``) and a profile file would be an edit to the bound home. The configuration inventory also records the
+bound-home and system inputs that remain active. The claims below about
 Codex name tag ``rust-v0.162.0``:
 
 * An override key is split on every ``.`` with no quoting (``codex-rs/config/src/overrides.rs``), and its value is parsed as TOML

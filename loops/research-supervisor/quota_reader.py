@@ -1,7 +1,7 @@
 """A passive read of the Codex subscription quota: one ``account/rateLimits/read`` through a Codex app-server child.
 
 As of Codex 0.162.0 (tag ``rust-v0.162.0``) ``codex app-server --listen stdio://`` speaks newline-delimited JSON-RPC on stdio
-(no ``jsonrpc`` member, no Content-Length header). The reader starts the pinned executable with the existing Codex home,
+(no ``jsonrpc`` member, no Content-Length header). The reader starts the pinned executable with the bound Codex home,
 says ``initialize``, ``initialized`` and ``account/rateLimits/read`` and nothing else, and hands ``quota.py`` only the fields
 it decodes. It starts no thread or turn, logs in to nothing and buys nothing. It never opens a file in the Codex home, so a
 credential there is neither read, hashed nor copied by this process. It keeps no byte of the child's stdout or stderr beyond
