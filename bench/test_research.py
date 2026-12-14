@@ -1091,9 +1091,9 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
         proposal.write_text(json.dumps({"baseline":spec.initial_baseline,"candidate":changed,
                                        "hypothesis":"Exercise native CLI transport."}))
         entry=[sys.executable,"-I",research.__file__]
-        def invoke(*args):
+        def invoke(*args, expected_exit: int = 0):
             result=subprocess.run([*entry,*args],stdin=subprocess.DEVNULL,capture_output=True,timeout=5400)
-            assert result.returncode==0,result.stderr.decode()+result.stdout.decode()
+            assert result.returncode==expected_exit,result.stderr.decode()+result.stdout.decode()
             assert not result.stderr
             return json.loads(result.stdout)
         assert invoke("init",str(spec_path),"--grant",str(grant_path))["provider_calls"]==0
@@ -1115,7 +1115,8 @@ def local_test_research_cli_scripted_campaign_and_retention(research_case: dict,
         held=json.loads(stopped.stdout)
         assert stopped.returncode==1 and not stopped.stderr and held["hold"]=="operator_stop",held
         assert held["started_attempts"]==3 and not held["decisions"] and "assessment" not in held
-        assert invoke("report",str(case["root"]))["started_attempts"]==3
+        replayed=invoke("report",str(case["root"]),expected_exit=1)
+        assert replayed==held and replayed["started_attempts"]==replayed["completed_attempts"]==3
         assert requests and all(row["model"]==config.model for row in requests)
         for name in ("canary","assessment"):
             _,starts,results,faults=harness.load_campaign_bundles((case["root"]/f"iterations/0001/{name}/campaign",))

@@ -53,12 +53,27 @@ the installed Codex (0.162.0) offline on a throwaway home: one in `test_launch.p
 the network, and two in `test_relay.py` through its `sandbox` command. They are skipped when it is not installed. None
 of these tests starts a model session, touches a terminal or opens a credential store.
 
-Native fixture tests require `MDTOOLS_U5_RUNNER` to name the explicit preserved
-executable. `local_test_research_cli_scripted_campaign_and_retention` runs the
-real research CLI in subprocesses through a complete local-fixture campaign.
-It uses a local response server behind the production transport contract, not
-an application-layer mock. Collect it explicitly with
-`-o 'python_functions=local_test_*'`; it must never select a real provider endpoint.
+Collect the native fixtures with `-o 'python_functions=local_test_*'`.
+Use only scripted loopback responses. The fixtures require distinct inputs.
+
+- For the current runner, point `MDTOOLS_U5_RUNNER` at the preserved
+  Claude Code 2.1.283 executable. The reference edit checks require a build
+  supporting `--refs`. Use the verified `current/pin.json` under
+  `MDTOOLS_EDIT_PIN_ROOT` with `MDTOOLS_EDIT_SOURCE_COMMIT` set to
+  `31800bf2f4c8d224c431d35cee8c80b890c4c3e4`. That producer exercises
+  both the reference and saved-snapshot edits.
+- Run `test_harness_refactor.py::local_test_baseline_native_suite`
+  separately. Its immutable controller at `572abb0a` requires Claude Code
+  2.1.272 and `MDTOOLS_U3_PIN_ROOT` with legacy `4d857d2d` and compact
+  `6daa2d8f`. The captured-stream test in `test_harness_json.py` reads
+  the original 2.1.272 fixtures from `MDTOOLS_U4_CAPTURED_ROOT`.
+
+`local_test_research_cli_scripted_campaign_and_retention` drives the
+research CLI through registration, both canaries and one assessment.
+After the requested pause, both advance and report must return exit 1
+with the same held state and no decision. An early permission denial may
+stop a writer before its cumulative usage receipt arrives. The full captured
+stream and the bytes received by a live reader are checked separately.
 
 On macOS, wrap native fixture checks in a network-only sandbox allowing loopback
 and denying other outbound connections. Confirm both local success and external

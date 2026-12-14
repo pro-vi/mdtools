@@ -859,12 +859,24 @@ Run with --override-ini python_functions=local_test_* and the genuine fixture
             result = run_event_fixture(root, events)
         assert result.grade.kind == ("not_run" if denied else "pass")
         assert len(calls) == (0 if denied else 1)
-        assert result.usage.input_tokens == 2 and result.usage.output_tokens == 2
-        assert result.usage.estimated_usd == events[-1]["total_cost_usd"]
         decoder = harness.ClaudeStreamDecoder()
         for event in events:
             decoder.accept(event)
         parsed = decoder.finish()
+        # Decode the whole preserved stream independently of the subprocess.
+        # An early denial stops the writer even if it has more bytes to send.
+        assert parsed.usage.input_tokens == 2 and parsed.usage.output_tokens == 2
+        assert parsed.usage.estimated_usd == events[-1]["total_cost_usd"]
+        emitted = b"".join((json.dumps(event, ensure_ascii=False) + "\n").encode() for event in events)
+        received = (root / "receipt/artifacts/stdout.bin").read_bytes()
+        assert emitted.startswith(received)
+        if received.rstrip(b"\n") == emitted.rstrip(b"\n"):
+            assert result.usage.input_tokens == 2 and result.usage.output_tokens == 2
+            assert result.usage.estimated_usd == events[-1]["total_cost_usd"]
+        else:
+            assert denied and result.permission_fault == "permission_denied"
+            assert not result.evidence_complete
+            assert result.usage.input_tokens is result.usage.output_tokens is result.usage.estimated_usd is None
         assert parsed.events[0].tool_use_id == parsed.events[1].tool_use_id == "toolu_local_permission_probe"
         assert parsed.receipt.final_text == events[-1]["result"]
         assert (source / name).read_bytes() == original
