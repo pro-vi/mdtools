@@ -2147,11 +2147,13 @@ def test_a_stop_that_races_the_spawn_ends_the_child_by_identity(world: World) ->
     assert submit_exact(world, run).accepted
     world.spawner.blocks()
 
-    def latch_now():
+    def stop_during_spawn(*args, **kwargs):
+        process = world.spawner(*args, **kwargs)
         records.write_latch(run.latch, records.StopReceipt(run.id, run.claim.request_sha256, 4, "agent_stop"))
+        return process
 
-    world.research.hooks["advance_argv"] = latch_now
-    ports = replace(world.ports, end_owned=lambda identity: records.stop_owned(identity, interrupt_seconds=30))
+    ports = replace(world.ports, popen=stop_during_spawn,
+                    end_owned=lambda identity: records.stop_owned(identity, interrupt_seconds=30))
     started = time.monotonic()
     response = control.handle_request({"run_id": run.id, "sequence": 2, "verb": "advance", "payload": {"goal_reading": reading(run)}},
                                       binding=world.binding, ports=ports)
