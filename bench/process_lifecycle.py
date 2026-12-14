@@ -400,7 +400,7 @@ def stop_and_reap(process: subprocess.Popen[bytes], timings: PhaseTimings) -> No
 
 
 def write_input(fd: int, data: bytes, offset: int) -> int:
-    """Advance only by confirmed bytes. A writable event can still lead to a full nonblocking pipe."""
+    """Return the next offset to try. A closed reader ends delivery even if some bytes were never sent."""
     try:
         return offset + os.write(fd, data[offset:offset + 65536])
     except BlockingIOError:
