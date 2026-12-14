@@ -317,6 +317,7 @@ def test_denial_stops_owned_process_before_later_effect(tmp_path: Path, monkeypa
         results_dir=tmp_path / "receipt", event_format="claude_stream", timeout_seconds=3)
     assert result.permission_fault == "permission_denied" and result.grade.kind == "not_run"
     assert not result.evidence_complete and calls == [] and not marker.exists()
+    assert result.usage.estimated_usd is None
     assert harness.AttemptStore(tmp_path / "receipt").persisted_fault() == "permission_denied"
 
 

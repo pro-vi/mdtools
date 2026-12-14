@@ -511,7 +511,11 @@ def test_permission_denial_precedes_grading(tmp_path: Path, monkeypatch: pytest.
         calls.append(kwargs["final_text"])
         return original(*args, **kwargs)
     monkeypatch.setattr(harness, "grade_submission", spy)
-    result = run_event_fixture(tmp_path.resolve(), synthetic_cli_events(denied=denied, final_text=" intact\n中文 "))
+    events = synthetic_cli_events(denied=denied, final_text=" intact\n中文 ")
+    # This case requires the charge. Deliver the denial in the terminal
+    # receipt itself so an earlier stop cannot prevent its delivery.
+    events = [event for event in events if event.get("subtype") != "permission_denied"]
+    result = run_event_fixture(tmp_path.resolve(), events)
     if denied:
         assert result.execution == ExecutionOutcome("infrastructure_error", "permission_denied")
         assert result.permission_fault == "permission_denied" and result.grade.kind == "not_run"
@@ -521,6 +525,23 @@ def test_permission_denial_precedes_grading(tmp_path: Path, monkeypatch: pytest.
             harness.AttemptStore(tmp_path / "receipt").assert_admission()
     else:
         assert result.grade.kind == "pass" and calls == [" intact\n中文 ".encode()]
+    assert harness.AttemptStore(tmp_path / "receipt").load()[1] == result
+
+
+def test_early_denial_only_accounts_for_usage_that_crossed_the_pipe(tmp_path: Path) -> None:
+    events = synthetic_cli_events(denied=True, final_text=" intact\n中文 ")
+    result = run_event_fixture(tmp_path.resolve(), events)
+    # A single write can exceed PIPE_BUF. Stopping on the first denial
+    # may leave the final cumulative receipt in the writer's buffer.
+    sent = b"".join((json.dumps(event, ensure_ascii=False) + "\n").encode() for event in events)
+    received = (tmp_path / "receipt/artifacts/stdout.bin").read_bytes()
+    assert sent.startswith(received)
+    assert result.execution == ExecutionOutcome("infrastructure_error", "permission_denied")
+    assert result.permission_fault == "permission_denied" and result.grade.kind == "not_run"
+    if received.rstrip(b"\n") == sent.rstrip(b"\n"):
+        assert result.usage.estimated_usd == 0.01
+    else:
+        assert result.usage.estimated_usd is None and not result.evidence_complete
     assert harness.AttemptStore(tmp_path / "receipt").load()[1] == result
 
 
