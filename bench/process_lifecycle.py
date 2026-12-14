@@ -399,6 +399,19 @@ def stop_and_reap(process: subprocess.Popen[bytes], timings: PhaseTimings) -> No
                 timings.cleanup_seconds = monotonic() - began
 
 
+def write_input(fd: int, data: bytes, offset: int) -> int:
+    """Advance only by confirmed bytes. A writable event can still lead to a full nonblocking pipe."""
+    try:
+        return offset + os.write(fd, data[offset:offset + 65536])
+    except BlockingIOError:
+        # The selector can keep reporting this pipe as writable. Yield between
+        # attempts, then return to the deadline and both output streams.
+        time.sleep(0.001)
+        return offset
+    except BrokenPipeError:
+        return len(data)
+
+
 def capture_command(argv: Sequence[str], *, timeout_seconds: float,
                     env: Mapping[str, str] | None, cwd: str | os.PathLike[str] | None = None,
                     input: bytes | None = None, output_limit: int | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -439,17 +452,17 @@ def capture_command(argv: Sequence[str], *, timeout_seconds: float,
                     raise ProcessDeadline(phase, timeout_seconds, timings)
                 for selected, _ in selector.select(min(0.05, remaining)):
                     if selected.data == "stdin":
-                        try:
-                            offset += os.write(selected.fd, input[offset:offset + 65536])
-                        except BrokenPipeError:
-                            offset = len(input)
+                        offset = write_input(selected.fd, input, offset)
                         if offset == len(input):
                             selector.unregister(selected.fileobj)
                             process.stdin.close()
                         continue
                     captured = output[selected.data]
                     size = 65536 if output_limit is None else min(65536, output_limit + 1 - len(captured))
-                    chunk = os.read(selected.fd, size)
+                    try:
+                        chunk = os.read(selected.fd, size)
+                    except BlockingIOError:
+                        continue
                     if not chunk:
                         selector.unregister(selected.fileobj)
                         continue

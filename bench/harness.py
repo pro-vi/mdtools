@@ -39,7 +39,7 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
 from bench.candidate_sandbox import SandboxPolicy, discard, run_contained
 from bench.claude_shell import ContainmentError, OwnedShells, process_state
 from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
-                                    PROCESS_REAP_TIMEOUT_SECONDS, capture_command, wait_for_exit, finish_cleanup)
+                                    PROCESS_REAP_TIMEOUT_SECONDS, capture_command, wait_for_exit, finish_cleanup, write_input)
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, DevelopmentPreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json,
     preparation_consent_from_dict, sha256_file, sha256_text, serial_schedule, selected_conditions)
@@ -1059,15 +1059,15 @@ def capture_process(process: subprocess.Popen[bytes], *, prompt: bytes,
                 for selected, _ in ready:
                     pipe, name = selected.fileobj, selected.data
                     if name == "stdin":
-                        try:
-                            offset += os.write(pipe.fileno(), prompt[offset:offset + 65536])
-                        except BrokenPipeError:
-                            offset = len(prompt)
+                        offset = write_input(pipe.fileno(), prompt, offset)
                         if offset == len(prompt):
                             selector.unregister(pipe)
                             pipe.close()
                         continue
-                    chunk = os.read(pipe.fileno(), 65536)
+                    try:
+                        chunk = os.read(pipe.fileno(), 65536)
+                    except BlockingIOError:
+                        continue
                     if not chunk:
                         selector.unregister(pipe)
                         continue

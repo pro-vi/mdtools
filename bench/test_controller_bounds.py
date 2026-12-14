@@ -45,6 +45,52 @@ def test_capture_returns_exact_streams_and_reaps() -> None:
     assert (result.returncode, result.stdout, result.stderr) == (7, b"out\n", b"err\n")
 
 
+@pytest.mark.parametrize("capture", ["command", "agent"])
+@pytest.mark.parametrize("stall", ["none", "write", "read"])
+def test_capture_retries_a_temporarily_full_pipe_without_losing_bytes(monkeypatch, capture: str, stall: str) -> None:
+    data = bytes(range(256)) * 512
+    argv = [sys.executable, "-I", "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"]
+    write, read = os.write, os.read
+    stalled = []
+
+    def write_some(fd, content):
+        if stall == "write" and not stalled and content.startswith(data[:256]):
+            stalled.append("write")
+            raise BlockingIOError(errno.EAGAIN, "try again")
+        return write(fd, content)
+
+    def read_some(fd, amount):
+        if stall == "read" and not stalled and amount == 65536:
+            stalled.append("read")
+            raise BlockingIOError(errno.EAGAIN, "try again")
+        return read(fd, amount)
+
+    monkeypatch.setattr(os, "write", write_some)
+    monkeypatch.setattr(os, "read", read_some)
+    if capture == "command":
+        result = process_lifecycle.capture_command(argv, timeout_seconds=30, env=None, input=data)
+        assert result.returncode == 0
+    else:
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        result = harness.capture_process(child, prompt=data, timeout_seconds=30)
+        assert result.exit_code == 0 and child.returncode == 0
+    assert stalled == ([] if stall == "none" else [stall])
+    assert result.stdout == data and result.stderr == b""
+
+
+@pytest.mark.parametrize("capture", ["command", "agent"])
+def test_a_child_ignoring_input_is_still_stopped_on_deadline(capture: str) -> None:
+    data = b"x" * (2 * 1024 * 1024)
+    argv = [sys.executable, "-I", "-c", "import time; time.sleep(60)"]
+    if capture == "command":
+        with pytest.raises(process_lifecycle.ProcessDeadline):
+            process_lifecycle.capture_command(argv, timeout_seconds=0.5, env=None, input=data)
+    else:
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        result = harness.capture_process(child, prompt=data, timeout_seconds=0.5)
+        assert result.execution.kind == "timed_out" and child.returncode is not None
+
+
 def test_capture_timeout_has_safe_timings_and_no_context_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     original = subprocess.Popen
     children = []
