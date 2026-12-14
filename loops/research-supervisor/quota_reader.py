@@ -150,6 +150,9 @@ class _Link:
     def send(self, message: Mapping[str, object]) -> None:
         data = memoryview(_encode(message))
         if "id" in message:
+            # A response already in the pipe cannot answer the request we are about to send.
+            while self._buffer or self._selector.select(0):
+                self._fill()
             self._outstanding.add(message["id"])
         try:
             while data:  # a message is a few hundred bytes, far under a pipe's capacity, so this does not wait on the child
@@ -161,9 +164,13 @@ class _Link:
         remaining = self._deadline - time.monotonic()
         if remaining <= 0 or not self._selector.select(remaining):
             raise _Failure(QuotaReadOutcome.TIMEOUT)
+        if not self._read_chunk():
+            raise _Failure(QuotaReadOutcome.CHILD_EXITED)
+
+    def _read_chunk(self) -> bool:
         chunk = os.read(self._output, 65536)
         if not chunk:
-            raise _Failure(QuotaReadOutcome.CHILD_EXITED)
+            return False
         self._total += len(chunk)
         self._buffer += chunk
         *lines, rest = bytes(self._buffer).split(b"\n")
@@ -174,6 +181,20 @@ class _Link:
             response = self._decode(line)
             if response is not None:
                 self._arrived.append(response)
+        return True
+
+    def finish(self, process: subprocess.Popen) -> None:
+        """Check through shutdown, including a second reply split across reads. Notifications remain harmless."""
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        until = time.monotonic() + EXIT_GRACE_SECONDS
+        while (remaining := until - time.monotonic()) > 0 and self._selector.select(remaining):
+            if not self._read_chunk():
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    wait_for_exit(process, timeout_seconds=max(0, until - time.monotonic()))
+                break
+        if self._buffer:
+            raise _Failure(QuotaReadOutcome.PROTOCOL)
 
     def _decode(self, line: bytes) -> _Response | None:
         try:
@@ -251,20 +272,6 @@ def _converse(link: _Link, route: QuotaRoute, codex_home: Path, clock: Callable[
         raise _Failure(QuotaReadOutcome.UNDECODABLE) from None
 
 
-def _end(process: subprocess.Popen, *, graceful: bool) -> None:
-    """End the child this read started and what it started. After an answer the child is first told its input has ended, which is how
-    an app-server is asked to finish; whatever is still running after the grace period, and anything after a failure, has its
-    process group stopped and is reaped. A fault here is raised: a child that cannot be shown to be gone is not a quiet failure."""
-    try:
-        if graceful:
-            with contextlib.suppress(OSError):
-                process.stdin.close()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                wait_for_exit(process, timeout_seconds=EXIT_GRACE_SECONDS)
-    finally:
-        stop_and_reap(process, PhaseTimings())
-
-
 def read_quota(route: QuotaRoute, *, codex: str, codex_home: Path, environment: Mapping[str, str], clock: Callable[[], float] = time.time,
                timeout_seconds: float = READ_TIMEOUT_SECONDS) -> QuotaRead:
     """Read the ordinary-usage permission and rate-limit windows once, for ``route``, from the Codex at ``codex``."""
@@ -274,17 +281,15 @@ def read_quota(route: QuotaRoute, *, codex: str, codex_home: Path, environment: 
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except (OSError, ValueError):
         return QuotaRead(QuotaReadOutcome.START_FAILED)
-    graceful = False
     try:
-        try:
-            with _Link(process, deadline) as link:
-                observation = _converse(link, route, codex_home, clock)
-        except _Failure as failure:
-            return QuotaRead(failure.outcome, error_code=failure.error_code)
-        graceful = True
+        with _Link(process, deadline) as link:
+            observation = _converse(link, route, codex_home, clock)
+            link.finish(process)
         return QuotaRead(QuotaReadOutcome.OBSERVED, observation)
+    except _Failure as failure:
+        return QuotaRead(failure.outcome, error_code=failure.error_code)
     finally:
-        _end(process, graceful=graceful)
+        stop_and_reap(process, PhaseTimings())
 
 
 class PassiveQuotaReader:

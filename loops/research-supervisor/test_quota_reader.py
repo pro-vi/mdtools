@@ -460,6 +460,42 @@ def test_a_protocol_violation_gives_no_observation(world, capfd, caplog, name):
     assert SECRET not in repr(last) + out + err + caplog.text
 
 
+@pytest.mark.parametrize("case", ["answer before the request", "two answers to one request", "notification"])
+@pytest.mark.parametrize("read_bytes", [1, 23], ids=["at_newline", "inside_line"])
+def test_the_quota_protocol_is_independent_of_pipe_read_boundaries(world, monkeypatch, case, read_bytes):
+    """Use the real child. Limit each read of its output so a write can straddle a read boundary."""
+    if case == "notification":
+        greeting = {"codexHome": str(world.home)}
+        notice = {"method": "configWarning", "params": {"summary": "notice"}}
+        world.script(initialize=[{"send_many": [{"id": "$id", "result": greeting}, notice]}],
+                     read=[{"send_many": [{"id": "$id", "result": read_result()}, notice]}])
+    else:
+        phase, actions = protocol_cases(world.home)[case]
+        world.script(**{phase: actions})
+    original_init, read = quota_reader._Link.__init__, os.read
+
+    def remember_pipe(link, process, deadline):
+        original_init(link, process, deadline)
+
+        def chunks(fd, size):
+            if fd != link._output:
+                return read(fd, size)
+            return read(fd, min(read_bytes, size))
+
+        monkeypatch.setattr(os, "read", chunks)
+
+    monkeypatch.setattr(quota_reader._Link, "__init__", remember_pipe)
+    if case == "notification":
+        assert admission(world.reader()(ROUTE)).admits
+    else:
+        no_observation(world, world.reader(), Outcome.PROTOCOL)
+
+
+def test_an_extra_reply_during_shutdown_invalidates_the_observation(world):
+    world.script(read=[reply(read_result()), {"sleep": 0.05}, reply(read_result())])
+    no_observation(world, world.reader(), Outcome.PROTOCOL)
+
+
 def test_a_line_or_flood_beyond_the_bounds_ends_the_read(world, monkeypatch):
     monkeypatch.setattr(quota_reader, "MAX_LINE_BYTES", 4096)
     world.script(read=[{"bytes": 10_000}])
