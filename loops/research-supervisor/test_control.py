@@ -150,7 +150,10 @@ class FakeResearch:
 
     def begin_preflight(self, records_, *, trace, goal_reading):
         self.calls.append("begin_preflight")
-        self.start = {"context": {"trace_path": str(trace), "prefix_bytes": trace.stat().st_size}, "provider_calls": 0}
+        with trace.open("rb") as source:
+            prefix = source.readline()
+        self.start = {"context": {"trace_path": str(trace), "prefix_bytes": len(prefix),
+                                  "prefix_sha256": digest_of(prefix)}, "provider_calls": 0}
         self.hook("begin_preflight")
         return self.start
 
@@ -456,13 +459,24 @@ def advance(world: World, run: records.Run, sequence: int) -> records.Response:
     return send(world, run, sequence, "advance", {"goal_reading": reading(run)})
 
 
+def continuation_proof(run: records.Run) -> dict:
+    start = control.preflight_start_of(run)
+    context = start["context"]
+    through = Path(context["trace_path"]).read_bytes()[:40]
+    prefix = context["prefix_bytes"]
+    assert 0 < prefix < len(through)
+    return {"continuation_verified": True, "research_id": run.claim.research_id,
+            "trace_verified_bytes": len(through), "start_sha256": control.digest(start),
+            "trace_prefix_sha256": digest_of(through[:prefix]), "trace_suffix_sha256": digest_of(through[prefix:])}
+
+
 def finish_report(run: records.Run, candidate: str, world: World, *, verdict: str = "inconclusive", **measurements) -> None:
     world.research.report_value = {
         "research_id": run.claim.research_id, "state": "finished", "hold": None, "started_attempts": 12, "completed_attempts": 12,
         "reserved_api_equivalent_usd": "0", "spent_api_equivalent_usd": "3.2", "usage_known": True,
         "decisions": [{"iteration_id": hexed("iteration"), "baseline": world.incumbent, "candidate": candidate, "verdict": verdict}],
         "measurements": measurements or {"cost_difference:percent": "-12.5", "success_difference:points": "-1.0"}}
-    world.research.proof_value = {"continuation_verified": True, "research_id": run.claim.research_id, "trace_verified_bytes": 40}
+    world.research.proof_value = continuation_proof(run)
     world.ledger = make_ledger(run.claim.research_id)
 
 
@@ -1777,16 +1791,14 @@ def test_reconcile_cannot_stop_a_live_preparation(world: World) -> None:
 
 
 @pytest.mark.parametrize("recover", ["replay", "reconcile", "restart"])
-def test_stop_before_claim_is_preserved_if_preparation_crashes_after_awaiting_goal(world: World, monkeypatch, recover: str) -> None:
+def test_a_persisted_request_stop_survives_a_crash_after_awaiting_goal(world: World, monkeypatch, recover: str) -> None:
     brief = make_brief(world)
     request = make_request(world, brief)
-    write, append = control.write_once, records.Run.append
-    stops = []
+    append = records.Run.append
 
-    def cancel(path, data, **kw):
-        if "evidence" in path.parts and not stops:
-            stops.append(records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop", sequence=7, ending=world.ports))
-        return write(path, data, **kw)
+    def leave_request_receipt():
+        receipt = records.StopReceipt("0" * 64, request.identity, 7, "agent_stop")
+        assert records.write_latch(world.store().request_latch(request.identity), receipt)
 
     def interrupt(run, chain, outcome, **kw):
         result = append(run, chain, outcome, **kw)
@@ -1795,12 +1807,12 @@ def test_stop_before_claim_is_preserved_if_preparation_crashes_after_awaiting_go
         return result
 
     with monkeypatch.context() as change:
-        change.setattr(control, "write_once", cancel)
+        world.research.hooks["initialize"] = leave_request_receipt
         change.setattr(records.Run, "append", interrupt)
         with pytest.raises(Crash):
             control.admit(request, brief, binding=world.binding, ports=world.ports)
-    assert len(stops) == 1 and stops[0].accepted and stops[0].run_id is None
     run = world.store().run(world.store().claims()[0])
+    assert run.request_latch.is_file() and not run.latch.exists()
     if recover == "replay":
         replay = control.admit(request, brief, binding=world.binding, ports=world.ports)
         assert replay.outcome is Outcome.STOPPED and replay.objective is None
@@ -1841,23 +1853,30 @@ def test_a_stop_that_lands_between_the_checks_and_the_claim_spends_no_slot(world
 
 
 def test_a_stop_that_loses_the_race_for_the_claim_still_ends_the_run(world: World, monkeypatch) -> None:
-    """The stop writes its request latch and finds no claim; the claim is written a moment later."""
+    """Cancel just after the claim is linked, while the admitting process still owns the run."""
     brief = make_brief(world)
     request = make_request(world, brief)
     original = records.write_once
-    fired: list[Path] = []
+    replies = []
 
-    def spying(path, data, **keywords):
-        if "evidence" in path.parts and not fired:
-            fired.append(path)
-            late = records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop", sequence=1,
-                                                         ending=world.ports)
-            assert late.run_id is None  # no claim to stop yet
-        return original(path, data, **keywords)
+    def cancel():
+        replies.append(records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop",
+                                                             sequence=1, ending=world.ports))
 
-    monkeypatch.setattr(control, "write_once", spying)
+    worker = threading.Thread(target=cancel)
+
+    def after_claim(path, data, **keywords):
+        result = original(path, data, **keywords)
+        if path == world.store().claim_path(1):
+            worker.start()
+        return result
+
+    monkeypatch.setattr(control, "write_once", after_claim)
+    world.research.hooks["initialize"] = lambda: worker.join(timeout=10)
     result = control.admit(request, brief, binding=world.binding, ports=world.ports)
-    assert fired and result.outcome is Outcome.STOPPED and result.reason == "agent_stop"
+    assert not worker.is_alive() and len(replies) == 1
+    assert replies[0].accepted and replies[0].run_id == result.run_id
+    assert result.outcome is Outcome.STOPPED and result.reason == "agent_stop"
     assert len(world.store().claims()) == 1 and world.store().claim_path(1).is_file()
 
 
@@ -2683,7 +2702,7 @@ def test_finished_state_prose_and_screens_cannot_close_a_run(world: World) -> No
     assert close(world, run).detail["detail"] == ["evidence", "replay"]
     world.research.proof_value = {"continuation_verified": False, "research_id": run.claim.research_id, "trace_verified_bytes": 40}
     assert "continuation" in close(world, run).detail["detail"]
-    world.research.proof_value = {"continuation_verified": True, "research_id": run.claim.research_id, "trace_verified_bytes": 40}
+    world.research.proof_value = continuation_proof(run)
     world.ledger = make_ledger()
     assert "accounting" in close(world, run).detail["detail"]
     world.ledger = make_ledger(run.claim.research_id, faults=("research_held",))

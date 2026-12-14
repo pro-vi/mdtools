@@ -927,7 +927,7 @@ def test_a_probe_in_the_throwaway_home_selects_the_profile_the_configuration_def
 def test_the_launch_script_replaces_itself_with_the_session_in_the_bound_home(world: World) -> None:
     plan = world.prepare()
     prompt = "Line one.\nLine two with 'quotes' and \"double\" and $dollar and `ticks`."
-    path = launch.write_launch_script(world.work, plan, prompt)
+    path = launch.write_launch_script(world.work, plan, prompt, stop_paths=(), pins=())
     assert stat.S_IMODE(path.stat().st_mode) == 0o700
     lines = path.read_text().splitlines()
     assert lines[0] == "#!/bin/sh" and lines[1].startswith("exec ")
@@ -1550,7 +1550,7 @@ def test_a_dollar_that_names_nothing_does_not_refuse_the_start_message(text: str
 def test_the_start_message_is_a_valid_launch_prompt(world: World) -> None:
     prompt = message_for()
     assert world.prepare().argv(prompt)[-1] == prompt and len(prompt) < launch.MAX_PROMPT_CHARACTERS
-    script = launch.launch_script(world.prepare(), prompt)
+    script = launch.launch_script(world.prepare(), prompt, stop_paths=(), pins=())
     assert not SHIM.search(script) and shlex.split(script.split("exec ", 1)[1])[-1] == prompt
 
 
