@@ -678,6 +678,115 @@ def test_observed_cost_limit_receipt_is_operational_not_integrity_failure() -> N
     assert parsed.receipt.usage.completeness == "complete"
 
 
+@pytest.mark.parametrize("model,reason", [(None, "model_identity_unavailable"), ("different", "model_mismatch"),
+                                             ("synthetic-model", None)])
+def test_limit_receipts_report_the_observed_model_before_admission(model, reason) -> None:
+    events = synthetic_cli_events()
+    events[-1].update(subtype="error_max_turns", terminal_reason="max_turns", is_error=True,
+                      modelUsage={model: {}} if model else {})
+    faults = []
+    decoder = harness.ClaudeStreamDecoder(backend="claude_cli", requested_model="synthetic-model", on_fault=faults.append)
+    for event in events:
+        decoder.accept(event)
+    receipt = decoder.finish().receipt
+    assert receipt.observed_model == model and receipt.usage.estimated_usd == 0.01
+    assert faults == ([reason] if reason else [])
+    expected = ExecutionOutcome("infrastructure_error", reason) if reason else ExecutionOutcome("budget_exhausted", "turn_limit")
+    assert receipt.execution == expected
+
+
+@pytest.mark.parametrize("case", ["executed", "last_unexecuted", "missing_init", "missing_profile", "wrong_profile",
+                                  "missing_launch", "unreported_launch", "missing_earlier_result", "different_limit",
+                                  "unlisted_launch", "unlisted_after_close", "wrong_parent", "missing_owner",
+                                  "upgraded_usage", "relabelled_usage", "pending_other_tool"])
+def test_archived_limits_prove_the_terminal_reason_and_shell_history(tmp_path: Path, case: str) -> None:
+    from bench.test_trial_records import key
+    from bench.trial_records import AttemptStart
+
+    directory = tmp_path.resolve() / "attempt"
+    store = harness.AttemptStore(directory)
+    store.start(AttemptStart(key(), "claude_cli", 0.1, "synthetic-model"))
+    events = synthetic_cli_events()
+    events[0].update(tools=["Bash"], permissionMode="dontAsk")
+    events[-1].update(subtype="error_max_budget_usd", terminal_reason="budget_exhausted", is_error=True)
+    if case == "missing_init":
+        events.pop(0)
+    if case in ("upgraded_usage", "relabelled_usage"):
+        events[-1].pop("duration_ms")
+    if case == "pending_other_tool":
+        events[1]["message"]["content"][0]["name"] = "Read"
+        del events[2]
+    if case in ("last_unexecuted", "missing_earlier_result"):
+        second = synthetic_cli_events(tool_id="call:B")
+        events = [events[0], events[1]]
+        if case == "last_unexecuted":
+            events.extend([synthetic_cli_events()[2], second[1]])
+        else:
+            events.extend([second[1], second[2]])
+        events.append({**second[-1], "subtype": "error_max_budget_usd", "terminal_reason": "budget_exhausted", "is_error": True})
+    decoder = harness.ClaudeStreamDecoder(backend="claude_cli", requested_model="synthetic-model")
+    for event in events:
+        store.append_event(event)
+        decoder.accept(event)
+    receipt = decoder.finish().receipt
+    artifacts = {}
+
+    def evidence(name, data):
+        file = directory / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_bytes(data)
+        artifacts[name] = harness.sha256_file(file)
+
+    profile = "workspace/control/profile.sb"
+    evidence(profile, b"synthetic profile")
+    commands = ["env", "true && eval 'echo synthetic'"]
+    owner = {"pid": 999, "seconds": 100, "microseconds": 1}
+    if case != "missing_owner":
+        evidence("workspace/control/registry/closed", json.dumps({"owner": owner}).encode())
+    if case in ("unreported_launch", "unlisted_launch"):
+        commands.append("true && eval 'echo additional'")
+    if case in ("missing_launch", "pending_other_tool"):
+        commands.pop()
+    for i, command in enumerate(commands):
+        entry = f"workspace/control/registry/shell-{1000+i}-101-1.json"
+        row = {"identity": {"pid": 1000+i, "seconds": 101, "microseconds": 1},
+               "parent": {**owner, "pid": 998} if case == "wrong_parent" else owner, "cwd": str(directory),
+               "argv": ["-c", command], "profile_sha256": "0" * 64 if case == "wrong_profile" else artifacts[profile]}
+        evidence(entry, json.dumps(row).encode())
+    if case == "unlisted_launch":
+        del artifacts[entry]
+    if case == "missing_profile":
+        del artifacts[profile]
+    execution = ExecutionOutcome("budget_exhausted", "turn_limit") if case == "different_limit" else receipt.execution
+
+    def record():
+        charged = receipt.usage
+        if case in ("upgraded_usage", "relabelled_usage"):
+            charged = replace(charged, elapsed_seconds=1, completeness="complete" if case == "upgraded_usage" else "partial")
+        return store.finalize(execution=execution, grade=Grade("not_run", execution.reason), usage=charged,
+                              artifacts=artifacts, evidence_complete=True, observed_model=receipt.observed_model)
+
+    if case in ("unlisted_after_close", "relabelled_usage"):
+        saved = record()
+        assert store.load()[1] == saved
+        if case == "unlisted_after_close":
+            (directory / "workspace/control/registry/shell-1002-101-1.json").write_bytes((directory / entry).read_bytes())
+        else:
+            assert not saved.live_study_evidence
+            path = directory / "result.json"
+            raw = json.loads(path.read_bytes())
+            raw["usage"]["completeness"] = "complete"
+            path.write_text(json.dumps(raw))
+        with pytest.raises(RecordIntegrityError, match="limit evidence"):
+            store.load()
+    elif case in ("executed", "last_unexecuted"):
+        saved = record()
+        assert store.load()[1] == saved and saved.live_study_evidence
+    else:
+        with pytest.raises(RecordIntegrityError, match="limit evidence"):
+            record()
+
+
 def test_completed_receipt_still_requires_every_tool_result() -> None:
     events = [event for event in synthetic_cli_events() if event["type"] != "user"]
     decoder = harness.ClaudeStreamDecoder()

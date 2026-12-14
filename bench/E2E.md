@@ -433,6 +433,17 @@ pipes, owned child cleanup, saved-hold replay and fixed diagnostic labels.
   child holds refuse further work. Protected rename sources remain in scope
   checks. Accounted turn/cost stops remain unsuccessful workflows, distinct
   from infrastructure errors.
+- A scored turn or cost limit requires the requested model, complete usage,
+  the recorded shell settings and a matching profile for each launch. With
+  Claude Code 2.1.283 a cost limit can leave a final tool proposal without
+  execution. Replies must cover a prefix of the Bash calls. The number
+  of registered Bash evaluations must equal the number of answered calls.
+  The registry records the parent process and profile for each launch.
+  This check cannot match individual commands to launches. Replay checks
+  the registry inventory, the terminal reason and the reported usage.
+  Exercise these cases in
+  `test_harness_json.py`, `test_claude_containment.py` and
+  `test_trial_records.py`. Preserve the original sources for older reports.
 - **Launcher preparation:** the Claude Code 2.1.283 shell launcher runs once
   with no arguments before an attempt start is published. Its 1800-second
   warm-up must exit 78 without registration. Wrong exit, timeout, spawn failure

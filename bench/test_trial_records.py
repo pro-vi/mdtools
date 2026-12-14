@@ -198,6 +198,21 @@ def test_accounted_live_limit_is_study_evidence_without_semantic_grade(reason: s
         grade=Grade("not_run", "transient_transport")).live_study_evidence
 
 
+@pytest.mark.parametrize("reason", ["turn_limit", "cost_limit"])
+@pytest.mark.parametrize("fault,hold", [(None, None), ("model_missing", "model_identity_unavailable"),
+        ("model_changed", "model_mismatch"), ("partial_usage", "incomplete_evidence")])
+def test_live_limit_requires_a_measured_treatment_before_the_next_attempt(reason, fault, hold) -> None:
+    charged = Usage(1, 1, 0, 0, 0.01, 1, 0, "claude_terminal", "complete")
+    if fault == "partial_usage":
+        charged = replace(charged, cache_read_tokens=None, completeness="partial")
+    observed = {"model_missing": None, "model_changed": "other"}.get(fault, "requested")
+    limited = replace(result(execution=ExecutionOutcome("budget_exhausted", reason)),
+                      backend="claude_cli", requested_model="requested", observed_model=observed, usage=charged)
+    assert limited.live_study_evidence is (hold is None)
+    assert admission_fault(limited) == hold
+    assert limited.usage.estimated_usd == 0.01 and limited.grade.kind == "not_run"
+
+
 def test_synthetic_records_never_qualify_as_live_evidence() -> None:
     assert not result().live_study_evidence
     with pytest.raises(RecordIntegrityError):

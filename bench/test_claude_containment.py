@@ -114,6 +114,37 @@ def synthetic_native_runner(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
 
 
 @NATIVE
+@pytest.mark.parametrize("fault", [None, "missing_init", "model", "missing_launch", "permission_mode", "unexecuted"])
+def test_a_native_limit_checks_what_ran_before_grading(tmp_path: Path, monkeypatch, fault) -> None:
+    root = tmp_path.resolve()
+    task, fixtures, expected = synthetic_task(root)
+    runner = ClaudeRunner(str(Path(sys.executable).resolve()), "http://127.0.0.1:9",
+                          "claude-haiku-4-5-20251001", None, "disabled")
+    events = synthetic_cli_events()
+    events[0].update(tools=["Bash"], permissionMode="default" if fault == "permission_mode" else "dontAsk")
+    events[-1].update(modelUsage={} if fault == "model" else {runner.model: {}},
+                      subtype="error_max_budget_usd", terminal_reason="budget_exhausted", is_error=True)
+    emitted = [] if fault == "missing_init" else [events[0]]
+    if fault == "missing_launch":
+        emitted.extend(events[1:3])
+    elif fault == "unexecuted":
+        emitted.append(events[1])
+    emitted.append(events[-1])
+    data = "\n".join(json.dumps(event) for event in emitted)
+    script = f"import sys; sys.stdin.read(); print({data!r})"
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda self: None)
+    monkeypatch.setattr(ClaudeRunner, "provenance_locators", lambda self: {})
+    monkeypatch.setattr(ClaudeRunner, "command", lambda self: [runner.executable, "-I", "-c", script])
+    result = harness.run_agent(task, fixture_root=fixtures, expected_root=expected, command=[],
+                               claude=runner, results_dir=root / "result")
+    valid = fault in (None, "unexecuted")
+    assert result.execution.kind == ("budget_exhausted" if valid else "infrastructure_error")
+    assert harness.admission_fault(result) == (None if valid else "configuration_error")
+    assert result.grade.kind == "not_run" and result.usage.estimated_usd == 0.01
+    assert harness.AttemptStore(root / "result").load()[1] == result
+
+
+@NATIVE
 def test_native_boundary_warms_once_without_registering(synthetic_native_runner: dict, tmp_path: Path) -> None:
     case = synthetic_native_runner
     boundary = boundary_at(tmp_path.resolve() / "attempt")

@@ -208,6 +208,20 @@ def acquire_registry_lock(handle: BinaryIO) -> None:
             continue
 
 
+def shell_registration(name: str, payload: bytes, owner: ProcessIdentity) -> dict[str, object]:
+    """Check one saved launch against its original parent, independent of the current process table."""
+    raw = json.loads(payload)
+    if type(raw) is not dict or set(raw) != {'identity', 'parent', 'argv', 'cwd', 'profile_sha256'}:
+        raise ContainmentError('malformed shell registration')
+    child = ProcessIdentity(**raw['identity'])
+    parent = ProcessIdentity(**raw['parent'])
+    if parent != owner or child == owner:
+        raise ContainmentError('foreign shell registration')
+    if name != f'shell-{child.pid}-{child.seconds}-{child.microseconds}.json':
+        raise ContainmentError('shell registration name mismatch')
+    return raw
+
+
 class OwnedShells:
     """Close launch admission and stop only the parent and registered sessions.
 
@@ -229,17 +243,7 @@ The native profile denies signals to other processes; cleanup is controller-owne
         for path in sorted(self.registry.glob('shell-*.json')):
             if path.is_symlink():
                 raise ContainmentError('symlink in shell registrations')
-            raw = json.loads(path.read_bytes())
-            if type(raw) is not dict or set(raw) != {'identity', 'parent', 'argv', 'cwd', 'profile_sha256'}:
-                raise ContainmentError('malformed shell registration')
-            child = ProcessIdentity(**raw['identity'])
-            parent = ProcessIdentity(**raw['parent'])
-            if parent != self.owner or child == self.owner:
-                raise ContainmentError('foreign shell registration')
-            expected = f'shell-{child.pid}-{child.seconds}-{child.microseconds}.json'
-            if path.name != expected:
-                raise ContainmentError('shell registration name mismatch')
-            records.append(raw)
+            records.append(shell_registration(path.name, path.read_bytes(), self.owner))
         return records
 
     def stop(self) -> None:

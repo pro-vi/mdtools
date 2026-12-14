@@ -484,7 +484,7 @@ class TrialDisposition:
 
 def model_identity_fault(*, backend: str, execution: ExecutionOutcome,
                          requested_model: str | None, observed_model: str | None) -> str | None:
-    """Missing model after completion is a fault; pre-model provider errors are not.
+    """A completion or a scored limit requires the requested model. A pre-model provider error may lack it.
 
     Actual identifiers compare exactly to the frozen request. No alias, family
     or case conversion is inferred from an unknown provider response.
@@ -492,7 +492,7 @@ def model_identity_fault(*, backend: str, execution: ExecutionOutcome,
     if backend != "claude_cli":
         return None
     if observed_model is None:
-        return "model_identity_unavailable" if execution.kind == "completed" else None
+        return "model_identity_unavailable" if execution.kind in ("completed", "budget_exhausted") else None
     if requested_model is None or observed_model != requested_model:
         return "model_mismatch"
     return None
@@ -512,6 +512,8 @@ def admission_fault(result: AttemptResult) -> str | None:
     if result.grade.kind == "unavailable":
         return result.grade.reason
     if not result.evidence_complete:
+        return "incomplete_evidence"
+    if result.backend == "claude_cli" and result.execution.kind == "budget_exhausted" and not result.live_study_evidence:
         return "incomplete_evidence"
     return None
 

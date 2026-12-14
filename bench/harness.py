@@ -37,7 +37,7 @@ from bench.command_policy import (CliCondition, ConditionPin, ClaudeRunner, CLAU
     resolve_toolkit, stage_condition, tool_reference, verify_condition, ToolGuidance, _stop_owned_group,
     NativeWarmupError, bounded_platform)
 from bench.candidate_sandbox import SandboxPolicy, discard, run_contained
-from bench.claude_shell import ContainmentError, OwnedShells, process_state
+from bench.claude_shell import ContainmentError, OwnedShells, ProcessIdentity, process_state, shell_registration
 from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, ProcessDeadline,
                                     PROCESS_REAP_TIMEOUT_SECONDS, capture_command, wait_for_exit, finish_cleanup, write_input)
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
@@ -142,6 +142,7 @@ Callbacks are synchronous. The fault is latched before persistence/cleanup,
         self.integrity_fault: str | None = None
         self.receipt: RunReceipt | None = None
         self.partial_usage = Usage()
+        self.initial: list[dict[str, object]] = []
         self._events: list[ClaudeEvent] = []
         self._calls: dict[str, ToolCall] = {}
         self._results: dict[str, ToolResult] = {}
@@ -175,6 +176,8 @@ Callbacks are synchronous. The fault is latched before persistence/cleanup,
                 raise RecordIntegrityError("provider event must be an object")
             if self.on_raw is not None:
                 self.on_raw(raw)
+            if raw.get("type") == "system" and raw.get("subtype") == "init":
+                self.initial.append({key: raw.get(key) for key in ("tools", "permissionMode")})
         except (OSError, ValueError, TypeError) as exc:
             self._fault("trace_integrity")
             if self.on_fault is not None:
@@ -323,7 +326,7 @@ Callbacks are synchronous. The fault is latched before persistence/cleanup,
             require_text(observed_model, "observed model")
         identity_fault = model_identity_fault(backend=self.backend, execution=execution,
             requested_model=self.requested_model, observed_model=observed_model)
-        if identity_fault and execution.kind == "completed":
+        if identity_fault and execution.kind in ("completed", "budget_exhausted"):
             execution = ExecutionOutcome("infrastructure_error", identity_fault)
         usage = self._decode_usage(raw, complete=True)
         self.receipt = RunReceipt(execution, usage, final_text, observed_model, denials,
@@ -803,10 +806,33 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
         if fault:
             raise RecordIntegrityError(f"campaign admission held: {fault}")
 
-    def _assert_artifacts(self, artifacts: dict[str, str]) -> None:
+    def _verified_inputs(self, artifacts: dict[str, str], *, keep_registry: bool) -> dict[str, bytes]:
+        """Use the bytes just checked against the manifest for this verification only."""
+        inputs = {}
         for reference, digest in artifacts.items():
-            if hashlib.sha256(self._read_evidence(reference)).hexdigest() != digest:
+            content = self._read_evidence(reference)
+            if hashlib.sha256(content).hexdigest() != digest:
                 raise RecordIntegrityError("artifact digest mismatch")
+            if reference == "events.jsonl" or (keep_registry and reference.startswith("workspace/control/registry/")):
+                inputs[reference] = content
+        if "events.jsonl" not in inputs:
+            raise RecordIntegrityError("attempt lacks its event stream")
+        return inputs
+
+    def _limit_shells(self, inputs: dict[str, bytes]) -> list[dict[str, object]]:
+        registry = "workspace/control/registry/"
+        try:
+            closed = decode_record_json(inputs[registry + "closed"])
+            owner = ProcessIdentity(**closed["owner"])
+            actual = {name for name in os.listdir(self.directory / registry)
+                      if name.startswith("shell-") and name.endswith(".json")}
+            recorded = {name[len(registry):] for name in inputs
+                        if name.startswith(registry + "shell-") and name.endswith(".json")}
+            if actual != recorded:
+                raise RecordIntegrityError("incomplete limit evidence")
+            return [shell_registration(name, inputs[registry + name], owner) for name in sorted(actual)]
+        except (KeyError, TypeError, ValueError, OSError, ContainmentError):
+            raise RecordIntegrityError("invalid shell limit evidence") from None
 
     def submission_format(self, grade: Grade, artifacts: Mapping[str, str]) -> SubmissionFormat | None:
         """Verify the policy and syntax evidence without regrading saved work."""
@@ -845,7 +871,9 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
     def _assert_trace(self, start: AttemptStart, execution: ExecutionOutcome,
                       grade: Grade, permission_reason: str | None, usage: Usage,
                       observed_model: str | None, artifacts: dict[str, str]) -> None:
-        payload = self._read_evidence("events.jsonl")
+        live_limit = start.backend == "claude_cli" and execution.kind == "budget_exhausted"
+        inputs = self._verified_inputs(artifacts, keep_registry=live_limit)
+        payload = inputs["events.jsonl"]
         if not payload and start.backend == "synthetic":
             return  # The explicit synthetic text transport has no CLI envelope.
         decoder = ClaudeStreamDecoder(backend=start.backend, requested_model=start.requested_model)
@@ -860,6 +888,12 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
             raise RecordIntegrityError("result erased trace permission fault")
         if execution.kind == "completed" and (parsed.receipt is None or parsed.receipt.execution.kind != "completed" or parsed.integrity_fault):
             raise RecordIntegrityError("trace cannot establish normal completion")
+        if live_limit:
+            profile = artifacts.get("workspace/control/profile.sb")
+            if (parsed.integrity_fault or parsed.receipt is None or parsed.receipt.execution != execution or
+                    (usage.completeness == "complete" and parsed.usage.completeness != "complete") or
+                    not profile or not _native_trace_conforms(decoder, self._limit_shells(inputs), profile)):
+                raise RecordIntegrityError("inconsistent limit evidence")
         expected_usage = parsed.usage
         # These quantities come from the cumulative receipt/observed tool trace.
         # Elapsed seconds belong to the controller's independent monotonic clock.
@@ -895,10 +929,9 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
         if manifest != {"schema": SCHEMA, "record": "artifact_manifest", "key": record_dict(start.key),
                         "artifacts": dict(result.artifacts), "evidence_complete": result.evidence_complete}:
             raise RecordIntegrityError("artifact manifest contradicts result")
-        self._assert_artifacts(dict(result.artifacts))
-        self.submission_format(result.grade, result.artifacts)
         self._assert_trace(start, result.execution, result.grade, result.permission_fault,
                            result.usage, result.observed_model, dict(result.artifacts))
+        self.submission_format(result.grade, result.artifacts)
         if self.persisted_fault() == "permission_denied" and result.permission_fault != "permission_denied":
             raise RecordIntegrityError("final record erased persisted permission fault")
         return start, result
@@ -919,14 +952,13 @@ The atomic publication is an exclusive hard link to a flushed candidate. Its
                 raise RecordIntegrityError("required trace fault forbids completion")
             identity_fault = model_identity_fault(backend=start.backend, execution=execution,
                 requested_model=start.requested_model, observed_model=observed_model)
-            if identity_fault and execution.kind == "completed":
+            if identity_fault and execution.kind in ("completed", "budget_exhausted"):
                 execution = ExecutionOutcome("infrastructure_error", identity_fault)
                 grade = Grade("not_run", identity_fault)
             recorded = dict(artifacts)
             recorded["events.jsonl"] = sha256_file(self.directory / "events.jsonl")
-            self._assert_artifacts(recorded)
-            self.submission_format(grade, recorded)
             self._assert_trace(start, execution, grade, permission_fault, usage, observed_model, recorded)
+            self.submission_format(grade, recorded)
             manifest_bytes = (canonical_json({"schema": SCHEMA, "record": "artifact_manifest",
                 "key": record_dict(start.key), "artifacts": recorded,
                 "evidence_complete": evidence_complete}) + "\n").encode()
@@ -1282,9 +1314,25 @@ def _native_shell_conforms(*, initial: Sequence[dict[str, object]], tool_calls: 
     return (len(initial) == 1 and initial[0].get("tools") == ["Bash"] and
         initial[0].get("permissionMode") == "dontAsk" and
         all(event.tool_name == "Bash" for event in tool_calls) and
-        all(raw["profile_sha256"] == profile_sha256 for raw in registrations) and
+        all(isinstance(raw, dict) and raw.get("profile_sha256") == profile_sha256 and
+            isinstance(raw.get("argv"), list) and all(isinstance(arg, str) for arg in raw["argv"])
+            for raw in registrations) and
         sum(any("&& eval " in arg for arg in raw["argv"]) for raw in registrations) == len(tool_calls) and
         (not tool_calls or any(raw["argv"] == ["-c", "env"] for raw in registrations)))
+
+
+def _native_trace_conforms(decoder: ClaudeStreamDecoder, registrations: Sequence[dict[str, object]],
+                           profile_sha256: str) -> bool:
+    """A limit can leave trailing tool proposals unexecuted. The executed calls still need replies and registrations."""
+    parsed = decoder.parsed
+    calls = [event for event in parsed.events if isinstance(event, ToolCall)]
+    if parsed.receipt is not None and parsed.receipt.execution.kind == "budget_exhausted":
+        answered = {event.tool_use_id for event in parsed.events if isinstance(event, ToolResult)}
+        executed = calls[:len(answered)]
+        if answered != {call.tool_use_id for call in executed} or any(call.tool_name != "Bash" for call in calls[len(answered):]):
+            return False
+        calls = executed
+    return _native_shell_conforms(initial=decoder.initial, tool_calls=calls, registrations=registrations, profile_sha256=profile_sha256)
 
 
 @dataclass(frozen=True)
@@ -1533,13 +1581,10 @@ def run_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
                     evidence_complete = False
                 if boundary is not None:
                     registrations = owned.registrations()
-                    tool_calls = [event for event in decoder.parsed.events if isinstance(event, ToolCall)]
-                    raw_events = [decode_record_json(line) for line in (results_dir / "events.jsonl").read_bytes().splitlines()]
-                    initial = [event for event in raw_events if event.get("type") == "system" and event.get("subtype") == "init"]
-                    conforming = _native_shell_conforms(initial=initial, tool_calls=tool_calls,
-                        registrations=registrations, profile_sha256=boundary.hashes[str(workspace / "control/profile.sb")])
-                    if execution.kind == "completed" and (not conforming or decoder.receipt.observed_model != claude.model):
-                        execution = ExecutionOutcome("infrastructure_error", "configuration_error")
+                    if execution.kind in ("completed", "budget_exhausted"):
+                        conforming = _native_trace_conforms(decoder, registrations, boundary.hashes[str(workspace / "control/profile.sb")])
+                        if not conforming or decoder.receipt is None or decoder.receipt.observed_model != claude.model:
+                            execution = ExecutionOutcome("infrastructure_error", "configuration_error")
                     for path in boundary.registry.iterdir():
                         if path.is_file():
                             reference = str(path.relative_to(results_dir))
