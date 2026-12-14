@@ -1,0 +1,453 @@
+{
+  "date": "2026-10-03",
+  "experiment_id": "d542acdfb83cf30a5d71ef87505722931aa8bbb63f9cab2efada0d7c512ff25d",
+  "producer_commit": "649c0131765be00a08e9bd630dfb114785321285",
+  "controller_commit": "a48ca3cb32ddbd86464aaca386e40dcdf52abf49",
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "method": "Replay each saved terminal answer through the frozen grader, then remove only prose before its single final JSON fence and replay the untouched fenced payload. Separately run the pinned CLI on frozen inputs and project its data into the unchanged answer contract.",
+  "trace_audit": [
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "current-compact",
+      "repetition": 0,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "990ded9c20a43b60a595afbedf5509378b60b97be333fae7026cc2916694764f",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "current-compact",
+      "repetition": 1,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "c220b7337a8459ca343362d2925e25ec631d397529fa3a462eb7eadc7eb8cc94",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "current-compact",
+      "repetition": 2,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "e9a27f82d46e22e54b27147c8f51d6c6a77c868a554cc5940b8e5bdaef2846ea",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "current-compact",
+      "repetition": 3,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "990ded9c20a43b60a595afbedf5509378b60b97be333fae7026cc2916694764f",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "current-compact",
+      "repetition": 4,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "c220b7337a8459ca343362d2925e25ec631d397529fa3a462eb7eadc7eb8cc94",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "original-md",
+      "repetition": 0,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "3988804a2df10b04f9ffd7f50b7f077f10ddcfddbd5ae3670da12e79de72518d",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "original-md",
+      "repetition": 1,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "c220b7337a8459ca343362d2925e25ec631d397529fa3a462eb7eadc7eb8cc94",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "original-md",
+      "repetition": 2,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "c220b7337a8459ca343362d2925e25ec631d397529fa3a462eb7eadc7eb8cc94",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "original-md",
+      "repetition": 3,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "3988804a2df10b04f9ffd7f50b7f077f10ddcfddbd5ae3670da12e79de72518d",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T22",
+      "condition": "original-md",
+      "repetition": 4,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "3988804a2df10b04f9ffd7f50b7f077f10ddcfddbd5ae3670da12e79de72518d",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "current-compact",
+      "repetition": 0,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "3ad7a4ad98bd9624f7a3a5a8ffc38dc12f2bc58001226c3dda0ac4980089267f",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "current-compact",
+      "repetition": 1,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 2,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "current-compact",
+      "repetition": 2,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "3ad7a4ad98bd9624f7a3a5a8ffc38dc12f2bc58001226c3dda0ac4980089267f",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "current-compact",
+      "repetition": 3,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "current-compact",
+      "repetition": 4,
+      "official_grade": {
+        "kind": "fail",
+        "reason": "invalid_submission:invalid_json"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": true,
+      "payload_sha256": "3ad7a4ad98bd9624f7a3a5a8ffc38dc12f2bc58001226c3dda0ac4980089267f",
+      "bash_calls": 1,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "original-md",
+      "repetition": 0,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 2,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "original-md",
+      "repetition": 1,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 2,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "original-md",
+      "repetition": 2,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 2,
+      "bash_errors": 0
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "original-md",
+      "repetition": 3,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 10,
+      "bash_errors": 6
+    },
+    {
+      "prefix_only_removed_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "task": "T9",
+      "condition": "original-md",
+      "repetition": 4,
+      "official_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "payload_only_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "prefix_removed": false,
+      "payload_sha256": "8d82dc1835d0655ffa94f2761cf9c5020fe5b986398a84a3561a8e50219f38fd",
+      "bash_calls": 3,
+      "bash_errors": 0
+    }
+  ],
+  "free_cli_replay": [
+    {
+      "task": "T9",
+      "pinned_cli_projection_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "rows": 16,
+      "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+    },
+    {
+      "task": "T22",
+      "pinned_cli_projection_grade": {
+        "kind": "pass",
+        "reason": "json_match"
+      },
+      "rows": 2,
+      "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+    }
+  ],
+  "official_scores_changed": false,
+  "interpretation": "Eight redesigned failures on T9/T22 are final-answer formatting failures with correct payloads. All original/redesigned payloads on these tasks pass the unchanged grader. This diagnoses the immediate rejection mechanism, not the reason for the model's behavior or the effect of a future intervention. Official scores and source receipts remain unchanged.",
+  "new_evaluation_model_calls": 0
+}

@@ -1276,3 +1276,136 @@ Saved evidence: [report](runs/cli-flag-guidance-haiku-2026-10-02/report.json),
 [protocol, spelling audit and recommendation](runs/cli-flag-guidance-haiku-2026-10-02/run.json).
 Raw transcripts remain private. No further trials or installed-default change
 are authorized by this batch.
+
+## Redesigned CLI full benchmark — 2026-10-02
+
+This run does not establish equivalence or noninferiority. The redesigned CLI
+passed 93/120, original md passed 95/120, and Unix passed 83/120. The primary
+difference, redesign minus original, was -1.7 percentage points, with a 95%
+bootstrap interval of -15.0 to +10.8. Observed success rates are close, but the
+interval still includes a meaningful regression or improvement.
+
+All 360 scheduled trials finished: the same corrected 24 core tasks, three
+conditions and five repetitions. Three canaries and nine public prerequisite
+trials also passed. There were zero retries, no missing usage, no CLI permission
+denials and no campaign infrastructure faults. Two operational limit stops remain
+unsuccessful workflows in the denominator, without invented semantic grades.
+
+| Measurement, all 120 trials per condition | Unix only | Original md available | Redesigned md available |
+|---|---:|---:|---:|
+| Successful trials | 83/120 | 95/120 | 93/120 |
+| Success rate | 69.2% | 79.2% | 77.5% |
+| Graded task failures | 36 | 25 | 26 |
+| Ungraded limit stops, counted unsuccessful | 1 | 0 | 1 |
+| Input tokens | 4,176 | 3,919 | 4,286 |
+| Output tokens | 182,477 | 119,388 | 127,110 |
+| Cache-read tokens | 7,878,283 | 7,906,696 | 8,997,935 |
+| Cache-creation tokens | 542,303 | 715,229 | 611,277 |
+| Total tokens, all four categories | 8,607,239 | 8,745,232 | 9,740,608 |
+| Reported API-equivalent USD | $2.7946085 | $2.8219866 | $2.7621835 |
+| Sum of measured attempt seconds | 2,106.7 | 1,666.4 | 1,747.2 |
+| Bash calls | 747 | 695 | 766 |
+| Bash error results | 117 | 123 | 145 |
+| Bash calls after first error | 397 | 343 | 445 |
+| Tool-output bytes | 467,695 | 997,089 | 693,591 |
+
+The redesign used **11.4% more total tokens** than original md. Reported cost was
+2.1% lower, while tool-output bytes were 30.4% lower. This is not a demonstrated
+total-token saving. Token categories have different prices, and cache state was
+observed rather than controlled. Bash error counts include errors in ordinary
+tools, not only md. They count deduplicated error results, not every failed
+subcommand. Calls after the first error include ordinary later work and are not
+a causal measure of recovery overhead.
+
+The descriptive secondary differences were redesign minus Unix +8.3 percentage
+points (95% interval -5.8 to +22.5) and original minus Unix +10.0 points
+(-5.8 to +25.8). Both md conditions had more observed successes than Unix, but
+neither interval establishes a general improvement under this sample.
+The unchanged task-first, trial-second bootstrap used seed 1729 and 10,000
+replicates. No acceptable-loss margin was declared.
+
+| Shared successful task/repetition pairs only | Pairs | First condition's median USD | Second condition's median USD |
+|---|---:|---:|---:|
+| Redesigned / original md | 82 | $0.0176437 | $0.02023385 |
+| Redesigned / Unix | 72 | $0.0180043 | $0.0155754 |
+| Original md / Unix | 71 | $0.0200111 | $0.0171691 |
+
+The redesign's median cost was 12.8% lower than original md on their shared
+successes. These conditional medians exclude failures and do not replace the
+all-trial totals.
+
+The aggregate result hides remaining extraction losses. Pending-task extraction
+with physical source line numbers (T9) and standard inline-link extraction
+(T22) each scored 1/5 with the redesign versus 5/5 with original md. Literal
+section replacement containing shell metacharacters (T17) scored 5/5 with both.
+Task counts alone do not identify causes. All 24 task
+counts are in the run record; this full run did not include a complete md-adoption
+or causal trace audit.
+
+A targeted follow-up on 2026-10-03 found that all eight redesigned T9/T22
+failures contained correct JSON preceded by prose. Removing only that prefix
+made each payload pass the unchanged frozen grader. Free replay of the pinned
+CLI also returned data that projected correctly onto both answer contracts.
+This identifies the immediate submission failure, not why the model added
+prose or whether a proposed change would prevent it. Official scores remain
+unchanged. [Targeted extraction audit](runs/cli-redesign-full-haiku-2026-10-02/extraction-audit.json)
+records checks of all 20 original/redesigned answers and the two free CLI checks.
+
+Unix's pending-task repetition 2 (T9) stopped at the soft cost threshold and
+reported $0.1050147. The redesign's vault-wide pending-task count repetition 4
+(T16) stopped at 30 turns and reported $0.087958. Both receipts have complete
+usage, both remain unsuccessful, and neither was retried.
+
+The candidate was source `649c0131765be00a08e9bd630dfb114785321285`, with native
+long and short options. Its rebuilt binary and source/build/schema receipts
+match the earlier flag-guidance diagnostic. Original md was reconstructed from
+`0a02ee23fa61ae503b5d858e7440f6c22bb7a196`. The existing configurable condition
+label `current-compact` selects the redesigned source explicitly in this run;
+it does not identify the earlier five-command producer `b8f691c...`.
+
+The model was `claude-haiku-4-5-20251001`, thinking disabled, through preserved
+Claude Code 2.1.283. Every attempt retained 180 seconds,
+30 turns and a soft $0.10 CLI threshold. Guidance was the unchanged `reference`
+policy, with the redesign's producer-owned examples: primarily long options,
+plus its existing `-i` examples. This was not the mechanically normalized
+long-flags diagnostic condition. Tool choice remained free.
+
+All task, input, expected-answer and grader identities match the previous full
+comparison. The 48 Unix/original member records differ from that comparison
+only in harness hash after removing locator fields; their prompts, producers,
+runtime and limits match. Controls were collected again, not pooled. The same
+ordinary toolkit was available to every condition. Seed 1729 fixed the serial
+schedule and randomized condition order; the six-trial T14/T23 repetition-zero
+prefix was included within the 360 trials.
+
+The earlier five-command comparison scored 72/120 versus original md's 92/120.
+It is context, not a fourth condition or a matched redesign-versus-five-command
+contrast in this run. The corpus has prior exposure and corrected shared answer
+contracts; these results are not unseen-holdout validation, an exact recreation
+of the historical runtime, or evidence about other models or Pi/native tools.
+
+Core usage was $8.3787786 equivalent. Canaries used $0.0282116 and the public pilot
+$0.1266708, for **$8.533661 for this study**. Failed and limit-stopped attempts
+remain included. These are CLI-reported usage estimates, not verified cash charges.
+
+No product or harness code change was needed. Before the core campaign launched,
+ten targeted checks passed, including the full synthetic grid with stop/resume and independent
+reporting, real scripted-endpoint CLI edits, permission refusal, cost-limit
+handling and native containment. The initial test command selected a stale
+cached fixture pin; correcting that path resolved its three setup errors. An
+initial source export omitted the public task registry; adding the exact
+committed registry resolved preparation before any public trial launched.
+
+All three final reports reproduced byte-for-byte from a separate export of
+controller `a48ca3cb32ddbd86464aaca386e40dcdf52abf49`. Every one of the 372
+receipts had complete usage and the expected model. All 372 attempt registries
+were closed; none of the 3,364 recorded process identities had a matching live
+survivor. Producer pins were reverified after the run. No task, prompt, producer,
+grader, model or limit was tuned after launch.
+
+Saved evidence: [report](runs/cli-redesign-full-haiku-2026-10-02/report.json),
+[per-trial measurements](runs/cli-redesign-full-haiku-2026-10-02/measurements.json),
+[prerequisite checks](runs/cli-redesign-full-haiku-2026-10-02/prerequisites.json),
+and [protocol, task counts and verification](runs/cli-redesign-full-haiku-2026-10-02/run.json).
+Raw transcripts remain private. This run performs no installation, release,
+push or merge, and does not authorize additional trials.
