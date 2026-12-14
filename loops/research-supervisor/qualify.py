@@ -572,6 +572,16 @@ def admitted_run(context: Context, *, require: Outcome | None = None) -> Admitte
     admitted = AdmittedRun(run, (run.dir / "objective.txt").read_text(), control.agent_paths(context.work), latest.outcome if latest else None)
     if require is not None and admitted.state is not require:
         raise PacketRefused(PacketReason.RUN_STATE, [admitted.state.value if admitted.state else "none"])
+    if require in OPEN_OUTCOMES:
+        if run.stop_requested():
+            raise PacketRefused(PacketReason.RUN_STATE, ["stopped"])
+        try:
+            control.verify_run(run)
+            objective = control.verified_objective(run, admitted.agent)
+        except (Refused, OSError, RecordIntegrityError):
+            raise PacketRefused(PacketReason.PACKET_INVALID, ["admission"]) from None
+        if objective != admitted.objective:
+            raise PacketRefused(PacketReason.PACKET_INVALID, ["objective"])
     return admitted
 
 
@@ -631,17 +641,25 @@ class _TypingBoundary:
     through. A failure from then on, of any kind, leaves the attempt recorded as one that typed; ``crossed`` says the first send was
     reached."""
 
-    def __init__(self, terminal: launch.Terminal, marker: Path, record: bytes) -> None:
+    def __init__(self, terminal: launch.Terminal, marker: Path, record: bytes, run: Run) -> None:
         self._terminal, self._marker, self._record = terminal, marker, record
+        self._run = run
         self.crossed = False
 
     def __getattr__(self, name: str):
         return getattr(self._terminal, name)
 
+    def _check_waiting(self) -> None:
+        current = self._run.current()
+        if current is None or current.outcome is not Outcome.AWAITING_GOAL or self._run.stop_requested():
+            raise PacketRefused(PacketReason.RUN_STATE, ["launch_cancelled"])
+
     def send_line(self, pane, text):
-        if not self.crossed:  # saved before the first line is sent; from here the attempt can never read as one that typed nothing
+        if not self.crossed:
+            self._check_waiting()
             write_once(self._marker, self._record)
             self.crossed = True
+        self._check_waiting()
         return self._terminal.send_line(pane, text)
 
 
@@ -675,7 +693,8 @@ def start_command(context: Context, terminal: launch.Terminal, expect: ProcessId
     prompt = launch.start_message(run_id=admitted.run.id, objective=admitted.objective, brief_view=admitted.agent.brief_view, note=str(note_path),
                                   note_sha256=note_sha256, export=admitted.agent.export, scratch=admitted.agent.scratch,
                                   client=admitted.agent.client)
-    script = launch.write_launch_script(context.work, plan, prompt)
+    script = launch.write_launch_script(context.work, plan, prompt, stop_paths=(admitted.run.latch, admitted.run.request_latch),
+                                        pins=sorted((pin.path, pin.sha256) for pin in context.binding.pinned_files.values()))
     script_sha256 = sha256_file(script)
     launched_at = clock()
     number = len(launch_attempts(root)) + 1
@@ -683,7 +702,8 @@ def start_command(context: Context, terminal: launch.Terminal, expect: ProcessId
     write_once(attempt, json_bytes({
         "run_id": admitted.run.id, "attempt": number, "launched_at": launched_at, "tab": context.inputs.pane_tab, "expect": expect,
         "script_sha256": script_sha256, "prompt_sha256": sha256_text(prompt), "note_sha256": note_sha256, "plan_sha256": plan.digest}))
-    boundary = _TypingBoundary(terminal, _beside(attempt, ".typing.json"), json_bytes({"run_id": admitted.run.id, "attempt": number}))
+    boundary = _TypingBoundary(terminal, _beside(attempt, ".typing.json"),
+                               json_bytes({"run_id": admitted.run.id, "attempt": number}), admitted.run)
     try:
         sent = relaunch(boundary, tab_id=context.inputs.pane_tab, expect=expect, script=script)
     except BaseException as error:
@@ -725,7 +745,7 @@ def attach_command(context: Context, *, wait_seconds: float = 180.0, poll_second
     if typed is None:
         raise PacketRefused(PacketReason.RUN_STATE, ["not_started"])
     began = typed["launched_at"]
-    if admitted.state not in OPEN_OUTCOMES or (admitted.run.dir / "relay" / relay.BOUND_FILE).exists():
+    if admitted.state not in OPEN_OUTCOMES or admitted.run.stop_requested() or (admitted.run.dir / "relay" / relay.BOUND_FILE).exists():
         raise PacketRefused(PacketReason.RUN_STATE, ["relay_not_startable"])
     for earlier in relay_attempts(root):
         recorded = relay_child_of(earlier)
@@ -749,10 +769,14 @@ def attach_command(context: Context, *, wait_seconds: float = 180.0, poll_second
     write_once(root / RELAY_ATTEMPT.format(number), json_bytes({"run_id": admitted.run.id, "attempt": number, "argv": argv, "thread_id": session.thread_id}))
     recorded = root / RELAY_CHILD.format(number)
     try:
+        current = admitted.run.current()
+        if current is None or current.outcome not in OPEN_OUTCOMES or admitted.run.stop_requested():
+            raise PacketRefused(PacketReason.RUN_STATE, ["relay_not_startable"])
         child = starter(argv, environment=approved_environment(context.inputs), log=root / f"relay-{number:04d}.log",
                         bound=Path(admitted.agent.replies) / relay.BOUND_FILE)
-    except launch.LaunchRefused as error:  # the starter stopped what it made: a later try is open while no relay ever bound
-        write_once(recorded, json_bytes({"identity": None, "failed": error.reason_code, "detail": list(error.detail)}))
+    except (launch.LaunchRefused, PacketRefused) as error:
+        reason = error.reason_code if isinstance(error, launch.LaunchRefused) else error.reason.value
+        write_once(recorded, json_bytes({"identity": None, "failed": reason, "detail": list(error.detail)}))
         raise
     write_once(recorded, json_bytes({"identity": child.identity, "log": child.log}))
     return {"run_id": admitted.run.id, "thread_id": session.thread_id, "rollout": str(session.rollout), "relay": child.identity}
@@ -842,7 +866,7 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
     replayed report where one can be replayed and the session's rollout; it changes none of them. It states facts and asks for
     nothing it cannot name: an unknown charge stays unknown, and every authority in it is false."""
     binding = context.binding
-    admitted = admitted_run(context)
+    admitted = admitted_run(context, require=Outcome.CLOSED)
     run = admitted.run
     if run.id != run_id or not run.exists("close.json"):
         raise PacketRefused(PacketReason.RUN_STATE, ["not_closed"])

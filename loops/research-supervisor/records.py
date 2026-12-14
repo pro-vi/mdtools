@@ -673,6 +673,19 @@ class Store:
     def request_latch(self, request_sha256: str) -> Path:
         return self.root / "requests" / request_sha256 / "stop.json"
 
+    @contextmanager
+    def stop_lock(self, request_sha256: str) -> Iterator[None]:
+        """Serialize only the stop receipt and final outcome writes for one request.
+
+        Admission checks, replay, the evaluation child and stop cleanup never hold this lock.
+        A stop can still be acknowledged while an advance holds the run lock.
+        """
+        path = self.request_latch(request_sha256).with_name("stop.lock")
+        private_directory(path.parent)
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR, 0o600), "r+b") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
     def evidence_path(self, evidence_sha256: str) -> Path:
         return self.root / "evidence" / f"{evidence_sha256}.json"
 
@@ -707,6 +720,13 @@ class Run:
     @property
     def latch(self) -> Path:
         return self.dir / "stop.latch"
+
+    @property
+    def request_latch(self) -> Path:
+        return self.store.request_latch(self.claim.request_sha256)
+
+    def stop_requested(self) -> bool:
+        return self.latch.exists() or self.request_latch.exists()
 
     def publish(self, name: str, value: object) -> str:
         """Write ``value`` once under ``name`` and return the digest of its bytes."""
@@ -914,15 +934,30 @@ def standing(run: Run) -> StopReceipt:
     return StopReceipt(run.id, run.claim.request_sha256, 0, "receipt_invalid")
 
 
+def _transfer_request_stop(run: Run) -> None:
+    """Keep an acknowledged cancellation even if admission died while the claim was being published."""
+    if run.latch.exists() or not run.request_latch.exists():
+        return
+    try:
+        pending = StopReceipt.from_dict(load(run.request_latch))
+        if pending.run_id != "0" * 64 or pending.request_sha256 != run.claim.request_sha256:
+            raise RecordIntegrityError("stop receipt belongs to a different request")
+        transferred = StopReceipt(run.id, pending.request_sha256, pending.sequence, pending.reason)
+    except (RecordIntegrityError, ValueError, KeyError, TypeError):
+        transferred = StopReceipt(run.id, run.claim.request_sha256, 0, "receipt_invalid")
+    write_latch(run.latch, transferred)
+
+
 def settle(run: Run, ending: Ending, chain: Chain | None = None) -> OutcomeRecord | None:
     """Turn a latched stop into the stopped outcome, ending the run's owned work once. The caller holds the run lock (or
     owns the run). Does nothing when there is no latch, and nothing more when the run is already stopped or closed."""
-    if not run.latch.exists():
+    if not run.stop_requested():
         return None
     chain = run.outcomes() if chain is None else chain
     last = chain.last
     if last is not None and last.outcome in (Outcome.STOPPED, Outcome.CLOSED):
         return last
+    _transfer_request_stop(run)
     receipt = standing(run)
     ownership = end_owned_work(run, ending)
     return run.append(chain, Outcome.STOPPED, evidence=sha256_file(run.latch), phase=phase_in_progress(last), at=ending.clock(),
@@ -931,7 +966,7 @@ def settle(run: Run, ending: Ending, chain: Chain | None = None) -> OutcomeRecor
 
 def finish_stop(run: Run, ending: Ending, *, reason: str, sequence: int, chain: Chain | None = None) -> OutcomeRecord:
     """Latch the stop if nothing has, then settle it."""
-    if not run.latch.exists():
+    if not run.stop_requested():
         write_latch(run.latch, StopReceipt(run.id, run.claim.request_sha256, sequence, reason))
     return settle(run, ending, chain)
 
@@ -948,13 +983,15 @@ def request_stop(run: Run, *, reason: str, sequence: int, ending: Ending) -> Res
     """Latch a stop. The latch is durable before anything else happens and needs no run lock, so a stop acknowledges
     while an advance holds the lock; that holder sees the latch and ends owned work itself. When the lock is free the
     stop is settled here: owned work is ended by identity and the outcome recorded."""
-    latest = _readable_current(run)
-    if latest is not None and latest.outcome is Outcome.CLOSED:
-        return Response(True, run.id, sequence, "stop", latest.outcome, None, True, {"already_closed": True})
-    try:
-        created = write_latch(run.latch, StopReceipt(run.id, run.claim.request_sha256, sequence, reason))
-    except RecordIntegrityError:
-        raise Refused(Refusal.STOP_CONFLICT, [f"sequence:{standing(run).sequence}"]) from None
+    with run.store.stop_lock(run.claim.request_sha256):
+        latest = _readable_current(run)
+        if latest is not None and latest.outcome is Outcome.CLOSED:
+            return Response(True, run.id, sequence, "stop", latest.outcome, None, True, {"already_closed": True})
+        _transfer_request_stop(run)
+        try:
+            created = write_latch(run.latch, StopReceipt(run.id, run.claim.request_sha256, sequence, reason))
+        except RecordIntegrityError:
+            raise Refused(Refusal.STOP_CONFLICT, [f"sequence:{standing(run).sequence}"]) from None
     settled, ownership = None, "pending"
     with lock_or_none(run.dir / "run.lock") as free:
         if free:
@@ -971,11 +1008,14 @@ def request_stop(run: Run, *, reason: str, sequence: int, ending: Ending) -> Res
 def request_stop_before_admission(store: Store, request_sha256: str, *, reason: str, sequence: int, ending: Ending) -> Response:
     """Close an unadmitted request without a run or a slot; if it was claimed meanwhile, stop that run too."""
     receipt = StopReceipt("0" * 64, request_sha256, sequence, reason)
-    try:
-        created = write_once(store.request_latch(request_sha256), json_bytes(receipt)).created
-    except RecordIntegrityError:
-        raise Refused(Refusal.STOP_CONFLICT) from None
-    claim = store.claim_for_request(request_sha256)
+    with store.stop_lock(request_sha256):
+        claim = store.claim_for_request(request_sha256)
+        if claim is None:
+            try:
+                created = write_once(store.request_latch(request_sha256), json_bytes(receipt)).created
+            except RecordIntegrityError:
+                raise Refused(Refusal.STOP_CONFLICT) from None
+            claim = store.claim_for_request(request_sha256)
     if claim is not None:
         return request_stop(store.run(claim), reason=reason, sequence=sequence, ending=ending)
     if created:

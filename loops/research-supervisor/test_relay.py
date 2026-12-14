@@ -1839,6 +1839,26 @@ def test_the_operating_bound_ends_into_the_stop_path(world: World) -> None:
     assert done["accepted"] is False and done["reason"] == "run_stopped" and len(world.spawner.argvs) == 1
 
 
+def test_the_relay_exits_after_a_committed_close_even_if_its_publication_was_interrupted(world: World, monkeypatch) -> None:
+    rig, candidate = started(world)
+    finish_report(rig.run, candidate, world)
+    publish = records.Run.publish
+
+    def cut(self, name, value):
+        if name == "close.json":
+            raise Crash()
+        return publish(self, name, value)
+
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "publish", cut)
+        with pytest.raises(Crash):
+            control.close_run(rig.run.id, binding=world.binding, ports=world.ports)
+    assert rig.run.current().outcome is Outcome.CLOSED and not rig.run.exists("close.json")
+    assert not rig.run.stop_requested() and not rig.relay.pending
+    rig.clock.advance(relay_module.STATE_SECONDS + 1)
+    assert rig.relay._over()
+
+
 def test_the_relay_ends_when_the_run_is_over_and_no_receipt_waits(world: World) -> None:
     rig, _, _ = advanced(world)
     assert rig.relay._over() is False

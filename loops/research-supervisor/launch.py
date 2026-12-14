@@ -579,16 +579,29 @@ class Launcher:
 # Launch script ---------------------------------------------------------------------------------------------------------------
 
 
-def launch_script(plan: LaunchPlan, prompt: str) -> str:
+def launch_script(plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] = (),
+                  pins: Sequence[tuple[str, str]] = ()) -> str:
     """A script that replaces itself with the session: ``CODEX_HOME`` is the bound home, every other variable is the pane's own.
     Typing this file's path into the pane keeps a long, multi-line prompt out of the shell's input."""
     command = ["/usr/bin/env", f"CODEX_HOME={plan.home}", *plan.argv(prompt)]
-    return "#!/bin/sh\nexec " + " ".join(shlex.quote(part) for part in command) + "\n"
+    # A pasted command can wait in the terminal. Check its pinned inputs there,
+    # then check cancellation again after hashing the executables.
+    checks = []
+    for name, expected in pins:
+        file = shlex.quote(name)
+        checks.append(f"[ -f {file} ] && [ ! -L {file} ] || exit 1\n")
+        checks.append(f"actual=$(/usr/bin/shasum -a 256 < {file}) || exit 1\n")
+        checks.append(f'[ "$actual" = {shlex.quote(expected + "  -")} ] || exit 1\n')
+    for path in stop_paths:
+        quoted = shlex.quote(str(path))
+        checks.append(f"if [ -e {quoted} ] || [ -L {quoted} ]; then exit 1; fi\n")
+    return "#!/bin/sh\n" + "".join(checks) + "exec " + " ".join(shlex.quote(part) for part in command) + "\n"
 
 
-def write_launch_script(work: Path, plan: LaunchPlan, prompt: str) -> Path:
+def write_launch_script(work: Path, plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] = (),
+                        pins: Sequence[tuple[str, str]] = ()) -> Path:
     path = Path(work) / SCRIPT_FILE
-    write_once(path, launch_script(plan, prompt).encode(), mode=0o700)
+    write_once(path, launch_script(plan, prompt, stop_paths=stop_paths, pins=pins).encode(), mode=0o700)
     return path
 
 

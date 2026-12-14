@@ -1246,6 +1246,144 @@ def stat_mode(path: Path) -> int:
     return path.stat().st_mode & 0o777
 
 
+@pytest.mark.parametrize("moment", ["request", "run", "after_quit"])
+def test_stop_blocks_the_next_terminal_send(rig: Rig, moment: str) -> None:
+    context, run, _ = admitted_context(rig)
+    terminal = Terminal([tab_pane("5", 0, 30), tab_pane("6", 0, 0, None), tab_pane("7", 100, 30, None)])
+    if moment == "after_quit":
+        send = terminal.send_line
+
+        def stop_after_quit(pane, line):
+            send(pane, line)
+            if line == "/quit":
+                stopped = records.request_stop(run, reason="agent_stop", sequence=7, ending=rig.ports(context.binding))
+                assert stopped.accepted and stopped.outcome is Outcome.STOPPED
+
+        terminal.send_line = stop_after_quit
+    else:
+        target = run.latch if moment == "run" else run.store.request_latch(run.claim.request_sha256)
+        marker = records.StopReceipt(run.id if moment == "run" else "0" * 64, run.claim.request_sha256, 7, "agent_stop")
+        records.write_latch(target, marker)
+    with pytest.raises(PacketRefused) as refusal:
+        start(context, terminal)
+    assert refusal.value.reason is PacketReason.RUN_STATE
+    assert terminal.sent == ([("5", "/quit")] if moment == "after_quit" else [])
+    if moment == "after_quit":
+        assert qualify.attempt_typed(qualify.launch_attempts(context.inputs.launch_root)[0])
+
+
+def test_a_stop_while_the_typing_marker_is_written_prevents_the_first_send(rig: Rig, monkeypatch) -> None:
+    context, run, _ = admitted_context(rig)
+    terminal = Terminal([tab_pane("5", 0, 30)])
+    write = qualify.write_once
+
+    def stop_on_marker(path, data, **kw):
+        result = write(path, data, **kw)
+        if path.name.endswith(".typing.json"):
+            assert records.request_stop(run, reason="agent_stop", sequence=6, ending=rig.ports(context.binding)).accepted
+        return result
+
+    monkeypatch.setattr(qualify, "write_once", stop_on_marker)
+    with pytest.raises(PacketRefused) as error:
+        start(context, terminal)
+    assert error.value.reason is PacketReason.RUN_STATE and run.current().outcome is Outcome.STOPPED
+    assert terminal.sent == []
+
+
+@pytest.mark.parametrize("changed", ["codex", "companion"])
+def test_a_delayed_launch_rechecks_pinned_executables(rig: Rig, changed: str) -> None:
+    companion = rig.codex.with_name("companion with 'spaces'")
+    companion.write_bytes(rig.codex.read_bytes())
+    companion.chmod(0o700)
+    binaries = {"codex": rig.codex, "companion": companion}
+    for name, file in binaries.items():
+        rig.raw["pinned_files"][name] = {"path": str(file), "sha256": sha256_file(file)}
+    context, _, _ = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]))
+    script = ["/bin/sh", str(context.work / "launch.sh")]
+    assert subprocess.run(script, capture_output=True, check=True).stdout == b"synthetic\n"
+    binaries[changed].write_text("#!/bin/sh\necho changed\n")
+    result = subprocess.run(script, capture_output=True)
+    assert result.returncode != 0 and not result.stdout
+
+
+def test_an_objective_different_from_the_admitted_request_cannot_be_sent(rig: Rig) -> None:
+    context, run, _ = admitted_context(rig)
+    (run.dir / "objective.txt").write_text("A different objective.")
+    terminal = Terminal([tab_pane("5", 0, 30)])
+    with pytest.raises(PacketRefused) as error:
+        start(context, terminal)
+    assert error.value.reason is PacketReason.PACKET_INVALID and terminal.sent == []
+    replay = control.admit(context.request, context.brief, binding=context.binding, ports=rig.ports(context.binding))
+    assert replay.slot == run.claim.slot and replay.objective is None and not control._succeeded(replay)
+
+
+def test_cancellation_after_recording_the_relay_attempt_accounts_for_no_child(rig: Rig, monkeypatch) -> None:
+    context, run, admission = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]), at=1000.0)
+    sessions = rollout_for(rig, context, admission, 1000.0)
+    sessions.write(THREAD, created=1001.0, texts=[f"{launch.session_marker(run.id)}\n{admission.objective}"], mtime=1002.0)
+    starter, write = Starter(), qualify.write_once
+
+    def cancel(path, data, **kw):
+        result = write(path, data, **kw)
+        if path.name == qualify.RELAY_ATTEMPT.format(1):
+            assert records.request_stop(run, reason="agent_stop", sequence=5, ending=rig.ports(context.binding)).accepted
+        return result
+
+    monkeypatch.setattr(qualify, "write_once", cancel)
+    with pytest.raises(PacketRefused) as refused:
+        attach(context, starter=starter)
+    assert refused.value.reason is PacketReason.RUN_STATE and not starter.calls
+    saved = records.load(context.inputs.launch_root / qualify.RELAY_CHILD.format(1))
+    assert saved["identity"] is None and saved["failed"] == PacketReason.RUN_STATE.value
+
+
+def test_a_delayed_terminal_command_cannot_start_a_cancelled_session(rig: Rig) -> None:
+    context, run, _ = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]))
+    script = ["/bin/sh", str(context.work / "launch.sh")]
+    assert subprocess.run(script, capture_output=True, check=True).stdout == b"synthetic\n"
+    assert records.request_stop(run, reason="agent_stop", sequence=4, ending=rig.ports(context.binding)).accepted
+    cancelled = subprocess.run(script, capture_output=True)
+    assert cancelled.returncode != 0 and not cancelled.stdout
+
+
+def test_stop_during_session_discovery_prevents_relay_start(rig: Rig) -> None:
+    context, run, admission = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]), at=1000.0)
+    sessions = rollout_for(rig, context, admission, 1000.0)
+    sessions.write(THREAD, created=1001.0, texts=[f"{launch.session_marker(run.id)}\n{admission.objective}"], mtime=1002.0)
+    starter = Starter()
+
+    def cancel_on_discovery(**options):
+        session = launch.find_session(**options)
+        assert records.request_stop(run, reason="agent_stop", sequence=5, ending=rig.ports(context.binding)).accepted
+        return session
+
+    with pytest.raises(PacketRefused) as refused:
+        attach(context, find=cancel_on_discovery, starter=starter)
+    assert refused.value.reason is PacketReason.RUN_STATE
+    assert not starter.calls
+
+
+def test_the_summary_refuses_a_close_draft_without_a_terminal_outcome(world) -> None:
+    from test_control import ready_to_close
+    run, _ = ready_to_close(world)
+    record = control._close_record(run, run.outcomes(), world.binding, world.ports)
+    run.publish("close.json", record)
+    request = control.AdmissionRequest.from_dict(run.load("request.json"))
+    context = qualify.Context(placeholder_inputs(world.root), {"controller_source_commit": world.incumbent}, world.binding,
+                              request, control.brief_of(run))
+    for expected in (Outcome.ACTIVE, Outcome.STOPPED):
+        assert run.current().outcome is expected
+        with pytest.raises(PacketRefused) as refused:
+            qualify.write_summary(context, run.id, ports=world.ports, rollouts=[])
+        assert refused.value.reason is PacketReason.RUN_STATE and not run.exists(qualify.SUMMARY_FILE)
+        if expected is Outcome.ACTIVE:
+            assert records.request_stop(run, reason="agent_stop", sequence=6, ending=world.ports).accepted
+
+
 def test_the_summary_needs_a_closed_run_of_this_packet(rig: Rig) -> None:
     context, run, admission = admitted_context(rig)
     ports = rig.ports(context.binding)

@@ -43,16 +43,16 @@ from bench import harness, research, stats
 from bench.candidate_sandbox import SandboxRefused, discard
 from bench.claude_shell import ContainmentError, ProcessIdentity, ProcessState, process_state
 from bench.manifest import CORPUS_PATHS, canonical_json, sha256_file, sha256_text
-from bench.process_lifecycle import PhaseTimings, capture_command, stop_and_reap, wait_for_exit
+from bench.process_lifecycle import PROCESS_REAP_TIMEOUT_SECONDS, PhaseTimings, capture_command, stop_and_reap, wait_for_exit
 from bench.trial_records import SCHEMA, RecordIntegrityError, decode_record_json, require_text
 from inventory import (Inventory, InventoryFact, InventoryKind, InventoryRefused, compare_inventories, configuration_inventory,
                        run_session_entries)
 from quota import CLOCK_SKEW_SECONDS, QuotaDecision, QuotaObservation, QuotaReason, QuotaRoute, quota_admission
 from records import (
     Accounting, Chain, Claim, Continuation, MAX_DETAIL_IDENTIFIERS, OPEN_OUTCOMES, Operational, Outcome, OwnedRecord, Record, Refusal, Refused,
-    Response, Run, Scientific, STOP_REASONS, STUDY_SLOTS, Store, StopReceipt, Submission, UNAVAILABLE, bytes_digest, choice,
+    OutcomeRecord, Response, Run, Scientific, STOP_REASONS, STUDY_SLOTS, Store, Submission, UNAVAILABLE, bytes_digest, choice,
     decline, digest, end_owned_work, finish_stop, hex_digest, integer, is_live, json_bytes, jsonable, load, lock_held, lock_or_none,
-    make, nested, optional, private_directory, process_holder, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
+    make, nested, optional, private_directory, process_holder, read_checked, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
 
 VERBS = ("submit", "advance", "stop")
 
@@ -1072,11 +1072,13 @@ def check_registry(brief: Brief, store: Store) -> None:
 
 def check_prior_runs(store: Store) -> None:
     for claim in store.claims():
-        latest = store.run(claim).current()
+        run = store.run(claim)
+        latest = run.current()
         if latest is None or latest.outcome in OPEN_OUTCOMES:
             raise Refused(Refusal.CONCURRENT_RUN, [f"slot:{claim.slot}"])
-        if latest.outcome is not Outcome.CLOSED:
+        if latest.outcome is not Outcome.CLOSED or not run.exists("close.json"):
             raise Refused(Refusal.PRIOR_NOT_CLOSED, [f"slot:{claim.slot}"])
+        verify_run(run)
 
 
 def check_ownership(binding: Binding, store: Store, ports: Ports) -> None:
@@ -1163,7 +1165,7 @@ def build_run_agent(binding: Binding, brief: Brief, incumbent: str, work: Path,
 
 @dataclass(frozen=True)
 class Admission:
-    outcome: Outcome
+    outcome: Outcome | None
     request_sha256: str
     run_id: str | None
     evidence_sha256: str | None
@@ -1185,16 +1187,37 @@ def _refused(store: Store, request_sha256: str, error: Refused, evidence: Record
                      None, None, None)
 
 
+def verified_objective(run: Run, where: AgentPaths) -> str:
+    """A replay can only repeat the objective determined by this claim and its bound export."""
+    claim = run.claim
+    expected = objective_for(run.id, claim.research_id, claim.slot, claim.brief_sha256, Path(where.brief_view), Path(where.export))
+    if read_checked(run.dir / "objective.txt") != expected.encode():
+        raise RecordIntegrityError("objective.txt")
+    return expected
+
+
 def _admission_of(run: Run, replayed: bool, binding: Binding) -> Admission:
     latest = run.current()
-    waiting = run.exists("objective.txt") and latest is not None and latest.outcome is Outcome.AWAITING_GOAL
-    return Admission(latest.outcome, run.claim.request_sha256, run.id, latest.evidence_sha256, latest.operational.reason,
-                     latest.detail, replayed, run.claim.slot, (run.dir / "objective.txt").read_text() if waiting else None,
-                     agent_paths(work_directory(binding, run.claim.request_sha256)) if waiting else None)
+    claim = run.claim
+    stopping = run.stop_requested()
+    if latest is None or (latest.outcome in OPEN_OUTCOMES and stopping):
+        reason = Refusal.RUN_STOPPED if stopping else Refusal.RUN_BUSY
+        return Admission(None, claim.request_sha256, run.id, claim.evidence_sha256, reason.value, (), replayed, claim.slot, None, None)
+    objective, agent = None, None
+    if latest.outcome is Outcome.AWAITING_GOAL:
+        agent = agent_paths(work_directory(binding, claim.request_sha256))
+        try:
+            verify_run(run)
+            objective = verified_objective(run, agent)
+        except (Refused, OSError, RecordIntegrityError):
+            return Admission(None, claim.request_sha256, run.id, latest.evidence_sha256, Refusal.RECORDS_ALTERED.value,
+                             (), replayed, claim.slot, None, None)
+    return Admission(latest.outcome, claim.request_sha256, run.id, latest.evidence_sha256, latest.operational.reason,
+                     latest.detail, replayed, claim.slot, objective, agent)
 
 
 def admit(request: AdmissionRequest, brief: Brief, *, binding: Binding, ports: Ports) -> Admission:
-    """Check everything, then write the claim that consumes the slot, then prepare the run.
+    """Check the request, stage its records, then spend the slot before initializing the run.
 
     A request that fails a check creates no claim and consumes no slot. A request that was claimed is never claimed again:
     repeating it returns the same run, finishing an interrupted preparation as stopped.
@@ -1214,11 +1237,14 @@ def admit(request: AdmissionRequest, brief: Brief, *, binding: Binding, ports: P
                 claim, records, observation, manifest = _precheck(request, brief, binding, ports, store, evidence)
                 run = _claim_and_prepare(store, claim, request, brief, records, observation, manifest, evidence, binding,
                                          ports, work)
-            except Refused:
+            except (Refused, *UNAVAILABLE) as error:
+                # A post-link failure is a recovery problem for an existing slot.
+                existing = store.claim_for_request(request_sha256)
+                if existing is not None:
+                    return _replay(store.run(existing), ports, binding)
                 discard(work)
-                raise
-            except UNAVAILABLE:
-                discard(work)
+                if isinstance(error, Refused):
+                    raise
                 raise Refused(Refusal.CHECK_UNAVAILABLE) from None
             return _admission_of(run, False, binding)
     except Refused as error:
@@ -1228,8 +1254,11 @@ def admit(request: AdmissionRequest, brief: Brief, *, binding: Binding, ports: P
 def _replay(run: Run, ports: Ports, binding: Binding) -> Admission:
     """A repeated admission returns the stored claim; an interrupted preparation is finished as stopped."""
     with lock_or_none(run.dir / "run.lock") as free:
-        if free and run.current() is None:
-            finish_stop(run, ports, reason="preparation_interrupted", sequence=0)
+        if free:
+            if run.current() is None:
+                finish_stop(run, ports, reason="preparation_interrupted", sequence=0)
+            else:
+                settle(run, ports)
     return _admission_of(run, True, binding)
 
 
@@ -1355,14 +1384,10 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
                        work: Path) -> Run:
     if store.request_latch(claim.request_sha256).exists():
         raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
-    write_once(store.study_path(), json_bytes(_study_record(binding)))
-    write_once(store.evidence_path(claim.evidence_sha256), json_bytes(evidence))
-    try:
-        write_once(store.claim_path(claim.slot), json_bytes(claim))  # the commit point: the slot is spent
-    except RecordIntegrityError:
-        raise Refused(Refusal.SLOT_CONSUMED, [f"slot:{claim.slot}"]) from None
+    # A visible claim must always be closable. Stage its immutable inputs first;
+    # only the claim permits initialization and makes the run visible to recovery.
     run = store.run(claim)
-    try:
+    with run.lock():
         run.publish("request.json", request)
         run.publish("brief.json", brief)
         run.publish("identities.json", observation.identities)
@@ -1373,22 +1398,31 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
         where = agent_paths(work)
         objective = objective_for(run.id, records.research_id, claim.slot, brief.identity, Path(where.brief_view), Path(where.export))
         run.publish("objective.txt", objective.encode())
-        # A replay re-runs the sources of this commit, so the repository must keep it reachable.
-        pin_reference(binding.repository, slot_reference(claim, "-controller"), records.controller_source_commit, Refusal.SOURCE_MISMATCH)
-        ports.research.initialize(records)
-        run.publish("initialized.json", {"research_id": records.research_id})
-        run.append(Chain(), Outcome.AWAITING_GOAL, evidence=claim.evidence_sha256, phase=usage.Phase.PREPARATION, at=ports.clock())
-    except (Refused, *UNAVAILABLE):
-        finish_stop(run, ports, reason="preparation_failed", sequence=0)
+        if run.stop_requested():
+            raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
+        write_once(store.study_path(), json_bytes(_study_record(binding)))
+        write_once(store.evidence_path(claim.evidence_sha256), json_bytes(evidence))
+        try:
+            write_once(store.claim_path(claim.slot), json_bytes(claim))
+        except RecordIntegrityError:
+            raise Refused(Refusal.SLOT_CONSUMED, [f"slot:{claim.slot}"]) from None
+        except OSError:
+            # A failed directory flush can leave an already linked claim.
+            if store.claim_for_request(claim.request_sha256) != claim:
+                raise
+            finish_stop(run, ports, reason="preparation_failed", sequence=0)
+            return run
+        # Initialize the zero-attempt accounting record for every visible slot.
+        # No session can start until admission returns and any stop has settled.
+        try:
+            pin_reference(binding.repository, slot_reference(claim, "-controller"), records.controller_source_commit, Refusal.SOURCE_MISMATCH)
+            ports.research.initialize(records)
+            run.publish("initialized.json", {"research_id": records.research_id})
+            run.append(Chain(), Outcome.AWAITING_GOAL, evidence=claim.evidence_sha256, phase=usage.Phase.PREPARATION, at=ports.clock())
+        except (Refused, *UNAVAILABLE):
+            finish_stop(run, ports, reason="preparation_failed", sequence=0)
+        settle(run, ports)
         return run
-    if store.request_latch(claim.request_sha256).exists():
-        finish_stop(run, ports, reason=_latched_reason(store, claim), sequence=0)
-    return run
-
-
-def _latched_reason(store: Store, claim: Claim) -> str:
-    """The reason of the stop that was latched for this request before its claim existed."""
-    return StopReceipt.from_dict(load(store.request_latch(claim.request_sha256))).reason
 
 
 def brief_of(run: Run) -> Brief:
@@ -1416,28 +1450,38 @@ def session_binding_of(run: Run) -> usage.SessionBinding | None:
     return make(usage.SessionBinding, run.load(SESSION_BINDING_FILE), "session binding", role=usage.Role)
 
 
-def verify_run(run: Run) -> Chain:
-    """Refuse a run whose frozen records no longer match its claim: the brief, request, identities, inventory and session binding,
-    the outcome chain and any close record. Returns the verified chain, so a request walks it once."""
+def verify_run(run: Run, *, stop_on_drift: Ports | None = None) -> Chain:
+    """Check the claim, its inputs, the outcome chain and any close. Only a caller holding the run lock during
+    execution supplies stop_on_drift, to end an open run if its research definition or grant changed."""
     claim = run.claim
     try:
-        if run.exists("brief.json") and brief_of(run).identity != claim.brief_sha256:
+        if brief_of(run).identity != claim.brief_sha256:
             raise RecordIntegrityError("brief.json")
-        if run.exists("request.json") and AdmissionRequest.from_dict(run.load("request.json")).identity != claim.request_sha256:
+        request = AdmissionRequest.from_dict(run.load("request.json"))
+        if request.identity != claim.request_sha256:
             raise RecordIntegrityError("request.json")
-        if run.exists("identities.json"):
-            frozen = run.load("identities.json")
-            if digest(frozen) != claim.identities_sha256:
-                raise RecordIntegrityError("identities.json")
-            if run.exists("inventory.json") and stored_inventory(run).digest != frozen.get("inventory"):
-                raise RecordIntegrityError("inventory.json")
+        frozen = run.load("identities.json")
+        if digest(frozen) != claim.identities_sha256:
+            raise RecordIntegrityError("identities.json")
+        if stored_inventory(run).digest != frozen.get("inventory"):
+            raise RecordIntegrityError("inventory.json")
         session = session_binding_of(run)
         if session is not None:
-            admitted = AdmissionRequest.from_dict(run.load("request.json")).role
+            admitted = request.role
             if (session.run, session.brief) != (run.id, claim.brief_sha256) or (
                     session.role, session.model, session.effort) != (admitted.role, admitted.model, admitted.effort):
                 raise RecordIntegrityError(SESSION_BINDING_FILE)
         chain = run.outcomes()
+        for name, expected in (("spec.json", request.spec), ("grant.json", request.grant)):
+            observed = run.load(name)
+            if digest(observed) != digest(expected):
+                if stop_on_drift is not None and chain.last is not None and chain.last.outcome in OPEN_OUTCOMES:
+                    changed = [name]
+                    if isinstance(observed, dict) and observed.get("route") != expected.get("route"):
+                        changed.append("route")
+                    finish_stop(run, stop_on_drift, reason="identity_changed", sequence=0, chain=chain)
+                    raise Refused(Refusal.IDENTITY_CHANGED, changed)
+                raise RecordIntegrityError(name)
         _verify_close(run, chain)
         return chain
     except (RecordIntegrityError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -1499,9 +1543,9 @@ def _preflight(run_id: str, binding: Binding, ports: Ports, goal_reading: object
     verb = "preflight-finish" if finish else "preflight-start"
     try:
         with run.lock():
-            chain = verify_run(run)
+            chain = verify_run(run, stop_on_drift=ports)
             latest = chain.last
-            if run.latch.exists():
+            if run.stop_requested():
                 settle(run, ports, chain)
                 raise Refused(Refusal.RUN_STOPPED)
             wanted = Outcome.AWAITING_PREFLIGHT if finish else Outcome.AWAITING_GOAL
@@ -1526,6 +1570,10 @@ def _preflight(run_id: str, binding: Binding, ports: Ports, goal_reading: object
                     run.append(chain, Outcome.AWAITING_PREFLIGHT, evidence=saved, phase=usage.Phase.GOAL, at=ports.clock())
             except UNAVAILABLE:
                 raise Refused(Refusal.PREFLIGHT_REFUSED) from None
+            finally:
+                settle(run, ports, chain)
+            if chain.last.outcome is Outcome.STOPPED:
+                raise Refused(Refusal.RUN_STOPPED)
             return Response(True, run.id, None, verb, chain.last.outcome, None, False, {})
     except Refused as error:
         return decline(error.reason, run, error.detail, verb=verb)
@@ -1684,7 +1732,7 @@ def handle_request(raw: object, *, binding: Binding, ports: Ports) -> Response:
             return decline(error.reason, run, error.detail, verb="stop", sequence=request.sequence)
     try:
         with run.lock():
-            chain = verify_run(run)
+            chain = verify_run(run, stop_on_drift=ports)
             ledger = run.dir / "endpoint" / f"{request.sequence:04d}.json"
             if ledger.exists():
                 saved = make(EndpointRecord, load(ledger), "endpoint record", response=_response_of)
@@ -1695,7 +1743,7 @@ def handle_request(raw: object, *, binding: Binding, ports: Ports) -> Response:
             if request.sequence != handled + 1:
                 raise Refused(Refusal.SEQUENCE_CONFLICT, [f"expected:{handled + 1}"])
             try:
-                if run.latch.exists():
+                if run.stop_requested():
                     raise Refused(Refusal.RUN_STOPPED)
                 response = (_submit if request.verb == "submit" else _advance)(run, request, binding, ports, chain)
             except Refused as error:
@@ -1847,8 +1895,8 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
             records, {"baseline": run.claim.incumbent, "candidate": submission.candidate, "hypothesis": brief_of(run).mechanism},
             goal_reading=reading)
         run.publish(REGISTERED_FILE, {"candidate": submission.candidate})
-    # The checks that gate the spawn run last, with nothing between them and the spawn.
-    if run.latch.exists():
+    # Check again just before starting the child, after argument construction and file creation.
+    if run.stop_requested():
         raise Refused(Refusal.RUN_STOPPED)
     _recheck(run, binding, ports, chain)
     argv = ports.research.advance_argv(records, interpreter=binding.interpreter, grant=run.dir / "grant.json",
@@ -1856,16 +1904,21 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
     run.publish(f"advance/{sequence_number:04d}-started.json", {"sequence": sequence_number})
     output, errors = run.dir / "advance" / f"{sequence_number:04d}.out", run.dir / "advance" / f"{sequence_number:04d}.err"
     with open(output, "xb") as stdout, open(errors, "xb") as stderr:
+        if run.stop_requested():
+            raise Refused(Refusal.RUN_STOPPED)
         process = ports.popen(argv, cwd=binding.repository, env=child_environment(), stdout=stdout, stderr=stderr)
         try:
             state = ports.process_state(process.pid)
             label = f"advance-{sequence_number:04d}"
             run.publish(f"owned/{label}.json", OwnedRecord(label, None if state is None else state.identity))
-            ended = False
             while True:
-                if run.latch.exists() and not ended:
-                    ended = True
-                    end_owned_work(run, ports)  # a stop that raced the spawn is enforced here, by identity
+                if run.stop_requested():
+                    if end_owned_work(run, ports) != "fault":
+                        try:
+                            wait_for_exit(process, timeout_seconds=PROCESS_REAP_TIMEOUT_SECONDS)
+                        except subprocess.TimeoutExpired:
+                            raise Refused(Refusal.RUN_STOPPED) from None
+                    raise Refused(Refusal.RUN_STOPPED)
                 try:
                     wait_for_exit(process, timeout_seconds=0.05)  # chosen: how often the latch is looked at
                     break
@@ -1874,7 +1927,7 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
         finally:
             stop_and_reap(process, PhaseTimings())
     result = _read_advance(output)
-    if run.latch.exists():
+    if run.stop_requested():
         raise Refused(Refusal.RUN_STOPPED)
     hold = None if result is None else result.get("hold")
     if result is None or result.get("state") == "invalid" or hold not in (None, "operator_stop"):
@@ -1929,7 +1982,7 @@ def _archive_bytes(run: Run, name: str, data: bytes) -> Archive:
     return Archive(name, write_once(run.dir / "archive" / name, data, mode=0o400).sha256, len(data), None)
 
 
-def _archive_rollout(run: Run, trace: Path, stop: int) -> Archive:
+def _archive_rollout(run: Run, trace: Path, stop: int, *, name: str = "rollout.jsonl") -> Archive:
     """Copy the first ``stop`` bytes of the rollout, through the terminal boundary, into an immutable file, one block at a time."""
 
     def blocks() -> Iterator[bytes]:
@@ -1942,7 +1995,7 @@ def _archive_rollout(run: Run, trace: Path, stop: int) -> Archive:
                 remaining -= len(block)
                 yield block
 
-    return Archive("rollout.jsonl", write_once(run.dir / "archive" / "rollout.jsonl", blocks(), mode=0o400).sha256, stop, (0, stop))
+    return Archive(name, write_once(run.dir / "archive" / name, blocks(), mode=0o400).sha256, stop, (0, stop))
 
 
 @dataclass(frozen=True)
@@ -2007,21 +2060,61 @@ def _scope_of(raw: object) -> Scope:
     return make(Scope, raw, "scope", paths=sequence())
 
 
-def _verify_close(run: Run, chain: Chain) -> None:
-    """A close record must be the one the closed outcome binds, with the same blocks, and its archives must be intact."""
-    if not run.exists("close.json"):
-        return
-    data = (run.dir / "close.json").read_bytes()
-    record = CloseRecord.from_dict(decode_record_json(data))
+def _prepared_close(predecessor: str) -> str:
+    """A stop changes the chain tail even if the clock did not advance."""
+    return f"closing/{predecessor}.json"
+
+
+def _verify_close(run: Run, chain: Chain) -> bytes | None:
+    """Verify the final record or its immutable preparation after an interrupted publication."""
     latest = chain.last
-    if latest is not None and latest.outcome is Outcome.CLOSED:
+    closed = latest is not None and latest.outcome is Outcome.CLOSED
+    if run.exists("close.json"):
+        name = "close.json"
+    elif closed:
+        name = _prepared_close(latest.previous_sha256)
+    else:
+        return None
+    data = read_checked(run.dir / name)
+    record = CloseRecord.from_dict(decode_record_json(data))
+    _check_close_identity(run, chain.records[-2] if closed else latest, record)
+    if closed:
         blocks = (latest.operational, latest.scientific, latest.accounting, latest.continuation)
         if latest.evidence_sha256 != bytes_digest(data) or blocks != (
                 record.operational, record.scientific, record.accounting, record.continuation):
             raise RecordIntegrityError("close record is not the one the closed outcome binds")
-    for archive in (record.rollout, record.diff):
-        if archive is not None and sha256_file(run.dir / "archive" / archive.name) != archive.sha256:
-            raise Refused(Refusal.ARCHIVE_ALTERED, [archive.name.split(".")[0]])
+    return data
+
+
+def _check_close_identity(run: Run, prior: OutcomeRecord | None, record: CloseRecord) -> None:
+    if (record.run_id != run.id or record.request_sha256 != run.claim.request_sha256 or
+            prior is None or prior.outcome not in (Outcome.ACTIVE, Outcome.STOPPED) or
+            record.operational.started_at != prior.operational.ended_at or
+            (record.terminal == "stopped") != (prior.outcome is Outcome.STOPPED) or
+            (record.terminal == "stopped" and record.scientific.label is not None)):
+        raise RecordIntegrityError("close record does not match the preceding outcome")
+    for kind, archive in (("rollout", record.rollout), ("diff", record.diff)):
+        if archive is None:
+            continue
+        integer(archive.bytes, "archive length")
+        if kind == "rollout":
+            valid = archive.name == "rollout.jsonl" or (record.terminal == "stopped" and archive.name == f"stopped-{archive.bytes}.jsonl")
+            valid = valid and archive.range == (0, archive.bytes)
+        else:
+            valid = archive.name == "diff.patch" and archive.range is None
+        if not valid:
+            raise RecordIntegrityError("archive binding")
+        path = run.dir / "archive" / archive.name
+        if not path.is_file() or path.is_symlink() or path.stat().st_size != archive.bytes or sha256_file(path) != archive.sha256:
+            raise Refused(Refusal.ARCHIVE_ALTERED, [kind])
+
+
+def _finish_close_publication(run: Run, chain: Chain) -> None:
+    if not run.exists("close.json"):
+        data = _verify_close(run, chain)
+        if data is None:
+            raise RecordIntegrityError("no committed close")
+        run.publish("close.json", data)
 
 
 def close_run(run_id: str, *, binding: Binding, ports: Ports) -> Response:
@@ -2041,28 +2134,42 @@ def close_run(run_id: str, *, binding: Binding, ports: Ports) -> Response:
             chain = verify_run(run)
             latest = chain.last
             if latest is not None and latest.outcome is Outcome.CLOSED:
+                _finish_close_publication(run, chain)
                 return Response(True, run.id, None, "close", latest.outcome, None, True, {})
-            if latest is None or latest.outcome not in (Outcome.ACTIVE, Outcome.STOPPED):
-                raise Refused(Refusal.NOT_IN_STATE, [latest.outcome.value if latest else "none"])
-            # A close record published before a crash is adopted, never recomputed with new times.
-            if run.exists("close.json"):
-                record = CloseRecord.from_dict(run.load("close.json"))
-                if record.operational.started_at != latest.operational.ended_at:
-                    raise Refused(Refusal.RECORDS_ALTERED, ["close.json"])
-            else:
-                record = _close_record(run, chain, binding, ports)
-            published = run.publish("close.json", record)
-            operational = record.operational
-            run.append(chain, Outcome.CLOSED, evidence=published, phase=operational.phase, at=operational.ended_at,
-                       reason=operational.reason, ownership=operational.ownership, scientific=record.scientific,
-                       accounting=record.accounting, continuation=record.continuation)
+            while True:
+                settle(run, ports, chain)
+                latest = chain.last
+                if latest is None or latest.outcome not in (Outcome.ACTIVE, Outcome.STOPPED):
+                    raise Refused(Refusal.NOT_IN_STATE, [latest.outcome.value if latest else "none"])
+                draft = _prepared_close(chain.tail)
+                existing = "close.json" if run.exists("close.json") else draft
+                prepared = CloseRecord.from_dict(run.load(existing)) if run.exists(existing) else None
+                if prepared is not None:
+                    _check_close_identity(run, latest, prepared)
+                # An uncommitted draft fixes the observation time, never the verdict.
+                # Replay the evidence and check ownership again before adopting its bytes.
+                record = _close_record(run, chain, binding, ports, prepared=prepared)
+                if prepared is not None and json_bytes(record) != json_bytes(prepared):
+                    raise RecordIntegrityError("unconfirmed close")
+                published = run.publish(draft, record)
+                with store.stop_lock(claim.request_sha256):
+                    if latest.outcome is not Outcome.STOPPED and run.stop_requested():
+                        continue
+                    operational = record.operational
+                    run.append(chain, Outcome.CLOSED, evidence=published, phase=operational.phase, at=operational.ended_at,
+                               reason=operational.reason, ownership=operational.ownership, scientific=record.scientific,
+                               accounting=record.accounting, continuation=record.continuation)
+                    break
+            run.publish("close.json", record)
             return Response(True, run.id, None, "close", Outcome.CLOSED, None, False,
                             {"terminal": record.terminal, "review_hold": record.review_hold})
+    except RecordIntegrityError:
+        return decline(Refusal.RECORDS_ALTERED, run, verb="close")
     except Refused as error:
         return decline(error.reason, run, error.detail, verb="close")
 
 
-def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> CloseRecord:
+def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports, *, prepared: CloseRecord | None = None) -> CloseRecord:
     """Gather every fact a close rests on, then decide. Stages: source and ownership; the submitted diff, its scope and its scan;
     the replay of the report, the native proof and the accounting (a completed run only); the inventory; the forecast and
     falsifier; the rollout archive. A completed run that fails any check is refused; a stopped run keeps its faults as evidence."""
@@ -2117,13 +2224,21 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports) -> Clo
     rollout = None
     trace = _trace_path(run)
     if trace is not None and trace.is_file():
-        rollout = _archive_rollout(run, trace, proof["trace_verified_bytes"] if proof else research.complete_trace_size(trace))
+        if stopped:
+            # Before a draft exists the trace can grow across a retry. After one
+            # exists, verify its original prefix against the live trace.
+            prior = prepared.rollout if prepared else None
+            boundary = prior.bytes if prior else research.complete_trace_size(trace)
+            rollout = _archive_rollout(run, trace, boundary, name=prior.name if prior else f"stopped-{boundary}.jsonl")
+        else:
+            rollout = _archive_rollout(run, trace, proof["trace_verified_bytes"])
     review = bool(scan and scan.flagged) or not changes["ok"]
     label = report["decisions"][-1]["verdict"] if not stopped and not review else None
     started = latest.operational.ended_at
+    ended = prepared.operational.ended_at if prepared else max(started, ports.clock())
     return CloseRecord(
         run_id=run.id, request_sha256=claim.request_sha256, terminal="stopped" if stopped else "completed",
-        operational=Operational(usage.Phase.DIAGNOSIS if stopped else usage.Phase.CLOSURE, started, max(started, ports.clock()),
+        operational=Operational(usage.Phase.DIAGNOSIS if stopped else usage.Phase.CLOSURE, started, ended,
                                 latest.operational.reason if stopped else None, "clean"),
         scientific=Scientific(label, forecast, falsifier, claim.route),
         accounting=Accounting(ledger.ledger_sha256 if ledger else None, ledger.usage_known if ledger else None),
@@ -2204,8 +2319,11 @@ def reconcile(*, binding: Binding, ports: Ports, supervisor_restarted: bool = Fa
             if latest is None:
                 finish_stop(run, ports, reason="preparation_interrupted", sequence=0, chain=chain)
                 action = "preparation_interrupted"
+            elif latest.outcome is Outcome.CLOSED and not run.exists("close.json"):
+                _finish_close_publication(run, chain)
+                action = "close_published"
             elif latest.outcome not in (Outcome.STOPPED, Outcome.CLOSED):
-                if run.latch.exists():
+                if run.stop_requested():
                     settle(run, ports, chain)
                     action = "stop_finished"
                 elif supervisor_restarted:
@@ -2231,7 +2349,7 @@ def status(*, binding: Binding, ports: Ports) -> dict[str, object]:
         run = store.run(claim)
         latest = run.current()
         runs.append({"slot": claim.slot, "run_id": run.id, "request_sha256": claim.request_sha256,
-                     "outcome": latest.outcome.value if latest else None, "latched": run.latch.exists()})
+                     "outcome": latest.outcome.value if latest else None, "latched": run.stop_requested()})
     return {"study_id": binding.study_id, "slots": binding.slots, "slots_used": len(runs), "runs": runs}
 
 

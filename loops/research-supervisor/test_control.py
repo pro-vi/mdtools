@@ -1469,6 +1469,348 @@ def test_an_aborted_preparation_consumes_the_slot_and_changed_text_cannot_reclai
     assert len(world.store().claims()) == 1
 
 
+@pytest.mark.parametrize("missing", ["request.json", "brief.json", "identities.json", "inventory.json", "spec.json",
+                                      "grant.json", "export-manifest.json", "objective.txt"])
+def test_interrupted_input_publication_cannot_leave_an_unclosable_claim(world: World, monkeypatch, missing: str) -> None:
+    publish = records.Run.publish
+
+    def interrupt(run, name, value):
+        if name == missing:
+            die()
+        return publish(run, name, value)
+
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "publish", interrupt)
+        with pytest.raises(Crash):
+            admit(world)
+    assert world.store().claims() == []
+    run = admitted(world)
+    assert len(world.store().claims()) == 1 and run.exists("objective.txt")
+    assert stop(world, run).accepted and close(world, run).accepted
+
+
+@pytest.mark.parametrize("recover", ["replay", "reconcile"])
+def test_interruption_immediately_after_claim_publication_preserves_every_close_input(world: World, monkeypatch, recover: str) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    write = control.write_once
+
+    def interrupt(path, data, **kw):
+        result = write(path, data, **kw)
+        if path == world.store().claim_path(1):
+            die()
+        return result
+
+    with monkeypatch.context() as change:
+        change.setattr(control, "write_once", interrupt)
+        with pytest.raises(Crash):
+            control.admit(request, brief, binding=world.binding, ports=world.ports)
+    (claim,) = world.store().claims()
+    run = world.store().run(claim)
+    assert run.exists("objective.txt")
+    if recover == "replay":
+        assert control.admit(request, brief, binding=world.binding, ports=world.ports).outcome is Outcome.STOPPED
+    else:
+        control.reconcile(binding=world.binding, ports=world.ports)
+    assert run.current().outcome is Outcome.STOPPED
+    assert close(world, run).accepted
+    assert close(world, run).replayed
+    control.check_prior_runs(world.store())
+    assert "initialize" not in world.research.calls
+
+
+def test_visible_claim_is_never_reported_as_an_unspent_refusal_on_a_flush_error(world: World, monkeypatch) -> None:
+    write = control.write_once
+
+    def interrupt(path, data, **kw):
+        result = write(path, data, **kw)
+        if path == world.store().claim_path(1):
+            raise OSError("lost confirmation after link")
+        return result
+
+    monkeypatch.setattr(control, "write_once", interrupt)
+    result, request, _ = admit(world)
+    assert result.outcome is Outcome.STOPPED and result.slot == 1
+    assert control.work_directory(world.binding, request.identity).exists()
+    assert close(world, world.store().run(world.store().claims()[0])).accepted
+
+
+@pytest.mark.parametrize("by_request", [False, True])
+def test_a_stop_cannot_be_acknowledged_between_the_last_check_and_close_publication(world: World, monkeypatch, by_request) -> None:
+    run, _ = ready_to_close(world)
+    link, flock = os.link, fcntl.flock
+    ready = threading.Event()
+    replies = []
+
+    def cancel():
+        try:
+            if by_request:
+                replies.append(records.request_stop_before_admission(run.store, run.claim.request_sha256, sequence=9,
+                                                                     reason="agent_stop", ending=world.ports))
+            else:
+                replies.append(stop(world, run, sequence=9))
+        finally:
+            ready.set()
+
+    worker = threading.Thread(target=cancel)
+
+    def observe_lock(fd, operation):
+        if threading.current_thread() is worker and operation == fcntl.LOCK_EX:
+            try:
+                flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                ready.set()  # the stop reached the lock while the close is still being made durable
+        return flock(fd, operation)
+
+    def before_commit(source, target, *args, **kw):
+        if Path(target).parent == run.dir / "outcomes":
+            worker.start()
+            assert ready.wait(10)
+        return link(source, target, *args, **kw)
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    monkeypatch.setattr(os, "link", before_commit)
+    assert close(world, run).accepted
+    worker.join(10)
+    assert not worker.is_alive()
+    assert len(replies) == 1 and replies[0].accepted and replies[0].detail == {"already_closed": True}
+    assert not run.stop_requested()
+    control.verify_run(run)
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_a_close_without_an_outcome_cannot_supply_its_own_verdict(world: World, published: bool) -> None:
+    run, _ = ready_to_close(world)
+    chain = run.outcomes()
+    record = control._close_record(run, chain, world.binding, world.ports)
+    name = "close.json" if published else control._prepared_close(chain.tail)
+    run.publish(name, replace(record, scientific=replace(record.scientific, label="nominated")))
+    response = close(world, run)
+    assert not response.accepted and response.reason is Refusal.RECORDS_ALTERED
+    assert run.current().outcome is Outcome.ACTIVE and run.current().scientific.label is None
+
+
+def test_recovery_checks_ownership_again_before_committing_a_close(world: World) -> None:
+    run, _ = ready_to_close(world)
+    chain = run.outcomes()
+    run.publish(control._prepared_close(chain.tail), control._close_record(run, chain, world.binding, world.ports))
+    child = live_child()
+    try:
+        record_owned(run, "advance", identity_of(child))
+        result = close(world, run)
+        assert result.reason is Refusal.CLOSE_INCOMPLETE and "survivors" in result.detail["detail"]
+        assert run.current().outcome is Outcome.ACTIVE
+    finally:
+        child.kill()
+        child.wait()
+    assert close(world, run).accepted
+
+
+@pytest.mark.parametrize("after_draft", [False, True])
+def test_a_growing_stopped_trace_does_not_block_recovery_after_archiving(world: World, monkeypatch, after_draft) -> None:
+    run, _ = ready_to_close(world)
+    assert stop(world, run).accepted
+    publish = records.Run.publish
+
+    def cut(self, name, value):
+        if name.startswith("closing/"):
+            if after_draft:
+                publish(self, name, value)
+            die()
+        return publish(self, name, value)
+
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "publish", cut)
+        with pytest.raises(Crash):
+            close(world, run)
+    trace = world.root / "rollout.jsonl"
+    with trace.open("ab") as source:
+        source.write(b'{"type":"event"}\n')
+    assert close(world, run).accepted
+    assert run.load("close.json")["terminal"] == "stopped" and run.current().scientific.label is None
+    archive = run.load("close.json")["rollout"]
+    assert (run.dir / "archive" / archive["name"]).read_bytes() == trace.read_bytes()[:archive["bytes"]]
+    control.verify_run(run)
+
+
+def test_the_first_acknowledged_request_stop_survives_a_different_run_stop(world: World) -> None:
+    run = admitted(world)
+    first = records.StopReceipt("0" * 64, run.claim.request_sha256, 7, "agent_stop")
+    records.write_latch(run.request_latch, first)
+    with pytest.raises(records.Refused) as conflict:
+        stop(world, run, sequence=8, reason="scope_insufficient")
+    assert conflict.value.reason is Refusal.STOP_CONFLICT
+    control.reconcile(binding=world.binding, ports=world.ports)
+    assert records.standing(run) == replace(first, run_id=run.id)
+    assert stop(world, run, sequence=7).replayed
+
+
+def test_a_stop_flush_failure_after_claim_preserves_work_and_slot(world: World, monkeypatch) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    world.research.hooks["initialize"] = lambda: records.request_stop_before_admission(
+        world.store(), request.identity, reason="agent_stop", sequence=3, ending=world.ports)
+    write = records.write_once
+    flushed = []
+
+    def cut(path, data, **kw):
+        result = write(path, data, **kw)
+        if path.parent.name == "outcomes" and path.name == "0002.json" and not flushed:
+            flushed.append(path)
+            raise OSError("lost acknowledgement of the stopped outcome")
+        return result
+
+    monkeypatch.setattr(records, "write_once", cut)
+    answer = control.admit(request, brief, binding=world.binding, ports=world.ports)
+    assert flushed and answer.outcome is Outcome.STOPPED and answer.slot == 1
+    assert control.work_directory(world.binding, request.identity).exists()
+    assert close(world, world.store().run(world.store().claims()[0])).accepted
+
+
+@pytest.mark.parametrize("first_outcome", [False, True])
+def test_replay_of_a_busy_cancelled_claim_exposes_no_start(world: World, first_outcome: bool) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    if first_outcome:
+        assert control.admit(request, brief, binding=world.binding, ports=world.ports).outcome is Outcome.AWAITING_GOAL
+    else:
+        world.research.hooks["initialize"] = die
+        with pytest.raises(Crash):
+            control.admit(request, brief, binding=world.binding, ports=world.ports)
+    run = world.store().run(world.store().claims()[0])
+    with run.lock():
+        assert stop(world, run).accepted
+        replay = control.admit(request, brief, binding=world.binding, ports=world.ports)
+        assert replay.replayed and replay.run_id == run.id and replay.slot == 1
+        assert replay.objective is None and replay.agent is None and not control._succeeded(replay)
+        assert replay.outcome is not Outcome.REFUSED_BEFORE_START
+    control.reconcile(binding=world.binding, ports=world.ports)
+    assert run.current().outcome is Outcome.STOPPED
+
+
+@pytest.mark.parametrize("stage", ["begin_preflight", "complete_preflight"])
+def test_an_acknowledged_stop_during_preflight_can_close_immediately(world: World, stage: str) -> None:
+    run = admitted(world)
+    world.research.hooks[stage] = lambda: stop(world, run)
+    result = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
+    if stage == "complete_preflight":
+        assert result.accepted
+        result = control.preflight_finish(run.id, goal_reading=reading(run), binding=world.binding, ports=world.ports)
+    assert result.reason is Refusal.RUN_STOPPED and result.outcome is Outcome.STOPPED
+    assert close(world, run).accepted and not world.spawner.argvs
+
+
+def test_a_latched_request_still_waiting_for_the_goal_can_close(world: World) -> None:
+    run = admitted(world)
+    with run.lock():
+        assert stop(world, run).accepted
+    assert close(world, run).accepted
+    assert run.load("close.json")["terminal"] == "stopped"
+
+
+def test_failed_ownership_cleanup_does_not_wait_forever_for_a_stopped_child(world: World, monkeypatch) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    world.spawner.blocks()
+    ending_attempted = []
+
+    def failed(identity):
+        ending_attempted.append(identity)
+        raise OSError("process table unavailable")
+
+    def start(*args, **kwargs):
+        child = world.spawner(*args, **kwargs)
+        assert stop(world, run).accepted
+        return child
+
+    def observe(process, *, timeout_seconds):
+        if timeout_seconds <= 0.05:
+            pytest.fail("a stop with failed ownership cleanup returned to unbounded polling")
+        raise subprocess.TimeoutExpired([], timeout_seconds)
+
+    monkeypatch.setattr(control, "wait_for_exit", observe)
+    world.ports = replace(world.ports, end_owned=failed, popen=start)
+    answer = advance(world, run, 2)
+    assert ending_attempted and answer.reason is Refusal.RUN_STOPPED
+    assert run.current().operational.ownership == "fault"
+    assert world.spawner.processes[0].returncode is not None
+
+
+@pytest.mark.parametrize("name", ["identities.json", "inventory.json", "request.json", "spec.json", "grant.json"])
+def test_a_missing_or_contradictory_admission_input_precludes_a_completed_close(world: World, name: str) -> None:
+    run, _ = ready_to_close(world)
+    path = run.dir / name
+    if name in ("spec.json", "grant.json"):
+        path.write_bytes(records.json_bytes({**run.load(name), "extra": "unclaimed"}))
+    else:
+        path.unlink()
+    result = close(world, run)
+    assert result.reason is Refusal.RECORDS_ALTERED and not run.exists("close.json")
+
+
+def test_a_temporary_read_failure_retains_the_original_stop_for_replay(world: World, monkeypatch) -> None:
+    run = admitted(world)
+    pending = records.StopReceipt("0" * 64, run.claim.request_sha256, 3, "agent_stop")
+    records.write_latch(run.request_latch, pending)
+    load = records.load
+
+    def unavailable(path):
+        if path == run.request_latch:
+            raise OSError("receipt temporarily unreadable")
+        return load(path)
+
+    with run.lock(), monkeypatch.context() as change:
+        change.setattr(records, "load", unavailable)
+        with pytest.raises(OSError):
+            records.settle(run, world.ports)
+    assert run.stop_requested() and not run.latch.exists()
+    control.reconcile(binding=world.binding, ports=world.ports)
+    assert records.standing(run) == replace(pending, run_id=run.id)
+
+
+def test_reconcile_cannot_stop_a_live_preparation(world: World) -> None:
+    observations = []
+    world.research.hooks["initialize"] = lambda: observations.extend(control.reconcile(binding=world.binding, ports=world.ports))
+    result, _, _ = admit(world)
+    assert [item["action"] for item in observations] == ["busy"]
+    assert result.outcome is Outcome.AWAITING_GOAL
+
+
+@pytest.mark.parametrize("recover", ["replay", "reconcile", "restart"])
+def test_stop_before_claim_is_preserved_if_preparation_crashes_after_awaiting_goal(world: World, monkeypatch, recover: str) -> None:
+    brief = make_brief(world)
+    request = make_request(world, brief)
+    write, append = control.write_once, records.Run.append
+    stops = []
+
+    def cancel(path, data, **kw):
+        if "evidence" in path.parts and not stops:
+            stops.append(records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop", sequence=7, ending=world.ports))
+        return write(path, data, **kw)
+
+    def interrupt(run, chain, outcome, **kw):
+        result = append(run, chain, outcome, **kw)
+        if outcome is Outcome.AWAITING_GOAL:
+            die()
+        return result
+
+    with monkeypatch.context() as change:
+        change.setattr(control, "write_once", cancel)
+        change.setattr(records.Run, "append", interrupt)
+        with pytest.raises(Crash):
+            control.admit(request, brief, binding=world.binding, ports=world.ports)
+    assert len(stops) == 1 and stops[0].accepted and stops[0].run_id is None
+    run = world.store().run(world.store().claims()[0])
+    if recover == "replay":
+        replay = control.admit(request, brief, binding=world.binding, ports=world.ports)
+        assert replay.outcome is Outcome.STOPPED and replay.objective is None
+    else:
+        control.reconcile(binding=world.binding, ports=world.ports, supervisor_restarted=recover == "restart")
+    assert run.current().outcome is Outcome.STOPPED and run.current().operational.reason == "agent_stop"
+    assert records.standing(run).sequence == 7
+    assert close(world, run).accepted
+
+
 def test_a_stop_before_admission_creates_no_run_and_consumes_no_slot(world: World) -> None:
     brief = make_brief(world)
     request = make_request(world, brief)
@@ -2142,6 +2484,48 @@ def test_stop_acknowledges_while_an_advance_holds_the_run_lock(world: World) -> 
     assert stopped.operational.phase is usage.Phase.EVALUATION  # the stop ended an evaluation that had begun
 
 
+def test_cancellation_while_constructing_an_advance_starts_no_process(world: World) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    world.research.hooks["advance_argv"] = lambda: stop(world, run, sequence=8)
+    response = advance(world, run, 2)
+    assert not response.accepted and response.reason is Refusal.RUN_STOPPED
+    assert run.current().outcome is Outcome.STOPPED
+    assert not world.spawner.argvs
+
+
+def test_missing_final_close_is_reconstructed_from_verified_bytes_only(world: World, monkeypatch) -> None:
+    run, _ = ready_to_close(world)
+    publish = records.Run.publish
+
+    def interrupt(self, name, value):
+        if name == "close.json":
+            die()
+        return publish(self, name, value)
+
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "publish", interrupt)
+        with pytest.raises(Crash):
+            close(world, run)
+    assert run.current().outcome is Outcome.CLOSED and not run.exists("close.json")
+    with pytest.raises(records.Refused) as incomplete:
+        control.check_prior_runs(world.store())
+    assert incomplete.value.reason is Refusal.PRIOR_NOT_CLOSED
+    control.reconcile(binding=world.binding, ports=world.ports)
+    assert sha256_file(run.dir / "close.json") == run.current().evidence_sha256
+    control.check_prior_runs(world.store())
+    assert close(world, run).replayed
+
+
+def test_transfer_of_a_malformed_request_stop_refuses_to_start(world: World) -> None:
+    run = admitted(world)
+    records.write_latch(run.store.request_latch(run.claim.request_sha256),
+                        records.StopReceipt("0" * 64, "0" * 64, 9, "agent_stop"))
+    control.reconcile(binding=world.binding, ports=world.ports)
+    assert run.current().outcome is Outcome.STOPPED
+    assert run.current().operational.reason == "receipt_invalid" and records.standing(run).sequence == 0
+
+
 def test_a_stop_that_races_the_spawn_ends_the_child_by_identity(world: World) -> None:
     run = preflight(world, admitted(world))
     assert submit_exact(world, run).accepted
@@ -2781,6 +3165,72 @@ def test_a_stopped_run_closes_with_unknown_forecast_and_no_label(world: World) -
     assert run.current().scientific == Scientific(None, "unknown", "unknown", "resource")
 
 
+@pytest.mark.parametrize("after_record", [False, True], ids=["before_commit", "after_commit"])
+def test_closure_can_be_replayed_after_interruption_on_either_side_of_the_commit(world: World, monkeypatch, after_record: bool) -> None:
+    run, _ = ready_to_close(world)
+    append = records.Run.append
+
+    def cut(self, chain, outcome, **kw):
+        assert outcome == Outcome.CLOSED
+        if after_record:
+            append(self, chain, outcome, **kw)
+        die()
+
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "append", cut)
+        with pytest.raises(Crash):
+            close(world, run)
+    assert not run.exists("close.json")
+    assert run.current().outcome is (Outcome.CLOSED if after_record else Outcome.ACTIVE)
+    end = world.now
+    world.tick(5)
+    assert close(world, run).accepted and close(world, run).replayed
+    assert run.current().outcome is Outcome.CLOSED
+    assert run.load("close.json")["operational"]["ended_at"] == end
+    control.verify_run(run)
+
+
+@pytest.mark.parametrize("tick", [0, 10])
+def test_a_stop_between_close_preparation_and_commit_cannot_publish_an_earlier_result(world: World, monkeypatch, tick: int) -> None:
+    run, _ = ready_to_close(world)
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "append", lambda *a, **kw: die())
+        with pytest.raises(Crash):
+            close(world, run)
+    world.tick(tick)
+    with (world.root / "rollout.jsonl").open("ab") as trace:
+        trace.write(b'{"type":"event"}\n')
+    assert stop(world, run).accepted
+    assert close(world, run).accepted
+    assert run.current().outcome is Outcome.CLOSED
+    assert run.current().scientific.label is None
+    assert run.load("close.json")["terminal"] == "stopped"
+    assert run.load("close.json")["rollout"]["bytes"] == (world.root / "rollout.jsonl").stat().st_size
+    control.verify_run(run)
+
+
+def test_an_equal_timestamp_does_not_make_a_completed_close_valid_after_stop(world: World) -> None:
+    run, _ = ready_to_close(world)
+    run.publish("close.json", control._close_record(run, run.outcomes(), world.binding, world.ports))
+    assert stop(world, run).accepted
+    assert close(world, run).reason is Refusal.RECORDS_ALTERED
+    assert run.current().outcome is Outcome.STOPPED
+
+
+def test_a_latched_stop_wins_over_a_close_still_doing_replay(world: World, monkeypatch) -> None:
+    run, _ = ready_to_close(world)
+    report = world.research.report
+
+    def cancel(records_):
+        assert stop(world, run, sequence=8).accepted
+        return report(records_)
+
+    monkeypatch.setattr(world.research, "report", cancel)
+    assert close(world, run).accepted
+    assert run.load("close.json")["terminal"] == "stopped"
+    assert run.current().scientific.label is None
+
+
 def test_a_close_published_before_a_crash_is_adopted_not_recomputed(world: World) -> None:
     run, candidate = ready_to_close(world)
     first = control._close_record(run, run.outcomes(), world.binding, world.ports)
@@ -3225,6 +3675,17 @@ def test_the_route_of_the_definition_must_be_the_route_of_the_request_and_the_br
     wrong_brief = replace(brief, route="correctness", text_only=None, allowed_files=("src/protocol.rs",))
     refused(world, make_request(world, wrong_brief, route="resource"), wrong_brief, Refusal.BINDING_MISMATCH)
     assert world.research.calls == []  # a route that disagrees is found before the research port is asked anything
+
+
+def test_a_changed_grant_stops_the_active_run_before_registration(world: World) -> None:
+    run = preflight(world, admitted(world))
+    assert submit_exact(world, run).accepted
+    altered = {**run.load("grant.json"), "max_usd": "11"}
+    (run.dir / "grant.json").write_bytes(records.json_bytes(altered))
+    response = advance(world, run, 2)
+    assert response.reason is Refusal.IDENTITY_CHANGED and "grant.json" in response.detail["detail"]
+    assert not world.spawner.argvs and run.current().outcome is Outcome.STOPPED
+    assert "register" not in world.research.calls
 
 
 def test_the_route_is_one_of_the_frozen_identities_and_a_changed_one_stops_the_run(world: World) -> None:

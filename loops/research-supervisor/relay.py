@@ -269,7 +269,7 @@ class Relay:
             current = self.run.current()
         except RecordIntegrityError:
             raise RelayRefused("records") from None
-        if current is None or current.outcome not in OPEN_OUTCOMES:
+        if current is None or current.outcome not in OPEN_OUTCOMES or self.run.stop_requested():
             raise RelayRefused("run_not_open")
         codex_home = Path(os.path.realpath(self.binding.codex_home))
         if not self.trace.is_absolute() or not self.trace.is_file() or not self.trace.resolve().is_relative_to(codex_home):
@@ -387,18 +387,17 @@ class Relay:
         self.terminate = True
 
     def _over(self) -> bool:
-        """Whether the run has ended (stopped or closed) with nothing running and no receipt waiting. Looked at every few seconds,
-        and the outcome chain is read only when a stop latch or a close record stands, as only an ended run has one."""
+        """The final outcome can outlive a crash before close.json is published. Wait for any pending receipts."""
         if self.monotonic() - self.checked_at < STATE_SECONDS:
             return False
         self.checked_at = self.monotonic()
-        if not (self.run.latch.exists() or self.run.exists("close.json")):
+        if self.busy is not None or self.pending:
             return False
         try:
             current = self.run.current()
         except RecordIntegrityError:
             return False
-        return current is not None and current.outcome not in OPEN_OUTCOMES and self.busy is None and not self.pending
+        return current is not None and current.outcome not in OPEN_OUTCOMES
 
     def _heartbeat(self) -> None:
         if self.monotonic() - self.beaten_at >= HEARTBEAT_SECONDS:
@@ -589,7 +588,7 @@ class Relay:
             return self._call("submit", job.payload)
         if job.verb == "advance":
             self.origins[job.key] = self._turn(job)
-            if control.registered(self.run) and not self.run.latch.exists():  # the registering advance is the one that needs none
+            if control.registered(self.run) and not self.run.stop_requested():  # the registering advance is the one that needs none
                 self._confirm_registration(job)
             return self._call("advance", job.payload)
         return self._batch(job)
@@ -725,7 +724,7 @@ class Relay:
         """No submission and no evaluation before the session is qualified: the sandbox did what it must, and the delayed answer was
         collected through ``exec`` from the client that was still running when the first call returned, and shown in the form the
         proof reads. One that was not stops the run, with nothing spent."""
-        if self.qualified or self.run.latch.exists():  # a run that is stopped spends nothing, and the controller says so
+        if self.qualified or self.run.stop_requested():  # a run that is stopped spends nothing, and the controller says so
             return
         if self.qualification is None:
             raise Gate(self._decline(Refusal.NOT_IN_STATE, ["qualify_first"], job.verb, job.sequence))
@@ -788,7 +787,7 @@ class Relay:
         children, answer = 0, None
         while counts.started < limit:
             if children:
-                if self.terminate or self.expired or run.latch.exists():
+                if self.terminate or self.expired or run.stop_requested():
                     break
                 try:
                     if self._turn(job) != origin:
