@@ -228,10 +228,10 @@ class Packet:
     note_sha256: str
 
 
-def route_identity(inputs: Inputs) -> str:
+def route_identity(inputs: Inputs, codex_sha256: str) -> str:
     """Who the quota is read for: the pinned executable, the Codex home, the model and the effort. Neither the observation nor its
     percentages are part of it, and no configuration file is read for it."""
-    return digest({"codex_sha256": sha256_file(inputs.codex), "codex_home": os.path.realpath(inputs.codex_home),
+    return digest({"codex_sha256": codex_sha256, "codex_home": os.path.realpath(inputs.codex_home),
                    "model": RUN_MODEL, "effort": RUN_EFFORT})
 
 
@@ -244,12 +244,19 @@ def build_binding(inputs: Inputs, *, runtime: Callable[[Path], tuple[tuple[Path,
         raise PacketRefused(PacketReason.INPUTS_INVALID, ["cargo"]) from None
     roots = tuple(dict.fromkeys((*roots, Path(launch.AGENT_PYTHON_ROOT))))
     environment = {**inputs.agent_environment, "PATH": f"{tools}:/usr/bin:/bin", "CARGO_BUILD_JOBS": "1"}
+    pins = dict(inputs.pinned_files)
+    codex = control.file_digest(Path(inputs.codex))
+    if codex == control.ABSENT or not os.access(inputs.codex, os.X_OK):
+        raise PacketRefused(PacketReason.PIN, ["codex"])
+    executable = control.PinnedFile(inputs.codex, codex)
+    if pins.setdefault("codex", executable) != executable:
+        raise PacketRefused(PacketReason.PIN, ["codex"])
     return control.Binding(
         repository=inputs.repository, state_root=inputs.state_root, work_root=inputs.work_root, runs_root=inputs.runs_root,
         study_id=inputs.study_id, envelope_id=inputs.envelope_id, policy_sha256=research.POLICY_SHA256, slots=STUDY_SLOTS,
         vocabulary_sha256=control.VOCABULARY_SHA256, minimum_remaining_usd=MINIMUM_REMAINING_USD, per_run_max_usd=PER_RUN_MAX_USD,
-        accepted_settlements_sha256=inputs.accepted_settlements_sha256, pinned_files=dict(inputs.pinned_files),
-        role=control.RoleBinding("run", RUN_MODEL, RUN_EFFORT), route_identity=route_identity(inputs), account_id=inputs.account_id,
+        accepted_settlements_sha256=inputs.accepted_settlements_sha256, pinned_files=pins,
+        role=control.RoleBinding("run", RUN_MODEL, RUN_EFFORT), route_identity=route_identity(inputs, codex), account_id=inputs.account_id,
         window_minutes=inputs.window_minutes, codex_home=inputs.codex_home, codex=inputs.codex, runtime_roots=roots,
         protected_paths=inputs.protected_paths, qualification_probe=inputs.qualification_probe, agent_environment=environment,
         envelope_command=inputs.envelope_command, interpreter=inputs.interpreter)
@@ -330,6 +337,12 @@ def verify_packet(packet: Packet, inputs: Inputs, ledger: control.EnvelopeLedger
     return records
 
 
+def _check_pins(pins: Mapping[str, control.PinnedFile]) -> None:
+    for name, pin in pins.items():
+        if control.file_digest(Path(pin.path)) != pin.sha256:
+            raise PacketRefused(PacketReason.PIN, [name])
+
+
 def build_packet(inputs: Inputs, *, ledger: control.EnvelopeLedger, now: float,
                  runtime: Callable[[Path], tuple[tuple[Path, ...], Path]] = containment.rust_agent_runtime) -> Packet:
     """Construct and verify every record the first admission needs, from the inputs and a ledger refreshed just now. Nothing is written."""
@@ -339,9 +352,7 @@ def build_packet(inputs: Inputs, *, ledger: control.EnvelopeLedger, now: float,
         raise PacketRefused(PacketReason.BRIEF_IDENTITY, ["unreadable"]) from None
     if brief.identity != inputs.brief_identity:
         raise PacketRefused(PacketReason.BRIEF_IDENTITY)
-    for name, pin in inputs.pinned_files.items():
-        if not Path(pin.path).is_file() or sha256_file(pin.path) != pin.sha256:
-            raise PacketRefused(PacketReason.PIN, [name])
+    _check_pins(inputs.pinned_files)
     try:
         note = launch.evidence_note(inputs.evidence_note.read_text())
     except (OSError, UnicodeError):
@@ -637,9 +648,7 @@ def typed_attempt(root: Path) -> dict[str, object] | None:
 
 
 class _TypingBoundary:
-    """The terminal ``start_command`` types into: it saves ``marker`` before the first line is sent, and passes every other call
-    through. A failure from then on, of any kind, leaves the attempt recorded as one that typed; ``crossed`` says the first send was
-    reached."""
+    """After saving the marker, count the attempt as possibly typed even if cancellation prevents the first send."""
 
     def __init__(self, terminal: launch.Terminal, marker: Path, record: bytes, run: Run) -> None:
         self._terminal, self._marker, self._record = terminal, marker, record
@@ -671,6 +680,9 @@ def start_command(context: Context, terminal: launch.Terminal, expect: ProcessId
     recorded before anything is typed, the boundary before the first send is saved before that send, and a new attempt is allowed only
     when each earlier one is known to have typed nothing."""
     admitted = admitted_run(context, require=Outcome.AWAITING_GOAL)
+    _check_pins(context.binding.pinned_files)
+    if not os.access(context.binding.codex, os.X_OK):
+        raise PacketRefused(PacketReason.PIN, ["codex"])
     root = context.inputs.launch_root
     for earlier in launch_attempts(root):
         if attempt_typed(earlier) is not False:
@@ -788,8 +800,7 @@ def attach_command(context: Context, *, wait_seconds: float = 180.0, poll_second
 def close_command(context: Context, run_id: str, *, ports_factory: Callable[[control.Binding], control.Ports] = control.default_ports,
                   wait_seconds: float = RELAY_EXIT_SECONDS, clock: Callable[[], float] = time.monotonic,
                   sleep: Callable[[float], None] = time.sleep) -> tuple[int, dict[str, object]]:
-    """Close the run through the controller, then say whether its relay has ended. A relay still alive is reported with its identity and
-    left alone: it ends by itself once the close is written, and a process is never stopped by name."""
+    """Report any surviving relay by identity. It exits after stop or closure once its work and replies are clear."""
     admitted = admitted_run(context)
     if admitted.run.id != run_id:
         raise PacketRefused(PacketReason.RUN_STATE, ["another_run"])

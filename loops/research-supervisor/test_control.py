@@ -1714,6 +1714,192 @@ def test_an_acknowledged_stop_during_preflight_can_close_immediately(world: Worl
     assert close(world, run).accepted and not world.spawner.argvs
 
 
+@pytest.mark.parametrize("stage", ["preflight", "advance"])
+def test_the_goal_file_cannot_redefine_a_claimed_objective(world: World, stage: str) -> None:
+    run = admitted(world)
+    if stage == "advance":
+        preflight(world, run)
+        assert submit_exact(world, run).accepted
+    with (run.dir / "objective.txt").open("a") as file:
+        file.write(" Another instruction.")
+    if stage == "preflight":
+        response = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
+    else:
+        response = advance(world, run, 2)
+    assert response.reason is Refusal.GOAL_READING_INVALID and not world.spawner.argvs
+    assert "register" not in world.research.calls
+
+
+def test_a_different_ledger_replay_time_can_still_close_after_interruption(world: World, monkeypatch) -> None:
+    run, _ = ready_to_close(world)
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "append", lambda *args, **kwargs: die())
+        with pytest.raises(Crash):
+            close(world, run)
+    world.tick(5)
+    world.ledger = replace(world.ledger, ledger_sha256=hexed("later replay"), observed_at=world.now)
+    assert close(world, run).accepted
+    assert run.current().accounting.snapshot_sha256 == world.ledger.ledger_sha256
+    control.verify_run(run)
+
+
+@pytest.mark.parametrize("fault", ["envelope", "other_binding", "reservation", "settlement", "stale"])
+def test_a_retried_close_still_needs_the_admitted_accounting_envelope(world: World, monkeypatch, fault: str) -> None:
+    run, _ = ready_to_close(world)
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "append", lambda *args, **kwargs: die())
+        with pytest.raises(Crash):
+            close(world, run)
+    original = world.ledger
+    changed = {"envelope_id": "other"} if fault in ("envelope", "other_binding") else {
+        "reservation": {"unresolved_reservation_usd": Decimal("0.1")},
+        "settlement": {"settlements_sha256": hexed("different settlement")},
+        "stale": {"observed_at": world.now - control.LEDGER_MAX_AGE_SECONDS - 1},
+    }[fault]
+    binding = replace(world.binding, envelope_id="other") if fault == "other_binding" else world.binding
+    world.ledger = replace(original, ledger_sha256=hexed("unrelated replay"), **changed)
+    response = control.close_run(run.id, binding=binding, ports=world.ports)
+    assert response.reason is Refusal.CLOSE_INCOMPLETE and "accounting" in response.detail["detail"]
+    assert run.current().outcome is Outcome.ACTIVE and not run.exists("close.json")
+    world.ledger = replace(original, ledger_sha256=hexed("fresh replay"), observed_at=world.now)
+    assert close(world, run).accepted
+    assert run.current().accounting.snapshot_sha256 == world.ledger.ledger_sha256
+
+
+def test_closing_the_last_comparison_needs_no_budget_for_a_new_run(world: World) -> None:
+    run, _ = ready_to_close(world)
+    world.ledger = replace(world.ledger, remaining_usd=Decimal(0), next_run_max_usd=None)
+    assert close(world, run).accepted
+
+
+def test_a_stopped_close_can_record_drift_after_an_interrupted_draft(world: World, monkeypatch) -> None:
+    run, _ = ready_to_close(world)
+    assert stop(world, run).accepted
+    with monkeypatch.context() as change:
+        change.setattr(records.Run, "append", lambda *args, **kwargs: die())
+        with pytest.raises(Crash):
+            close(world, run)
+    (world.codex_home / "config.toml").write_text('model = "edited-model"\n')
+    assert close(world, run).accepted
+    record = run.load("close.json")
+    assert record["terminal"] == "stopped" and record["scientific"]["label"] is None
+    assert record["review_hold"] and not record["inventory"]["ok"]
+    control.verify_run(run)
+
+
+def test_a_stop_acknowledged_during_a_failed_accounting_replay_reaches_the_chain(world: World) -> None:
+    run, _ = ready_to_close(world)
+
+    def unavailable():
+        assert stop(world, run, sequence=8).accepted
+        raise OSError("replay unavailable")
+
+    world.ports = replace(world.ports, envelope=unavailable)
+    result = close(world, run)
+    assert run.current().outcome in (Outcome.STOPPED, Outcome.CLOSED)
+    assert records.standing(run).sequence == 8
+    assert run.current().scientific.label is None
+    if not result.accepted:
+        assert close(world, run).accepted
+    assert run.load("close.json")["terminal"] == "stopped"
+
+
+@pytest.mark.parametrize("change", ["missing", "prefix", "suffix"])
+def test_only_the_verified_trace_bytes_can_be_archived_at_a_completed_close(world: World, change: str) -> None:
+    run, _ = ready_to_close(world)
+    trace = world.root / "rollout.jsonl"
+    body = trace.read_bytes()
+    boundary = control.preflight_start_of(run)["context"]["prefix_bytes"]
+    assert world.research.proof_value["trace_suffix_sha256"] == digest_of(body[boundary:40])
+
+    def after_proof():
+        if change == "missing":
+            trace.unlink()
+        else:
+            i = 0 if change == "prefix" else boundary
+            trace.write_bytes(body[:i] + b"x" + body[i+1:])
+        return world.ledger
+
+    world.ports = replace(world.ports, envelope=after_proof)
+    result = close(world, run)
+    assert not result.accepted and not run.exists("close.json")
+    assert run.current().outcome is Outcome.ACTIVE and run.current().scientific.label is None
+    trace.write_bytes(body)
+    world.ports = replace(world.ports, envelope=lambda: world.ledger)
+    assert close(world, run).accepted
+    assert (run.dir / "archive/rollout.jsonl").read_bytes() == body[:40]
+
+
+def test_a_refused_unclaimed_stop_cannot_be_followed_by_a_spent_slot(world: World, monkeypatch) -> None:
+    request = make_request(world, make_brief(world))
+    write = control.write_once
+    acknowledgements = []
+
+    def cancel_during_preparation(path, data, **kw):
+        if "evidence" in path.parts and not acknowledgements:
+            acknowledgements.append(records.request_stop_before_admission(world.store(), request.identity,
+                reason="agent_stop", sequence=7, ending=world.ports))
+        return write(path, data, **kw)
+
+    monkeypatch.setattr(control, "write_once", cancel_during_preparation)
+    answer = control.admit(request, make_brief(world), binding=world.binding, ports=world.ports)
+    assert len(acknowledgements) == 1 and acknowledgements[0].outcome is Outcome.REFUSED_BEFORE_START
+    assert answer.outcome is Outcome.REFUSED_BEFORE_START
+    assert not world.store().claims() and "initialize" not in world.research.calls
+
+
+def test_a_stop_cannot_be_acknowledged_as_unspent_while_the_claim_is_being_linked(world: World, monkeypatch) -> None:
+    request = make_request(world, make_brief(world))
+    link, flock = os.link, fcntl.flock
+    reached = threading.Event()
+    replies = []
+
+    def cancel():
+        try:
+            replies.append(records.request_stop_before_admission(world.store(), request.identity, reason="agent_stop",
+                                                                 sequence=1, ending=world.ports))
+        finally:
+            reached.set()
+
+    worker = threading.Thread(target=cancel)
+
+    def observe_lock(fd, operation):
+        if threading.current_thread() is worker and operation == fcntl.LOCK_EX:
+            try:
+                flock(fd, operation | fcntl.LOCK_NB)
+            except BlockingIOError:
+                reached.set()
+        return flock(fd, operation)
+
+    def before_link(source, target, *args, **kw):
+        if Path(target) == world.store().claim_path(1):
+            worker.start()
+            assert reached.wait(10)
+        return link(source, target, *args, **kw)
+
+    monkeypatch.setattr(os, "link", before_link)
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    world.research.hooks["initialize"] = lambda: worker.join(timeout=10)
+    answer = control.admit(request, make_brief(world), binding=world.binding, ports=world.ports)
+    assert not worker.is_alive() and len(replies) == 1
+    assert replies[0].accepted and replies[0].run_id == answer.run_id and answer.outcome is Outcome.STOPPED
+    assert len(world.store().claims()) == 1
+
+
+def test_a_failed_preflight_recheck_must_settle_a_concurrent_stop(world: World, monkeypatch) -> None:
+    run = admitted(world)
+
+    def unavailable(*args, **kwargs):
+        assert stop(world, run, sequence=4).accepted
+        raise records.Refused(Refusal.INVENTORY_UNAVAILABLE)
+
+    monkeypatch.setattr(control, "_recheck", unavailable)
+    response = control.preflight_start(run.id, goal_reading=reading(run), trace=trace_file(world), binding=world.binding, ports=world.ports)
+    assert not response.accepted and run.current().outcome is Outcome.STOPPED
+    assert records.standing(run).sequence == 4
+    assert close(world, run).accepted
+
+
 def test_a_latched_request_still_waiting_for_the_goal_can_close(world: World) -> None:
     run = admitted(world)
     with run.lock():

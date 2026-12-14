@@ -1839,6 +1839,23 @@ def test_the_operating_bound_ends_into_the_stop_path(world: World) -> None:
     assert done["accepted"] is False and done["reason"] == "run_stopped" and len(world.spawner.argvs) == 1
 
 
+def test_idle_polling_skips_the_outcome_chain_until_a_stop_or_close(world: World, monkeypatch) -> None:
+    rig = opened(world)
+    read = rig.run.current
+    calls = []
+
+    def observed():
+        calls.append(None)
+        return read()
+
+    monkeypatch.setattr(rig.relay.run, "current", observed)
+    rig.clock.advance(relay_module.STATE_SECONDS + 1)
+    assert not rig.relay._over() and not calls
+    assert records.request_stop(rig.run, reason="agent_stop", sequence=2, ending=world.ports).accepted
+    rig.clock.advance(relay_module.STATE_SECONDS + 1)
+    assert rig.relay._over() and calls
+
+
 def test_the_relay_exits_after_a_committed_close_even_if_its_publication_was_interrupted(world: World, monkeypatch) -> None:
     rig, candidate = started(world)
     finish_report(rig.run, candidate, world)

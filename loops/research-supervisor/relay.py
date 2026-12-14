@@ -393,6 +393,8 @@ class Relay:
         self.checked_at = self.monotonic()
         if self.busy is not None or self.pending:
             return False
+        if not (self.run.stop_requested() or self.run.exists("close.json") or (self.run.dir / "closing").is_dir()):
+            return False
         try:
             current = self.run.current()
         except RecordIntegrityError:

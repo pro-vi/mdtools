@@ -675,7 +675,7 @@ class Store:
 
     @contextmanager
     def stop_lock(self, request_sha256: str) -> Iterator[None]:
-        """Serialize only the stop receipt and final outcome writes for one request.
+        """Order a stop receipt against the claim and the final outcome for one request.
 
         Admission checks, replay, the evaluation child and stop cleanup never hold this lock.
         A stop can still be acknowledged while an advance holds the run lock.

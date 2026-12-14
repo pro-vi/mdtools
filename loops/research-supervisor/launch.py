@@ -579,8 +579,8 @@ class Launcher:
 # Launch script ---------------------------------------------------------------------------------------------------------------
 
 
-def launch_script(plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] = (),
-                  pins: Sequence[tuple[str, str]] = ()) -> str:
+def launch_script(plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path],
+                  pins: Sequence[tuple[str, str]]) -> str:
     """A script that replaces itself with the session: ``CODEX_HOME`` is the bound home, every other variable is the pane's own.
     Typing this file's path into the pane keeps a long, multi-line prompt out of the shell's input."""
     command = ["/usr/bin/env", f"CODEX_HOME={plan.home}", *plan.argv(prompt)]
@@ -589,6 +589,8 @@ def launch_script(plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] =
     checks = []
     for name, expected in pins:
         file = shlex.quote(name)
+        if name == plan.codex:
+            checks.append(f"[ -x {file} ] || exit 1\n")
         checks.append(f"[ -f {file} ] && [ ! -L {file} ] || exit 1\n")
         checks.append(f"actual=$(/usr/bin/shasum -a 256 < {file}) || exit 1\n")
         checks.append(f'[ "$actual" = {shlex.quote(expected + "  -")} ] || exit 1\n')
@@ -598,8 +600,8 @@ def launch_script(plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] =
     return "#!/bin/sh\n" + "".join(checks) + "exec " + " ".join(shlex.quote(part) for part in command) + "\n"
 
 
-def write_launch_script(work: Path, plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path] = (),
-                        pins: Sequence[tuple[str, str]] = ()) -> Path:
+def write_launch_script(work: Path, plan: LaunchPlan, prompt: str, *, stop_paths: Sequence[Path],
+                        pins: Sequence[tuple[str, str]]) -> Path:
     path = Path(work) / SCRIPT_FILE
     write_once(path, launch_script(plan, prompt, stop_paths=stop_paths, pins=pins).encode(), mode=0o700)
     return path
@@ -1159,9 +1161,16 @@ def start_relay(argv: Sequence[str], *, environment: Mapping[str, str], log: Pat
     pid. A relay that exits or does not bind in time is a refusal; a child this call started and could not confirm is stopped by
     its own handle and by nothing else."""
     log = Path(log)
-    with open(log, "ab") as output:
-        process = popen(list(argv), cwd=os.sep, env=dict(environment), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                        start_new_session=True)
+    try:
+        output = open(log, "ab")
+    except OSError as error:
+        raise LaunchRefused(LaunchReason.RELAY_FAILED, "could not open the relay log", ["log_unavailable"]) from error
+    with output:
+        try:
+            process = popen(list(argv), cwd=os.sep, env=dict(environment), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                            start_new_session=True)
+        except (FileNotFoundError, PermissionError) as error:
+            raise LaunchRefused(LaunchReason.RELAY_FAILED, "could not start the relay", ["start_refused"]) from error
     try:
         state = reader(process.pid)
         deadline = clock() + bind_seconds

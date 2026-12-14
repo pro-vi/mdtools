@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
@@ -101,15 +102,15 @@ COMPONENTS = ("control.py", "records.py", "containment.py", "inventory.py", "lau
 ABSENT = "absent"
 
 
-def _digest_or_absent(path: Path) -> str:
-    """The SHA-256 of the file at ``path``, or ``ABSENT`` when it is not a file."""
-    return sha256_file(path) if path.is_file() else ABSENT
+def file_digest(path: Path) -> str:
+    """The delayed launch script requires a regular file at the bound path."""
+    return sha256_file(path) if not path.is_symlink() and path.is_file() else ABSENT
 
 
 def component_digests() -> dict[str, str]:
     """The SHA-256 of each launch component beside this file, or ``ABSENT`` for one that is not a file."""
     here = Path(__file__).resolve().parent
-    return {name: _digest_or_absent(here / name) for name in COMPONENTS}
+    return {name: file_digest(here / name) for name in COMPONENTS}
 
 
 def child_environment(source: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -938,7 +939,7 @@ def observe_identities(binding: Binding, records: RunRecords, ports: Ports, work
     identities = {"binding": binding.identity, "policy": binding.policy_sha256, "inventory": configuration.digest,
                   "incumbent_tree": _checkout_tree(binding.repository), "route": records.route}
     for name, pin in sorted(binding.pinned_files.items()):
-        identities["file." + name] = _digest_or_absent(Path(pin.path))
+        identities["file." + name] = file_digest(Path(pin.path))
     identities.update({"research." + name: value for name, value in ports.research.current(records).items()})
     identities.update({"component." + name: value for name, value in component_digests().items()})
     return Observation(identities, configuration)
@@ -1010,7 +1011,8 @@ def live_survivors(identities: Sequence[ProcessIdentity], ports: Ports) -> list[
     return survivors
 
 
-def check_accounting(binding: Binding, ledger: EnvelopeLedger, records: RunRecords, store: Store, now: float) -> None:
+def _check_ledger(binding: Binding, ledger: EnvelopeLedger, store: Store, now: float) -> None:
+    """Every replay needs the same envelope, settlement authority and coverage, including at close."""
     if (ledger.envelope_id != binding.envelope_id or ledger.state != "accounted" or not ledger.budget_accounted or
             ledger.faults or ledger.unresolved_reservation_usd != 0):
         raise Refused(Refusal.ACCOUNTING_UNRESOLVED, ledger.faults)
@@ -1023,6 +1025,10 @@ def check_accounting(binding: Binding, ledger: EnvelopeLedger, records: RunRecor
     initialized = [claim.research_id for claim in store.claims() if store.run(claim).exists("initialized.json")]
     if any(identity not in ledger.research_ids for identity in initialized):
         raise Refused(Refusal.ACCOUNTING_STALE, ["prior_run_missing"])
+
+
+def check_accounting(binding: Binding, ledger: EnvelopeLedger, records: RunRecords, store: Store, now: float) -> None:
+    _check_ledger(binding, ledger, store, now)
     if ledger.remaining_usd is None or ledger.next_run_max_usd is None or ledger.remaining_usd < binding.minimum_remaining_usd:
         raise Refused(Refusal.ALLOCATION_MISMATCH, ["remaining"])
     if not (min(binding.per_run_max_usd, ledger.remaining_usd) == records.max_usd == ledger.next_run_max_usd):
@@ -1384,8 +1390,7 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
                        work: Path) -> Run:
     if store.request_latch(claim.request_sha256).exists():
         raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
-    # A visible claim must always be closable. Stage its immutable inputs first;
-    # only the claim permits initialization and makes the run visible to recovery.
+    # Stage immutable inputs first so every visible claim can be closed.
     run = store.run(claim)
     with run.lock():
         run.publish("request.json", request)
@@ -1398,12 +1403,13 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
         where = agent_paths(work)
         objective = objective_for(run.id, records.research_id, claim.slot, brief.identity, Path(where.brief_view), Path(where.export))
         run.publish("objective.txt", objective.encode())
-        if run.stop_requested():
-            raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
         write_once(store.study_path(), json_bytes(_study_record(binding)))
         write_once(store.evidence_path(claim.evidence_sha256), json_bytes(evidence))
         try:
-            write_once(store.claim_path(claim.slot), json_bytes(claim))
+            with store.stop_lock(claim.request_sha256):
+                if run.stop_requested():
+                    raise Refused(Refusal.STOPPED_BEFORE_ADMISSION)
+                write_once(store.claim_path(claim.slot), json_bytes(claim))
         except RecordIntegrityError:
             raise Refused(Refusal.SLOT_CONSUMED, [f"slot:{claim.slot}"]) from None
         except OSError:
@@ -1412,8 +1418,8 @@ def _claim_and_prepare(store: Store, claim: Claim, request: AdmissionRequest, br
                 raise
             finish_stop(run, ports, reason="preparation_failed", sequence=0)
             return run
-        # Initialize the zero-attempt accounting record for every visible slot.
-        # No session can start until admission returns and any stop has settled.
+        # Normally initialization records zero attempts. Recovery can also close
+        # an interrupted preparation that never reached initialization.
         try:
             pin_reference(binding.repository, slot_reference(claim, "-controller"), records.controller_source_commit, Refusal.SOURCE_MISMATCH)
             ports.research.initialize(records)
@@ -1488,16 +1494,17 @@ def verify_run(run: Run, *, stop_on_drift: Ports | None = None) -> Chain:
         raise Refused(Refusal.RECORDS_ALTERED, [str(error)[:40]]) from None
 
 
-def check_goal_reading(reading: object, run: Run) -> Record:
+def check_goal_reading(reading: object, run: Run, binding: Binding) -> Record:
     """The reading must show the one active Goal for this research whose objective is exactly the text this run emitted. Its shape is
     Codex 0.162.0's ``thread/goal/get`` response (``ThreadGoalGetResponse``, codex-rs/app-server-protocol/src/protocol/v2/thread.rs),
     which ``research.native_goal`` checks field by field."""
     goal = reading.get("goal") if type(reading) is dict else None
     try:
         research.native_goal(goal, run.claim.research_id)
-    except RecordIntegrityError:
+        objective = verified_objective(run, agent_paths(work_directory(binding, run.claim.request_sha256)))
+    except (RecordIntegrityError, OSError):
         raise Refused(Refusal.GOAL_READING_INVALID) from None
-    if goal["objective"] != (run.dir / "objective.txt").read_text():
+    if goal["objective"] != objective:
         raise Refused(Refusal.GOAL_READING_INVALID)
     return reading
 
@@ -1553,10 +1560,12 @@ def _preflight(run_id: str, binding: Binding, ports: Ports, goal_reading: object
                 if latest is not None and latest.outcome in ((Outcome.ACTIVE,) if finish else (Outcome.AWAITING_PREFLIGHT, Outcome.ACTIVE)):
                     return Response(True, run.id, None, verb, latest.outcome, None, True, {})
                 raise Refused(Refusal.NOT_IN_STATE, [latest.outcome.value if latest else "none"])
-            reading = check_goal_reading(goal_reading, run)
-            _recheck(run, binding, ports, chain)
-            records = records_of(run, ports)
             try:
+                reading = check_goal_reading(goal_reading, run, binding)
+                _recheck(run, binding, ports, chain)
+                records = records_of(run, ports)
+                if run.stop_requested():
+                    raise Refused(Refusal.RUN_STOPPED)
                 if finish:
                     receipt = ports.research.preflight_record(records) or ports.research.complete_preflight(records, goal_reading=reading)
                     saved = run.publish(PREFLIGHT_FILE, receipt)
@@ -1868,7 +1877,7 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
     submission = run.submission()
     if submission is None:
         raise Refused(Refusal.SUBMISSION_REQUIRED)
-    reading = check_goal_reading(request.payload["goal_reading"], run)
+    reading = check_goal_reading(request.payload["goal_reading"], run, binding)
     implementation = run.append(chain, Outcome.ACTIVE, evidence=bytes_digest((run.dir / "submission.json").read_bytes()),
                                 phase=usage.Phase.IMPLEMENTATION, at=ports.clock())
     try:
@@ -1982,18 +1991,31 @@ def _archive_bytes(run: Run, name: str, data: bytes) -> Archive:
     return Archive(name, write_once(run.dir / "archive" / name, data, mode=0o400).sha256, len(data), None)
 
 
-def _archive_rollout(run: Run, trace: Path, stop: int, *, name: str = "rollout.jsonl") -> Archive:
-    """Copy the first ``stop`` bytes of the rollout, through the terminal boundary, into an immutable file, one block at a time."""
+def _archive_rollout(run: Run, trace: Path, stop: int, *, name: str = "rollout.jsonl", proof: Record | None = None) -> Archive:
+    """Check the copied bytes against the verified trace before publishing the immutable archive."""
+    ranges = [(stop, None)]
+    if proof is not None:
+        start = preflight_start_of(run)
+        prefix = integer(start["context"]["prefix_bytes"], "trace prefix", maximum=stop)
+        if proof.get("start_sha256") != sha256_text(canonical_json(start)):
+            raise RecordIntegrityError("continuation start changed")
+        ranges = [(prefix, hex_digest(proof.get("trace_prefix_sha256"), "trace prefix digest")),
+                  (stop - prefix, hex_digest(proof.get("trace_suffix_sha256"), "trace suffix digest"))]
 
     def blocks() -> Iterator[bytes]:
         with open(trace, "rb") as source:
-            remaining = stop
-            while remaining:
-                block = source.read(min(ROLLOUT_BLOCK_BYTES, remaining))
-                if not block:
-                    raise RecordIntegrityError("rollout is shorter than its terminal boundary")
-                remaining -= len(block)
-                yield block
+            for remaining, expected in ranges:
+                observed = hashlib.sha256()
+                while remaining:
+                    block = source.read(min(ROLLOUT_BLOCK_BYTES, remaining))
+                    if not block:
+                        raise RecordIntegrityError("rollout is shorter than its terminal boundary")
+                    if expected is not None:
+                        observed.update(block)
+                    remaining -= len(block)
+                    yield block
+                if expected is not None and observed.hexdigest() != expected:
+                    raise RecordIntegrityError("rollout changed after verification")
 
     return Archive(name, write_once(run.dir / "archive" / name, blocks(), mode=0o400).sha256, stop, (0, stop))
 
@@ -2065,6 +2087,11 @@ def _prepared_close(predecessor: str) -> str:
     return f"closing/{predecessor}.json"
 
 
+def _bound_close(evidence: str) -> str:
+    """The outcome binds the bytes from the successful replay, including its fresh accounting snapshot."""
+    return f"closing/verified/{evidence}.json"
+
+
 def _verify_close(run: Run, chain: Chain) -> bytes | None:
     """Verify the final record or its immutable preparation after an interrupted publication."""
     latest = chain.last
@@ -2072,7 +2099,7 @@ def _verify_close(run: Run, chain: Chain) -> bytes | None:
     if run.exists("close.json"):
         name = "close.json"
     elif closed:
-        name = _prepared_close(latest.previous_sha256)
+        name = _bound_close(latest.evidence_sha256)
     else:
         return None
     data = read_checked(run.dir / name)
@@ -2146,12 +2173,27 @@ def close_run(run_id: str, *, binding: Binding, ports: Ports) -> Response:
                 prepared = CloseRecord.from_dict(run.load(existing)) if run.exists(existing) else None
                 if prepared is not None:
                     _check_close_identity(run, latest, prepared)
-                # An uncommitted draft fixes the observation time, never the verdict.
-                # Replay the evidence and check ownership again before adopting its bytes.
-                record = _close_record(run, chain, binding, ports, prepared=prepared)
-                if prepared is not None and json_bytes(record) != json_bytes(prepared):
-                    raise RecordIntegrityError("unconfirmed close")
-                published = run.publish(draft, record)
+                try:
+                    record = _close_record(run, chain, binding, ports, prepared=prepared)
+                except (Refused, *UNAVAILABLE):
+                    settle(run, ports, chain)
+                    raise
+                if prepared is None:
+                    run.publish(draft, record)
+                elif json_bytes(record) != json_bytes(prepared):
+                    # Replay timestamps change the ledger digest. A stopped run also records
+                    # any drift since the first observation. Never reuse a stale verdict.
+                    expected = replace(prepared, accounting=replace(prepared.accounting,
+                                       snapshot_sha256=record.accounting.snapshot_sha256))
+                    if latest.outcome is Outcome.STOPPED:
+                        expected = replace(expected, incumbent=record.incumbent, inventory=record.inventory,
+                                           review_hold=record.review_hold)
+                    if existing == "close.json" or json_bytes(record) != json_bytes(expected):
+                        raise RecordIntegrityError("unconfirmed close")
+                    record = replace(record, operational=replace(record.operational,
+                                     ended_at=max(record.operational.ended_at, ports.clock())))
+                data = json_bytes(record)
+                published = run.publish(_bound_close(bytes_digest(data)), data)
                 with store.stop_lock(claim.request_sha256):
                     if latest.outcome is not Outcome.STOPPED and run.stop_requested():
                         continue
@@ -2214,6 +2256,13 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports, *, pre
         except (*UNAVAILABLE, Refused):
             failed.append("replay")
         failed += unfit + _valid_closure_faults(claim, records, report, proof, ledger, submission)
+        if ledger is not None:
+            if binding.identity != run.load("identities.json")["binding"]:
+                failed.append("accounting")
+            try:
+                _check_ledger(binding, ledger, run.store, ports.clock())
+            except Refused:
+                failed.append("accounting")
         if faults:
             failed.append("incumbent")
     if survivors:  # a stopped run is not closed over a process that is still running
@@ -2231,7 +2280,9 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports, *, pre
             boundary = prior.bytes if prior else research.complete_trace_size(trace)
             rollout = _archive_rollout(run, trace, boundary, name=prior.name if prior else f"stopped-{boundary}.jsonl")
         else:
-            rollout = _archive_rollout(run, trace, proof["trace_verified_bytes"])
+            rollout = _archive_rollout(run, trace, proof["trace_verified_bytes"], proof=proof)
+    elif not stopped:
+        raise Refused(Refusal.CLOSE_INCOMPLETE, ["rollout"])
     review = bool(scan and scan.flagged) or not changes["ok"]
     label = report["decisions"][-1]["verdict"] if not stopped and not review else None
     started = latest.operational.ended_at
@@ -2293,7 +2344,7 @@ def _valid_closure_faults(claim: Claim, records: RunRecords, report: Record | No
         failed.append("route")
     if proof.get("continuation_verified") is not True or proof.get("research_id") != claim.research_id:
         failed.append("continuation")
-    if claim.research_id not in ledger.research_ids or ledger.state != "accounted" or not ledger.budget_accounted or ledger.faults:
+    if claim.research_id not in ledger.research_ids:
         failed.append("accounting")
     return failed
 

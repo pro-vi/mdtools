@@ -1339,6 +1339,96 @@ def test_cancellation_after_recording_the_relay_attempt_accounts_for_no_child(ri
     assert saved["identity"] is None and saved["failed"] == PacketReason.RUN_STATE.value
 
 
+def test_a_symlink_pin_refuses_the_packet_before_admission(rig: Rig) -> None:
+    link = rig.root / "linked-watcher"
+    link.symlink_to(rig.watcher)
+    rig.raw["pinned_files"]["watcher"]["path"] = str(link)
+    with pytest.raises(PacketRefused) as refused:
+        rig.packet()
+    assert refused.value.reason is PacketReason.PIN and refused.value.detail == ("watcher",)
+    assert not (rig.root / "state/claims").exists()
+
+
+@pytest.mark.parametrize("changed", ["linked_pin", "codex_bytes"])
+def test_pinned_inputs_cannot_drift_between_packet_and_claim(rig: Rig, changed: str) -> None:
+    context = rig.written()
+    if changed == "linked_pin":
+        original = rig.watcher.with_name("watcher-original")
+        rig.watcher.rename(original)
+        rig.watcher.symlink_to(original)
+    else:
+        rig.codex.write_text("#!/bin/sh\necho changed\n")
+    result = control.admit(context.request, context.brief, binding=context.binding, ports=rig.ports(context.binding))
+    assert result.outcome is Outcome.REFUSED_BEFORE_START and result.reason == "identity_changed"
+    assert records.Store(context.binding.state_root).claims() == []
+
+
+def test_the_quota_route_executable_is_checked_again_by_the_delayed_script(rig: Rig) -> None:
+    context, _, _ = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]))
+    script = ["/bin/sh", str(context.work / "launch.sh")]
+    assert subprocess.run(script, capture_output=True, check=True).stdout == b"synthetic\n"
+    rig.codex.write_text("#!/bin/sh\necho changed\n")
+    result = subprocess.run(script, capture_output=True)
+    assert result.returncode != 0 and not result.stdout
+
+
+@pytest.mark.parametrize("moment", ["packet", "admission", "start", "delayed"])
+def test_loss_of_execute_permission_refuses_the_next_launch_step(rig: Rig, moment: str) -> None:
+    if moment == "packet":
+        rig.codex.chmod(0o600)
+        with pytest.raises(PacketRefused) as refused:
+            rig.packet()
+        assert refused.value.reason is PacketReason.PIN
+    elif moment == "admission":
+        context = rig.written()
+        rig.codex.chmod(0o600)
+        result = control.admit(context.request, context.brief, binding=context.binding, ports=rig.ports(context.binding))
+        assert result.outcome is Outcome.REFUSED_BEFORE_START and not records.Store(context.binding.state_root).claims()
+    else:
+        context, _, _ = admitted_context(rig)
+        terminal = Terminal([tab_pane("5", 0, 30)])
+        if moment == "start":
+            rig.codex.chmod(0o600)
+            with pytest.raises(PacketRefused) as refused:
+                start(context, terminal)
+            assert refused.value.reason is PacketReason.PIN and not terminal.sent
+        else:
+            start(context, terminal)
+            rig.codex.chmod(0o600)
+            result = subprocess.run(["/bin/sh", str(context.work / "launch.sh")], capture_output=True)
+            assert result.returncode == 1 and not result.stdout and not result.stderr
+
+
+def test_an_input_that_changed_after_admission_is_refused_before_quitting(rig: Rig) -> None:
+    context, _, _ = admitted_context(rig)
+    rig.watcher.write_text("changed\n")
+    terminal = Terminal([tab_pane("5", 0, 30)])
+    with pytest.raises(PacketRefused) as refused:
+        start(context, terminal)
+    assert refused.value.reason is PacketReason.PIN and not terminal.sent
+
+
+def test_a_failed_relay_log_open_records_that_no_child_started(rig: Rig) -> None:
+    context, _, _ = admitted_context(rig)
+    start(context, Terminal([tab_pane("5", 0, 30)]))
+    found = launch.Session(THREAD, rig.root / "codex-home" / "sessions" / "r.jsonl", "2026-10-16T00:00:00.000Z", containment.CODEX_VERSION)
+    root = context.inputs.launch_root
+    (root / "relay-0001.log").mkdir()
+
+    def no_spawn(*args, **kwargs):
+        pytest.fail("unexpected relay launch")
+
+    starter = functools.partial(launch.start_relay, popen=no_spawn)
+    with pytest.raises(launch.LaunchRefused) as refused:
+        attach(context, find=lambda **kw: found, starter=starter)
+    assert refused.value.reason is launch.LaunchReason.RELAY_FAILED
+    assert records.load(root / "relay-child-0001.json")["identity"] is None
+    retry = Starter()
+    attach(context, find=lambda **kw: found, starter=retry)
+    assert len(retry.calls) == 1
+
+
 def test_a_delayed_terminal_command_cannot_start_a_cancelled_session(rig: Rig) -> None:
     context, run, _ = admitted_context(rig)
     start(context, Terminal([tab_pane("5", 0, 30)]))
