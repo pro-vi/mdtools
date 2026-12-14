@@ -628,6 +628,215 @@ def live_case(campaign_case: tuple, monkeypatch: pytest.MonkeyPatch) -> tuple:
     return root, tasks, spec, args, grant
 
 
+def test_runner_checks_scale_with_inventories_not_task_count(live_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, _, args, _ = live_case
+    checks = []
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda runner: checks.append(runner))
+    sizes = []
+    for count in (1, 4):
+        checks.clear()
+        cases = [replace(tasks[0], id=f"case-{i}", description=f"Write value {i}.") for i in range(count)]
+        campaign = freeze_campaign(cases, results_dir=root / "scan", repetitions=1, **args)
+        sizes.append(len(checks))
+        assert all(runner is args["claude"] for runner in checks)
+        for task in cases:
+            for name, pin in args["conditions"].items():
+                member = campaign.members[campaign.member_name(task.id, name)]
+                separate = harness.prepare_agent(task, fixture_root=args["fixture_root"], expected_root=args["expected_root"],
+                    results_dir=root / "scan", condition=pin, command=(), claude=args["claude"])
+                assert separate.spec == member
+    assert sizes[0] > 0 and sizes[0] == sizes[1]
+
+
+@pytest.mark.parametrize("stage", ["freeze", "locked"])
+def test_runner_changed_during_the_last_member_invalidates_the_inventory(campaign_case: tuple,
+        monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    root, tasks, _, args = campaign_case
+    executable = root / "runner"
+    executable.write_bytes(b"#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    args = {**args, "command": (str(executable),), "results_dir": root / "checked"}
+    spec = freeze_campaign(tasks, **args)
+    inspect = harness.harness_source_identity
+    inspected = 0
+
+    def replace_after_runner_digest():
+        nonlocal inspected
+        inspected += 1
+        if inspected == len(spec.members):
+            executable.write_bytes(b"#!/bin/sh\nexit 1\n")
+        return inspect()
+
+    monkeypatch.setattr(harness, "harness_source_identity", replace_after_runner_digest)
+    with pytest.raises(RecordIntegrityError, match="runner changed"):
+        if stage == "freeze":
+            freeze_campaign(tasks, **args)
+        else:
+            run_campaign(spec, tasks, stop_after=0, **args)
+    assert inspected == len(spec.members)
+    assert not list((args["results_dir"] / "attempts").glob("*/started.json"))
+
+
+def test_attempt_verifies_the_runner_again_after_inventory(live_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, spec, args, grant = live_case
+    admit = harness.campaign_admission
+
+    def refuse_changed_runner(runner):
+        raise ValueError("runner replaced after inventory")
+
+    def change_on_admission(*values, **options):
+        action = admit(*values, **options)
+        assert action.kind == "launch"
+        monkeypatch.setattr(ClaudeRunner, "verify", refuse_changed_runner)
+        return action
+
+    monkeypatch.setattr(harness, "campaign_admission", change_on_admission)
+    with pytest.raises(ValueError, match="runner replaced after inventory"):
+        run_campaign(spec, tasks, results_dir=root / "live", live_grant=grant, **args)
+    assert not list((root / "live/attempts").glob("*/started.json"))
+
+
+@pytest.mark.parametrize("stage", ["prepare", "freeze", "locked"])
+def test_invalid_guidance_precedes_runner_inspection(live_case: tuple, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    root, tasks, spec, args, grant = live_case
+    inspected = []
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda runner: inspected.append(runner))
+    with pytest.raises(ValueError, match="not a valid ToolGuidance"):
+        if stage == "prepare":
+            harness.prepare_agent(tasks[0], fixture_root=args["fixture_root"], expected_root=args["expected_root"],
+                command=(), claude=args["claude"], results_dir=root / "single", guidance="unknown")
+        elif stage == "freeze":
+            freeze_campaign(tasks, results_dir=root / "invalid", guidance="unknown", **args)
+        else:
+            run_campaign(spec, tasks, results_dir=root / "live", live_grant=grant, guidance="unknown", stop_after=0, **args)
+    assert not inspected
+
+
+def test_runner_replacement_during_the_attempt_prompt_blocks_launch(campaign_case: tuple,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, _, args = campaign_case
+    runner = root / "runner"
+    runner.write_bytes(b"#!/bin/sh\nexit 0\n")
+    runner.chmod(0o700)
+    args = {**args, "command": (str(runner),), "results_dir": root / "checked"}
+    spec = freeze_campaign(tasks, **args)
+    original = harness.build_prompt
+    prompts = 0
+
+    def build_prompt(*values, **options):
+        nonlocal prompts
+        prompt = original(*values, **options)
+        prompts += 1
+        if prompts == len(spec.members) + 1:  # the selected attempt, after every member of the locked scan
+            runner.write_bytes(b"#!/bin/sh\nexit 1\n")
+        return prompt
+
+    monkeypatch.setattr(harness, "build_prompt", build_prompt)
+    with pytest.raises(RecordIntegrityError, match="changed experiment content|runner changed"):
+        run_campaign(spec, tasks, stop_after=1, **args)
+    assert prompts == len(spec.members) + 1
+    assert not list((args["results_dir"] / "attempts").glob("*/started.json"))
+
+
+@pytest.mark.parametrize("during", ["build_prompt", "harness_source_identity", "native_profile"])
+def test_runner_receipt_is_checked_after_building_the_attempt_profile(tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch, during: str) -> None:
+    from bench.test_harness_run_artifacts import synthetic_task
+
+    root = tmp_path.resolve()
+    task, fixtures, expected = synthetic_task(root)
+    binary = root / "runner"
+    binary.write_bytes(b"#!/bin/sh\nexit 1\n")
+    binary.chmod(0o700)
+    runner = ClaudeRunner(str(binary), "http://127.0.0.1:1", "claude-haiku-4-5-20251001", None, "disabled")
+    receipt = root / "pin.json"
+    receipt.write_text(json.dumps({"sha256": harness.CLAUDE_SHA256, "version_output": harness.CLAUDE_VERSION + " (Claude Code)",
+        "source_path": str(root / "source"), "executable_path": str(binary)}))
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda runner: runner.provenance_locators())
+    profile = root / "profile.sb"
+    profile.write_bytes(b"synthetic profile")
+    monkeypatch.setattr(harness, "DYLD_PROFILE", profile)
+    args = dict(fixture_root=fixtures, expected_root=expected, results_dir=root / "result", command=(), claude=runner)
+    assert harness.prepare_agent(task, **args).spec.locators["runner"] == str(binary)
+    original = getattr(harness, during)
+
+    def corrupt_receipt(*values, **options):
+        result = original(*values, **options)
+        receipt.write_text("{}")
+        return result
+
+    monkeypatch.setattr(harness, during, corrupt_receipt)
+    with pytest.raises(ValueError, match="runner source/copy provenance mismatch"):
+        harness.prepare_agent(task, **args)
+
+
+def test_attempt_records_platform_after_preparing_its_native_profile(live_case: tuple,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, _, args, _ = live_case
+    observations = []
+    profile = harness.native_profile
+
+    def record(*values, **options):
+        observations.append("profile")
+        return profile(*values, **options)
+
+    monkeypatch.setattr(harness, "native_profile", record)
+    monkeypatch.setattr(harness, "bounded_platform", lambda: "after" if observations else "before")
+    prepared = harness.prepare_agent(tasks[0], fixture_root=args["fixture_root"], expected_root=args["expected_root"],
+        command=(), claude=args["claude"], condition=args["conditions"]["no-md"], results_dir=root / "record")
+    assert observations and prepared.spec.platform_identity == "after"
+
+
+@pytest.mark.parametrize("stage", ["freeze", "locked", "all_members"])
+def test_a_temporary_runner_change_is_seen_by_the_affected_member(campaign_case: tuple,
+        monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    root, tasks, _, args = campaign_case
+    executable = root / "runner"
+    original = b"#!/bin/sh\nexit 0\n"
+    executable.write_bytes(original)
+    executable.chmod(0o700)
+    args = {**args, "command": (str(executable),), "results_dir": root / "checked"}
+    spec = freeze_campaign(tasks, **args)
+    prompt, inspect = harness.build_prompt, harness.harness_source_identity
+    calls = 0
+
+    def change_for_one_member(*values, **options):
+        nonlocal calls
+        result = prompt(*values, **options)
+        calls += 1
+        if calls == 2 or stage == "all_members":
+            executable.write_bytes(b"#!/bin/sh\nexit 1\n")
+        return result
+
+    def restore_after_digest():
+        if calls == 2 or stage == "all_members":
+            executable.write_bytes(original)
+        return inspect()
+
+    monkeypatch.setattr(harness, "build_prompt", change_for_one_member)
+    monkeypatch.setattr(harness, "harness_source_identity", restore_after_digest)
+    with pytest.raises(RecordIntegrityError, match="shared runtime mismatch: executable_sha256|changed experiment content"):
+        if stage != "locked":
+            freeze_campaign(tasks, **args)
+        else:
+            run_campaign(spec, tasks, stop_after=0, **args)
+    assert calls >= (1 if stage == "all_members" else 2) and executable.read_bytes() == original
+    assert not list((args["results_dir"] / "attempts").glob("*/started.json"))
+
+
+def test_invalid_condition_precedes_runner_inspection(live_case: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tasks, spec, args, grant = live_case
+    pins = dict(args["conditions"])
+    first = spec.schedule[0][1]
+    pins[first] = next(pin for name, pin in pins.items() if name != first)
+    inspected = []
+    monkeypatch.setattr(ClaudeRunner, "verify", lambda runner: inspected.append(runner))
+    with pytest.raises(RecordIntegrityError, match="campaign condition pin changed"):
+        run_campaign(spec, tasks, results_dir=root / "live", live_grant=grant, stop_after=0,
+                     **{**args, "conditions": pins})
+    assert not inspected
+
+
 @pytest.mark.parametrize("authenticated", [True, False])
 def test_valid_live_grant_reserves_before_auth_and_spawn_spy(live_case: tuple, monkeypatch: pytest.MonkeyPatch, authenticated: bool) -> None:
     root, tasks, spec, arguments, grant = live_case

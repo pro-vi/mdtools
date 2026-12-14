@@ -9,9 +9,10 @@ The native real backend requires an explicit bounded phase grant.
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 import fcntl
+from functools import cached_property
 import hashlib
 import json
 import math
@@ -27,7 +28,7 @@ import sys
 import tempfile
 import time
 import uuid
-from typing import BinaryIO, Callable, Literal, Mapping, Sequence, TypedDict
+from typing import BinaryIO, Callable, Iterator, Literal, Mapping, Sequence, TypedDict
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -1226,16 +1227,20 @@ def harness_source_identity() -> str:
         "prompt_comparison.py", "process_lifecycle.py", "candidate_sandbox.py")}))
 
 
-def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
-              command: Sequence[str], results_dir: Path, runner: str = "synthetic",
-              timeout_seconds: float = 10, condition: ConditionPin | None = None,
-              event_format: str = "text",
-              retry_allowance: int = 1,
-              claude: ClaudeRunner | None = None,
-              guidance: ToolGuidance = ToolGuidance.FULL_HELP,
-              compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> PreparedAgent:
-    """Validate and hash every behavior input without creating state or spawning."""
-    guidance = ToolGuidance(guidance)
+@dataclass(frozen=True)
+class _RunnerCommand:
+    claude: ClaudeRunner | None
+    argv: tuple[str, ...]
+    event_format: str
+    inventory_sha256: str | None = None
+
+    @cached_property
+    def platform_identity(self) -> str:
+        # One command belongs to one inventory or one independent attempt.
+        return bounded_platform() if self.claude else "synthetic-portable"
+
+
+def _inspect_runner(command: Sequence[str], runner: str, event_format: str, claude: ClaudeRunner | None) -> _RunnerCommand:
     if claude is not None:
         if not isinstance(claude, ClaudeRunner) or command or runner != "synthetic":
             raise ValueError("configured Claude requires no competing argv")
@@ -1245,6 +1250,48 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
         argv = build_runner_command(command, runner=runner)
     if event_format not in ("text", "claude_stream"):
         raise RecordIntegrityError("unsupported synthetic event format")
+    return _RunnerCommand(claude, tuple(argv), event_format)
+
+
+@contextmanager
+def _campaign_runner(command: Sequence[str], event_format: str, claude: ClaudeRunner | None) -> Iterator[_RunnerCommand]:
+    """All members in one inventory use the same launcher. Check it before and after scanning the tasks.
+
+    Each member still hashes the executable after building its prompt. A replacement might be restored before
+    the scan ends. A new scan runs under the campaign lock and each attempt independently prepares its runner.
+    """
+    def inspect() -> _RunnerCommand:
+        checked = _inspect_runner(command, "synthetic", event_format, claude)
+        return replace(checked, inventory_sha256=sha256_file(checked.argv[0]))
+
+    original = inspect()
+    platform_before = original.platform_identity
+    yield original
+    current = inspect()
+    if current != original or current.platform_identity != platform_before:
+        raise RecordIntegrityError("runner changed during campaign preparation")
+
+
+def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
+              command: Sequence[str], results_dir: Path, runner: str = "synthetic",
+              timeout_seconds: float = 10, condition: ConditionPin | None = None,
+              event_format: str = "text",
+              retry_allowance: int = 1,
+              claude: ClaudeRunner | None = None,
+              guidance: ToolGuidance = ToolGuidance.FULL_HELP,
+              compact_source_commit: str | None = None, producer_commits: Mapping[str, str] | None = None) -> PreparedAgent:
+    """Validate every input for one attempt, independently of campaign preparation."""
+    guidance = ToolGuidance(guidance)
+    runtime = _inspect_runner(command, runner, event_format, claude)
+    return _prepare_member(task, runtime, fixture_root=fixture_root, expected_root=expected_root, results_dir=results_dir,
+                           timeout_seconds=timeout_seconds, condition=condition, retry_allowance=retry_allowance,
+                           guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
+
+
+def _prepare_member(task: BenchTask, runtime: _RunnerCommand, *, fixture_root: Path, expected_root: Path, results_dir: Path,
+                    timeout_seconds: float, condition: ConditionPin | None, retry_allowance: int, guidance: ToolGuidance,
+                    compact_source_commit: str | None, producer_commits: Mapping[str, str] | None) -> PreparedAgent:
+    claude, argv, event_format = runtime.claude, runtime.argv, runtime.event_format
     _validate_task(task)
     validate_policy(task.scorer, artifact=task.expected_artifact)
     if task.expected_stdout is not None and not isinstance(task.expected_stdout, str):
@@ -1272,7 +1319,7 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
     prompt = build_prompt(task, condition=condition, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
     spec = ExperimentSpec(claude.backend if claude else "synthetic", sha256_text(canonical_json(asdict(task))),
         sha256_text(prompt), {name: hashlib.sha256(sources[name]).hexdigest() for name in task.input_files},
-        hashlib.sha256(expected).hexdigest(), tuple(argv), sha256_file(argv[0]),
+        hashlib.sha256(expected).hexdigest(), argv, sha256_file(argv[0]),
         sha256_file(Path(__file__).with_name("requirements.lock")),
         harness_source_identity(), sha256_file(Path(__file__).with_name("neutral_scorer.py")),
         condition.content_identity if condition is not None else None,
@@ -1295,12 +1342,14 @@ def prepare_agent(task: BenchTask, *, fixture_root: Path, expected_root: Path,
             "environment": ("local-scripted-cleared/1" if claude.backend == "synthetic" else "native-parent-auth-child-cleared/1") if claude else "synthetic-cleared/1",
             "dyld_sha256": sha256_file(DYLD_PROFILE) if claude else None})),
         limits={"timeout_seconds": timeout_seconds, "max_turns": claude.max_turns if claude else 30}, retry_allowance=retry_allowance,
-        platform_identity=bounded_platform() if claude else "synthetic-portable",
+        platform_identity=runtime.platform_identity,
         interpreter="python/" + ".".join(str(n) for n in sys.version_info[:3]),
         locators={"fixture_root": str(fixture_root), "expected_root": str(expected_root),
                   "runner": argv[0], **(claude.provenance_locators() if claude else {}),
                   **{f"toolkit/{name}": path for name, path in toolkit.items()}})
-    return PreparedAgent(spec, tuple(argv), event_format, sources, expected, expected_stdout,
+    if runtime.inventory_sha256 is not None and spec.executable_sha256 != runtime.inventory_sha256:
+        raise RecordIntegrityError("campaign shared runtime mismatch: executable_sha256")
+    return PreparedAgent(spec, argv, event_format, sources, expected, expected_stdout,
                          prompt, toolkit, results_dir)
 
 
@@ -1647,12 +1696,14 @@ def freeze_campaign(tasks: Sequence[BenchTask], *, fixture_root: Path, expected_
     task_ids = tuple(task.id for task in tasks)
     schedule = serial_schedule(task_ids, repetitions=repetitions, seed=seed, core_study=core_study, conditions=inventory)
     members = {}
-    for task in tasks:
-        for condition, pin in conditions.items():
-            prepared = prepare_agent(task, fixture_root=fixture_root, expected_root=expected_root,
-                command=command, results_dir=results_dir, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
-            members[CampaignSpec.member_name(task.id, condition)] = prepared.spec
+    guidance = ToolGuidance(guidance)
+    with _campaign_runner(command, event_format, claude) as runtime:
+        for task in tasks:
+            for condition, pin in conditions.items():
+                prepared = _prepare_member(task, runtime, fixture_root=fixture_root, expected_root=expected_root,
+                    results_dir=results_dir, condition=pin, timeout_seconds=timeout_seconds, retry_allowance=retry_allowance,
+                    guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
+                members[CampaignSpec.member_name(task.id, condition)] = prepared.spec
     return CampaignSpec(members, schedule, 2 * len(inventory) if core_study else 0, grant_usd, reservation_usd, core_study,
                         study_mode=study_mode)
 
@@ -1862,16 +1913,21 @@ def run_campaign(spec: CampaignSpec, tasks: Sequence[BenchTask], *, fixture_root
             else:
                 _write_private(evidence_path, evidence)
         # Verify the entire input inventory, including later task inputs, now.
-        for task_id, condition in dict.fromkeys((entry[0], entry[1]) for entry in spec.schedule):
-            entry = (task_id, condition, 0)
-            member = spec.members[spec.member_name(task_id, condition)]
-            pin = conditions[condition]
-            if not isinstance(pin, ConditionPin) or pin.condition.value != condition:
-                raise RecordIntegrityError("campaign condition pin changed")
-            prepared = prepare_agent(by_task[task_id], fixture_root=fixture_root, expected_root=expected_root,
-                command=command, results_dir=directory, condition=pin, event_format=event_format,
-                timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance, claude=claude, guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
-            spec.assert_member(AttemptKey(spec.identity, *entry, 0), prepared.spec)
+        with ExitStack() as inspection:
+            runtime = None
+            for task_id, condition in dict.fromkeys((entry[0], entry[1]) for entry in spec.schedule):
+                entry = (task_id, condition, 0)
+                member = spec.members[spec.member_name(task_id, condition)]
+                pin = conditions[condition]
+                if not isinstance(pin, ConditionPin) or pin.condition.value != condition:
+                    raise RecordIntegrityError("campaign condition pin changed")
+                if runtime is None:
+                    guidance = ToolGuidance(guidance)
+                    runtime = inspection.enter_context(_campaign_runner(command, event_format, claude))
+                prepared = _prepare_member(by_task[task_id], runtime, fixture_root=fixture_root, expected_root=expected_root,
+                    results_dir=directory, condition=pin, timeout_seconds=timeout_seconds, retry_allowance=member.retry_allowance,
+                    guidance=guidance, compact_source_commit=compact_source_commit, producer_commits=producer_commits)
+                spec.assert_member(AttemptKey(spec.identity, *entry, 0), prepared.spec)
         from bench.report import report_campaign
         launched = 0
         hold = None
