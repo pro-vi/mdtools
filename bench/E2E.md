@@ -282,6 +282,17 @@ summary and does not set exit status 1. Exit status: 1 when any check is `weak`;
 finish (invalid or unreadable fixture, an artifact it could not derive, an unpinned or drifted corpus, a report
 it would not print or could not write); 0 otherwise.
 
+For new comparisons, the duplicate-section task (T3) requires the preceding text to touch the
+`## Changelog` heading without a blank line. The scorer checks the actual heading against the preceding block using
+the original physical lines. A heading inside a code fence does not count.
+Other block separators retain their original treatment.
+
+The controller binds this rule when it loads the task. The effective task and answer-policy
+hashes include `no_blank_before_heading`. The original registry, prompt and expected file stay
+unchanged because historical controllers verify their pinned corpus against the checkout.
+Run `python -I bench/grader_audit.py --tasks T3` to exercise the required edit and its negative
+controls. Historical replay preserves the previous grades.
+
 `test_grader_audit.py` builds synthetic tasks in temporary Git repositories. It plants graders that accept
 wrong artifacts, accept no submission, ignore outside changes or crash on one probe, corrupts fixtures, and
 removes each audit guard in turn. It compares the audit's staging and grading with real `run_agent` attempts

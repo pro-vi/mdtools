@@ -240,6 +240,112 @@ def test_core_link_contract_declares_kind_label() -> None:
     assert scorer.grade_json(declared, json.dumps(answer).encode(), expected).kind == "fail"
 
 
+def test_duplicate_section_edit_requires_the_declared_layout() -> None:
+    root = Path(__file__).resolve().parent.parent
+    row = next(t for t in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if t["id"] == "T3")
+    task = harness.task_from_row(row)
+    assert "Remove the blank line before ## Changelog." in task.description
+    original = scorer.StructuralDiffPolicy(**row["scorer"])
+    assert harness.build_prompt(task) == harness.build_prompt(replace(task, scorer=original))
+
+    # The same text inside a fence is not the heading the edit specifies.
+    source = b"## Methods\n\nFirst.\n\n```\n\n## Changelog\n```\n\n## Methods\n\nSecond.\n## Changelog\n\nEntry.\n"
+    for newline in (b"\n", b"\r\n"):
+        correct = source.replace(b"\n", newline)
+        for view in (correct, correct.replace(b"First.", b"First.  " + newline)):
+            assert scorer.score_task(task.scorer, view, correct).kind == "pass"
+        for gap in (newline, b" \t" + newline, newline * 2):
+            bad = correct.replace(b"Second." + newline, b"Second." + newline + gap)
+            assert scorer.score_task(original, bad, correct).kind == "pass"
+            assert scorer.score_task(task.scorer, bad, correct) == Grade("fail", "heading_spacing_mismatch")
+        wrong_target = correct.replace(b"First.", b"Revised.")
+        assert scorer.score_task(task.scorer, wrong_target, correct).kind == "fail"
+
+
+def test_heading_layout_is_bound_only_to_the_declared_task() -> None:
+    root = Path(__file__).resolve().parent.parent
+    rows = json.loads((root / "bench/tasks/tasks.json").read_bytes())
+    changed = []
+    for row in rows:
+        if row["id"] not in harness.CORE_TASK_IDS:
+            continue
+        original = scorer.StructuralDiffPolicy(**row["scorer"])
+        task = harness.task_from_row(row)
+        snapshot = scorer.SubmissionFormat.observe(task.scorer, task.expected_artifact, b"")
+        assert scorer.SubmissionFormat.from_dict(json.loads(json.dumps(record_dict(snapshot)))) == snapshot
+        snapshot.assert_matches(b"")
+        if task.scorer != original:
+            changed.append(task.id)
+            assert snapshot.answer_policy["scorer"]["no_blank_before_heading"] == "## Changelog"
+            assert snapshot.answer_policy != scorer.answer_policy_snapshot(original, task.expected_artifact)
+            assert harness.task_from_row({**row, "id": "T4"}).scorer == original
+    assert changed == ["T3"]
+
+
+def test_heading_requirement_survives_task_and_record_round_trips() -> None:
+    root = Path(__file__).resolve().parent.parent
+    row = next(item for item in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if item["id"] == "T3")
+    task = harness.task_from_row(row)
+    assert harness.task_from_row({**row, "provenance": None}) == task
+    assert harness.task_from_row(harness.asdict(task)) == task
+    unrelated = harness.task_from_row({**row, "description": "Edit the body text."})
+    assert unrelated.scorer == scorer.StructuralDiffPolicy(**row["scorer"])
+    for declared in (task.scorer, unrelated.scorer):
+        snapshot = scorer.SubmissionFormat.observe(declared, "file_contents", b"")
+        recorded = json.loads(json.dumps(record_dict(snapshot)))
+        assert scorer.SubmissionFormat.from_dict(recorded) == snapshot
+        del recorded["answer_policy"]["scorer"]["ignore_trailing_whitespace"]
+        with pytest.raises(ValueError, match="invalid submission format policy"):
+            scorer.SubmissionFormat.from_dict(recorded)
+    override = {**row["scorer"], "no_blank_before_heading": "## Other"}
+    with pytest.raises(ValueError, match="heading"):
+        harness.task_from_row({**row, "scorer": override})
+
+
+@pytest.mark.parametrize("target", [b"## Other", b"\n## Changelog", b"## Changelog\n## Changelog",
+                                    b"```\n## Changelog\n```", b"> ## Changelog"])
+def test_invalid_heading_spacing_expectation_is_refused(target: bytes) -> None:
+    declared = scorer.HeadingSpacingPolicy(**vars(policy(compare_heading_tree=True, compare_block_text=True)),
+        no_blank_before_heading="## Changelog")
+    with pytest.raises(ValueError, match="invalid_expected_heading_spacing"):
+        scorer.validate_expected(declared, b"Intro.\n" + target + b"\n")
+
+
+@pytest.mark.parametrize("change", [{"no_blank_before_heading": ""}, {"no_blank_before_heading": 3},
+                                    {"no_blank_before_heading": "## A\n## B"}, {"compare_heading_tree": False},
+                                    {"compare_block_text": False}, {"kind": "raw_bytes"}])
+def test_reject_invalid_heading_spacing_contract(change: dict) -> None:
+    declared = scorer.HeadingSpacingPolicy(**vars(policy(compare_heading_tree=True, compare_block_text=True)),
+        no_blank_before_heading="## Changelog")
+    with pytest.raises(ValueError):
+        scorer.validate_policy(replace(declared, **change), artifact="file_contents")
+    with pytest.raises(ValueError):
+        scorer.validate_policy(declared, artifact="json_envelope")
+
+
+@pytest.mark.parametrize("bad_description", [None, 7])
+def test_invalid_duplicate_section_description_keeps_the_registry_error(bad_description) -> None:
+    root = Path(__file__).resolve().parent.parent
+    row = next(item for item in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if item["id"] == "T3")
+    with pytest.raises(ValueError, match="task requires a string identity and description"):
+        harness.task_from_row({**row, "description": bad_description})
+
+
+@pytest.mark.parametrize("boundary", [
+    b"\r\r\n", b"\r \n", b"\r\t\r\n",
+    b"\n\n[x]: /\n", b"\n\n[x]: /\r\r\n",
+])
+def test_heading_spacing_uses_the_physical_boundary_before_normalization(boundary: bytes) -> None:
+    declared = scorer.HeadingSpacingPolicy(**vars(policy(compare_heading_tree=True, compare_block_text=True)),
+        no_blank_before_heading="## Changelog")
+    expected = b"Second.\n## Changelog\n"
+    changed = b"Second." + boundary + b"## Changelog\n"
+    verdict = scorer.score_task(declared, changed, expected)
+    assert verdict.kind == "fail" and "heading_spacing" in verdict.reason
+    with pytest.raises(ValueError, match="expected_heading_spacing"):
+        scorer.validate_expected(declared, changed)
+
+
 def test_core_answer_contracts() -> None:
     root = Path(__file__).resolve().parent.parent
     tasks = [row for row in json.loads((root / "bench/tasks/tasks.json").read_bytes()) if row.get("provenance", "core") == "core"]

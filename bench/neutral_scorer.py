@@ -37,10 +37,9 @@ class SubmissionFormat:
         snapshot = self.answer_policy
         if (self.schema != "mdtools.submission-format/1" or type(snapshot) is not dict or
             set(snapshot) != {"artifact", "scorer", "submission_rule"} or
-            snapshot["submission_rule"] != SUBMISSION_RULE or type(snapshot["scorer"]) is not dict or
-            set(snapshot["scorer"]) != {entry.name for entry in fields(StructuralDiffPolicy)}):
+            snapshot["submission_rule"] != SUBMISSION_RULE or type(snapshot["scorer"]) is not dict):
             raise ValueError("invalid submission format policy")
-        policy = StructuralDiffPolicy(**snapshot["scorer"])
+        policy = _recorded_policy(snapshot["scorer"])
         validate_policy(policy, artifact=snapshot["artifact"])
         if ((snapshot["artifact"] == "json_envelope" and self.json_form not in ("raw", "fenced", "invalid")) or
             (snapshot["artifact"] != "json_envelope" and self.json_form is not None)):
@@ -64,7 +63,7 @@ class SubmissionFormat:
         return cls(**raw)
 
     def assert_matches(self, final_text: bytes) -> None:
-        policy = StructuralDiffPolicy(**self.answer_policy["scorer"])
+        policy = _recorded_policy(self.answer_policy["scorer"])
         if self != self.observe(policy, self.answer_policy["artifact"], final_text):
             raise ValueError("submission format contradicts final answer")
 
@@ -107,13 +106,32 @@ class StructuralDiffPolicy:
     json_required_keys: list[str] | None = None
 
 
+@dataclass(frozen=True)
+class HeadingSpacingPolicy(StructuralDiffPolicy):
+    """Only a task with a required heading boundary adds this field to its frozen policy."""
+
+    no_blank_before_heading: str = ""
+
+
+def _recorded_policy(raw: dict) -> StructuralDiffPolicy:
+    kind = HeadingSpacingPolicy if "no_blank_before_heading" in raw else StructuralDiffPolicy
+    if set(raw) != {entry.name for entry in fields(kind)}:
+        raise ValueError("invalid submission format policy")
+    return kind(**raw)
+
+
 def validate_policy(policy: StructuralDiffPolicy, *, artifact: str) -> None:
     if artifact not in ("file_contents", "json_envelope", "stdout_text", "stdout_and_file"):
         raise ValueError("unsupported artifact")
     if policy.kind not in ("raw_bytes", "normalized_text", "structural"):
         raise ValueError("unsupported scorer")
+    if isinstance(policy, HeadingSpacingPolicy):
+        heading = policy.no_blank_before_heading
+        if (artifact != "file_contents" or not policy.compare_heading_tree or not policy.compare_block_text or
+                type(heading) is not str or not re.fullmatch(r"#{1,6} [^\r\n]+", heading)):
+            raise ValueError("invalid heading spacing policy")
     for item in fields(policy):
-        if item.name not in ("kind", "json_required_keys") and type(getattr(policy, item.name)) is not bool:
+        if item.name not in ("kind", "json_required_keys", "no_blank_before_heading") and type(getattr(policy, item.name)) is not bool:
             raise ValueError(f"policy flag {item.name} must be a boolean")
     dimensions = (policy.compare_frontmatter_json, policy.compare_heading_tree,
                   policy.compare_block_order, policy.compare_link_destinations,
@@ -325,6 +343,8 @@ def validate_expected(policy: StructuralDiffPolicy, expected: bytes, *, artifact
             expected.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("invalid_expected_utf8") from exc
+    if isinstance(policy, HeadingSpacingPolicy) and not _heading_is_adjacent(expected, policy):
+        raise ValueError("invalid_expected_heading_spacing")
     if artifact == "file_contents" and policy.compare_frontmatter_json:
         try:
             _toml_document(_normalize(expected, policy))
@@ -343,6 +363,20 @@ def validate_expected(policy: StructuralDiffPolicy, expected: bytes, *, artifact
 
 def _tokens(content: str) -> list[Token]:
     return MarkdownIt("commonmark", {"html": True}).enable(["table"]).parse(content)
+
+
+def _heading_is_adjacent(raw: bytes, policy: HeadingSpacingPolicy) -> bool:
+    """Check the original line boundaries, including a bare CR immediately before CRLF."""
+    source = raw.decode("utf-8")
+    lines = re.split(r"\r\n?|\n", source)
+    if policy.ignore_trailing_whitespace:
+        lines = [line.rstrip(" \t") for line in lines]
+    blocks = [t for t in _tokens(source) if t.level == 0 and t.map is not None and t.type != "inline"]
+    starts = [t.map[0] for t in blocks if t.type == "heading_open" and lines[t.map[0]] == policy.no_blank_before_heading]
+    if len(starts) != 1 or starts[0] == 0 or not lines[starts[0] - 1].strip(" \t"):
+        return False
+    # An intervening link definition can disappear from the parser's block-text projection.
+    return any(t.map[1] == starts[0] for t in blocks)
 
 
 def neutral_block_texts(content: str) -> list[str]:
@@ -401,6 +435,7 @@ def score_task(policy: StructuralDiffPolicy, actual: bytes, expected: bytes) -> 
     """Compare controller-captured bytes; no binary, harness or subprocess input."""
     validate_policy(policy, artifact="file_contents")
     validate_expected(policy, expected)
+    captured = actual
     actual = _normalize(actual, policy)
     expected = _normalize(expected, policy)
     if policy.kind != "raw_bytes":
@@ -426,6 +461,8 @@ def score_task(policy: StructuralDiffPolicy, actual: bytes, expected: bytes) -> 
     ):
         if enabled:
             comparisons.append((name, compare(actual.decode("utf-8")) == compare(expected.decode("utf-8"))))
+    if isinstance(policy, HeadingSpacingPolicy):
+        comparisons.append(("heading_spacing", _heading_is_adjacent(captured, policy)))
     if comparisons:
         mismatches = [name for name, matches in comparisons if not matches]
         return Grade("fail", ",".join(mismatches) + "_mismatch") if mismatches else Grade("pass", "declared_dimensions_match")

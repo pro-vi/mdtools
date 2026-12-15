@@ -44,7 +44,7 @@ from bench.process_lifecycle import (ControllerStepTimeout, PhaseTimings, Proces
 from bench.manifest import (CORE_TASK_IDS, CORPUS_PATHS, DEVELOPMENT_CONDITIONS, INTERFACE_TASK_IDS, KEYWORD_TASK_IDS, CampaignConfig, CampaignSpec,
     CorePreparationConsent, DevelopmentPreparationConsent, ExperimentSpec, LiveRunGrant, canonical_json,
     preparation_consent_from_dict, sha256_file, sha256_text, serial_schedule, selected_conditions)
-from bench.neutral_scorer import (GRADER_VERSION, SubmissionFormat, StructuralDiffPolicy,
+from bench.neutral_scorer import (GRADER_VERSION, SubmissionFormat, StructuralDiffPolicy, HeadingSpacingPolicy,
     answer_instructions, answer_policy_snapshot, grade_submission, validate_expected, validate_policy)
 from bench.trial_records import (SCHEMA, CONDITIONS, AttemptKey, AttemptStart, AttemptResult,
     ClaudeEvent, ExecutionOutcome, Grade, PermissionDenial, RecordIntegrityError,
@@ -83,7 +83,17 @@ def captured_references(task: BenchTask) -> list[str]:
 def task_from_row(row: Mapping[str, object]) -> BenchTask:
     """Decode one registry row into a validated task; keys that are not task fields are ignored."""
     selected = {entry.name: row[entry.name] for entry in fields(BenchTask) if entry.name in row}
-    selected["scorer"] = StructuralDiffPolicy(**selected["scorer"])
+    # Older controllers still verify the original registry bytes on replay.
+    # Bind the correction to the new task and answer-policy digests instead.
+    heading = "## Changelog"
+    description = row.get("description")
+    if row.get("id") == "T3" and isinstance(description, str) and f"Remove the blank line before {heading}." in description:
+        policy = HeadingSpacingPolicy(**{"no_blank_before_heading": heading, **selected["scorer"]})
+        if policy.no_blank_before_heading != heading:
+            raise ValueError("heading requirement contradicts the task")
+        selected["scorer"] = policy
+    else:
+        selected["scorer"] = StructuralDiffPolicy(**selected["scorer"])
     task = BenchTask(**selected)
     _validate_task(task)
     return task

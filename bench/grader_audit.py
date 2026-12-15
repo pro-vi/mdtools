@@ -215,7 +215,7 @@ SUBMISSION_CODES = frozenset({
     "invalid_frontmatter_fields", "invalid_frontmatter_format", "unexpected_absent_frontmatter",
     "missing_links", "invalid_link_list", "invalid_link_fields"})
 # The comparisons that join into "<name>,<name>_mismatch".
-DIMENSIONS = frozenset({"heading_tree", "block_order", "link_destinations", "block_text"})
+DIMENSIONS = frozenset({"heading_tree", "block_order", "link_destinations", "block_text", "heading_spacing"})
 HARNESS_REASONS = frozenset({"grader_unavailable", "capture_unavailable"})
 AUDIT_REASONS = frozenset({"grader_raised", "unrecognized_reason"})
 ARTIFACT_KINDS = frozenset({"file_contents", "stdout_and_file", "stdout_text", "json_envelope"})
