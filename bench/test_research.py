@@ -1265,3 +1265,157 @@ def test_trial_views_group_by_trial_the_way_the_per_trial_scan_did(synthetic_exe
     got = trial_views(schedule, starts, results, campaign=campaign.spec)
     assert [(view.trial, view.disposition, view.attempts) for view in got] == reference
     assert any(view.disposition.kind == "pending" for view in got) and any(view.disposition.kind != "pending" for view in got)
+
+
+def interrupted_comparison(case: dict, count: int) -> tuple[dict, dict]:
+    """Run a real prefix with the test provider and prepare a separate authorization for the same products."""
+    spec = case["spec"]
+    research.initialize_research(spec, case["grant"])
+    proposal = {"baseline": spec.initial_baseline, "candidate": candidate(case, "changed producer"),
+                "hypothesis": "Reduce the number of tool requests."}
+    research.register_proposal(case["root"], proposal, grant=case["grant"])
+    first = research.advance_research(case["root"], grant=case["grant"], stop_after=count)
+    assert first["hold"] == "operator_stop" and first["started_attempts"] == count
+    return proposal, first
+
+
+def new_segment(case: dict, checkpoint, name: str = "next") -> tuple:
+    root = case["root"].parent / name
+    old = case["spec"]
+    config = replace(old.config, output_root=str(root), pin_root=str(root / "pins"))
+    consent = replace(old.preparation_consent, output_roots=(str(root),))
+    spec = replace(old, config=config, preparation_consent=consent, checkpoint=checkpoint)
+    assert research.ResearchSpec.from_dict(record_dict(spec)) == spec
+    return root, spec, replace(case["grant"], research_id=spec.identity, approval_quote="New synthetic authority for " + name)
+
+
+@pytest.mark.parametrize("count", [1, 2, 5, 9])
+def test_checkpoint_preserves_the_schedule_even_inside_a_pair(synthetic_execution: dict, count: int) -> None:
+    case = synthetic_execution
+    case["fails"] = lambda key: key.task_id == "T1" and key.condition == "candidate"
+    proposal, first = interrupted_comparison(case, count)
+    mark = research.inspect_checkpoint(case["root"])
+    assert mark.count == count and Decimal(mark.spent_usd) == Decimal(first["spent_api_equivalent_usd"])
+    root, spec, grant = new_segment(case, mark)
+    with pytest.raises(RecordIntegrityError, match="grant identity"):
+        research.initialize_research(spec, case["grant"])
+    research.initialize_research(spec, grant)
+    research.register_proposal(root, proposal, grant=grant)
+    ready = research.advance_research(root, grant=grant, stop_after=0)
+    assert ready["hold"] == "operator_stop" and ready["started_attempts"] == count
+    assert ready["checkpoint"]["new_attempts"] == 0 and Decimal(ready["checkpoint"]["new_spent_usd"]) == 0
+    assert len(case["counts"]) == count
+    final = research.advance_research(root, grant=grant)
+    assert final["state"] == "finished" and final["started_attempts"] == attempts_in(1)
+    assert final["checkpoint"]["uninterrupted"] is False and final["checkpoint"]["new_attempts"] == attempts_in(1) - count
+    assert Decimal(final["checkpoint"]["new_spent_usd"]) + Decimal(mark.spent_usd) == Decimal(final["spent_api_equivalent_usd"])
+    assert research.report_research(root) == final and research.report_research(case["root"]) == first
+    expected = []
+    for name in ("canary", "assessment"):
+        spec = harness._load_campaign(root / "iterations/0001" / name / "campaign")
+        expected.extend((spec.identity, *entry) for entry in spec.schedule)
+    assert [key.trial for key in case["counts"]] == expected
+    assert len(set(case["counts"])) == attempts_in(1)
+    assert research.advance_research(root, grant=grant) == final
+    assert len(case["counts"]) == attempts_in(1)
+
+
+def test_a_second_interruption_continues_from_the_latest_verified_observation(synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    proposal, _ = interrupted_comparison(case, 3)
+    source = case["root"]
+    for name, count, fresh in [("second", 3, 4), ("third", 7, 3)]:
+        cp = research.inspect_checkpoint(source)
+        assert cp.count == count
+        root, spec, grant = new_segment(case, cp, name)
+        research.initialize_research(spec, grant)
+        research.register_proposal(root, proposal, grant=grant)
+        status = research.advance_research(root, grant=grant, stop_after=fresh)
+        assert status["checkpoint"]["new_attempts"] == fresh
+        assert len(case["counts"]) == count + fresh
+        source = root
+    assert status["state"] == "finished" and len(set(case["counts"])) == 10
+    with pytest.raises(RecordIntegrityError, match="incomplete"):
+        research.inspect_checkpoint(source)
+
+
+def test_recovery_rejects_damaged_evidence_before_dispatch(synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    proposal, _ = interrupted_comparison(case, 6)
+    source = case["root"]
+    mark = research.inspect_checkpoint(source)
+    root, spec, grant = new_segment(case, mark)
+    initial = set(case["counts"])
+    research.initialize_research(spec, grant)
+    with pytest.raises(RecordIntegrityError, match="checkpoint candidate"):
+        research.register_proposal(root, dict(proposal, candidate=spec.initial_baseline), grant=grant)
+    research.register_proposal(root, proposal, grant=grant)
+    rows = source / "iterations/0001/assessment/campaign/attempts"
+    trial = rows / harness.campaign_attempt_name(case["counts"][3])
+    result = trial / "result.json"
+    original = result.read_bytes()
+    raw = json.loads(original)
+    changed = {**raw, "grade": {"kind": "fail", "reason": "mismatch"}}
+    result.write_text(canonical_json(changed))
+    with pytest.raises(RecordIntegrityError, match="grade does not replay"):
+        research.inspect_checkpoint(source)
+    result.write_bytes(original)
+    result.rename(source / "saved.json")
+    with pytest.raises(RecordIntegrityError, match="unfinished"):
+        research.inspect_checkpoint(source)
+    (source / "saved.json").rename(result)
+    trial.rename(source / "out-of-order")
+    with pytest.raises(RecordIntegrityError, match="skips a scheduled trial"):
+        research.inspect_checkpoint(source)
+    (source / "out-of-order").rename(trial)
+    result.rename(source / "saved.json")
+    result.symlink_to(source / "saved.json")
+    with pytest.raises(RecordIntegrityError):
+        research.inspect_checkpoint(source)
+    result.unlink()
+    (source / "saved.json").rename(result)
+    assert research.inspect_checkpoint(source) == mark
+    assert research.advance_research(root, grant=grant, stop_after=0)["started_attempts"] == 6
+    copied = root / result.relative_to(source)
+    assert copied.read_bytes() == original and not copied.samefile(result)
+    copied.write_text(canonical_json(changed))
+    with pytest.raises(RecordIntegrityError, match="inherited checkpoint"):
+        research.advance_research(root, grant=grant)
+    assert set(case["counts"]) == initial and len(case["counts"]) == 6
+    assert result.read_bytes() == original
+    copied.write_bytes(original)
+    stopped = research.advance_research(root, grant=grant, stop_after=1)
+    assert stopped["hold"] == "controller_fault" and stopped["started_attempts"] == 6
+    assert len(case["counts"]) == 6
+    clean, fresh, independent = new_segment(case, mark, name="undamaged")
+    research.initialize_research(fresh, independent)
+    research.register_proposal(clean, proposal, grant=independent)
+    assert research.advance_research(clean, grant=independent, stop_after=1)["started_attempts"] == 7
+    assert len(case["counts"]) == len(set(case["counts"])) == 7
+
+
+def test_checkpoint_never_refreshes_the_budget_or_selects_a_new_schedule(synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    case["costs"][case["spec"].initial_baseline] = 0.96
+    proposal, _ = interrupted_comparison(case, 4)
+    mark = research.inspect_checkpoint(case["root"])
+    for change in ("seed", "digest", "hypothesis", "original"):
+        root, spec, grant = new_segment(case, mark, name=change)
+        offer = dict(proposal)
+        if change == "seed":
+            spec = replace(spec, config=replace(spec.config, seed=spec.config.seed + 1))
+        if change == "digest":
+            spec = replace(spec, checkpoint=replace(mark, evidence_sha256="e" * 64))
+        if change == "hypothesis":
+            offer["hypothesis"] += " Altered."
+        grant = replace(grant, research_id=spec.identity)
+        research.initialize_research(spec, grant)
+        research.register_proposal(root, offer, grant=grant)
+        held = research.advance_research(root, grant=grant)
+        assert held["state"] == "held"
+        if change == "original":
+            assert held["hold"] == "usage_allowance_exhausted"
+            assert held["checkpoint"]["new_attempts"] == 0
+        else:
+            assert held["hold"] == "preparation_or_evidence_fault"
+        assert len(case["counts"]) == 4
