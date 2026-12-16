@@ -1419,3 +1419,99 @@ def test_checkpoint_never_refreshes_the_budget_or_selects_a_new_schedule(synthet
         else:
             assert held["hold"] == "preparation_or_evidence_fault"
         assert len(case["counts"]) == 4
+
+
+def test_a_new_interrupted_attempt_keeps_its_reservation_after_transfer(synthetic_execution: dict) -> None:
+    case = synthetic_execution
+    proposal, _ = interrupted_comparison(case, 3)
+    root, spec, grant = new_segment(case, research.inspect_checkpoint(case["root"]))
+    research.initialize_research(spec, grant)
+    research.register_proposal(root, proposal, grant=grant)
+    case["crash_after_start"] = True
+    with pytest.raises(RuntimeError, match="synthetic crash after durable start"):
+        research.advance_research(root, grant=grant)
+    report = research.report_research(root)
+    assert report["state"] == "held"
+    assert report["started_attempts"] == 4 and report["completed_attempts"] == 3
+    assert Decimal(report["reserved_api_equivalent_usd"]) == Decimal("0.1")
+    assert report["checkpoint"]["new_attempts"] == 1
+    assert Decimal(report["checkpoint"]["new_spent_usd"]) == 0
+    with pytest.raises(RecordIntegrityError, match="unfinished"):
+        research.inspect_checkpoint(root)
+    assert research.advance_research(root, grant=grant)["state"] == "held"
+    assert len(case["counts"]) == 4
+
+
+def test_only_an_unambiguous_zero_work_weekly_refusal_can_leave_a_pending_key() -> None:
+    from copy import deepcopy
+    from bench.trial_records import AttemptKey, AttemptResult, ExecutionOutcome, Usage
+    key = AttemptKey("a" * 64, "T1", "candidate", 0, 0)
+    result = AttemptResult(key, "claude_cli", ExecutionOutcome("infrastructure_error", "receipt_integrity"),
+        Grade("not_run", "receipt_integrity"), Usage(0, 0, 0, 0, 0, 1, 0, "claude_terminal", "partial"),
+        {}, False, "a" * 64, requested_model="test-model", exit_code=-9)
+    usage = dict(input_tokens=0, output_tokens=0, cache_read_input_tokens=0, cache_creation_input_tokens=0,
+                 server_tool_use=dict(web_search_requests=0, web_fetch_requests=0),
+                 cache_creation=dict(ephemeral_1h_input_tokens=0, ephemeral_5m_input_tokens=0),
+                 output_tokens_details=dict(thinking_tokens=0), iterations=[])
+    events = [
+        dict(type="system", subtype="init", apiKeySource="none", claude_code_version="2.1.283"),
+        dict(type="rate_limit_event", rate_limit_info=dict(status="rejected", rateLimitType="seven_day",
+             isUsingOverage=False, overageStatus="rejected", resetsAt=100,
+             unifiedWindows=dict(seven_day=dict(utilization=1, resetsAt=100)))),
+        dict(type="assistant", error="rate_limit", message=dict(model="<synthetic>", usage=deepcopy(usage),
+             content=[dict(type="text", text="refused")])),
+        dict(type="result", is_error=True, terminal_reason="api_error", subtype="success", permission_denials=[],
+             api_error_status=429, modelUsage={}, total_cost_usd=0, duration_api_ms=0, usage=usage)]
+    for event in events:
+        event["session_id"] = "same-session"
+    assert research._weekly_refusal(result, events) == 100
+    for corrupt in (
+        lambda e: e[-1].pop("permission_denials"),
+        lambda e: e[-1].update(permission_denials=[{}]),
+        lambda e: e[-1].update(modelUsage={"another": {}}),
+        lambda e: e[-1].update(session_id="different-session"),
+        lambda e: e[-1].update(api_error_status=503),
+        lambda e: e[-1].update(total_cost_usd=0.001),
+        lambda e: e[-1]["usage"].update(input_tokens=True),
+        lambda e: e[-1]["usage"]["server_tool_use"].update(web_search_requests=1),
+        lambda e: e[-1]["usage"].update(iterations=[{}]),
+        lambda e: e[2]["message"]["usage"]["cache_creation"].update(ephemeral_1h_input_tokens=1),
+        lambda e: e[2]["message"].update(model="real"),
+        lambda e: e[2]["message"]["content"].append({"type": "tool_use"}),
+        lambda e: e[1]["rate_limit_info"].update(rateLimitType="five_hour"),
+        lambda e: e[1]["rate_limit_info"].update(isUsingOverage=True),
+        lambda e: e[1]["rate_limit_info"].update(resetsAt=101),
+        lambda e: e.insert(2, {"type": "stream_event"}),
+        lambda e: e.append(dict(e[-1])),
+    ):
+        changed = deepcopy(events)
+        corrupt(changed)
+        with pytest.raises(RecordIntegrityError, match="zero-work weekly refusal"):
+            research._weekly_refusal(result, changed)
+
+
+def test_an_interruption_while_copying_an_attempt_is_not_a_new_call(synthetic_execution: dict, monkeypatch) -> None:
+    case = synthetic_execution
+    proposal, _ = interrupted_comparison(case, 4)
+    mark = research.inspect_checkpoint(case["root"])
+    root, spec, grant = new_segment(case, mark)
+    research.initialize_research(spec, grant)
+    research.register_proposal(root, proposal, grant=grant)
+    write = harness._write_private
+    copied = []
+
+    def fail_during_transfer(path, data):
+        if root in path.parents and "incoming" in path.parts and path.name == "result.json":
+            copied.append(path)
+            if len(copied) == 3:
+                raise OSError("interrupted evidence copy")
+        write(path, data)
+
+    monkeypatch.setattr(harness, "_write_private", fail_during_transfer)
+    held = research.advance_research(root, grant=grant)
+    assert len(copied) == 3 and len(case["counts"]) == 4
+    assert held["state"] == "held" and held["started_attempts"] == 0
+    assert Decimal(held["spent_api_equivalent_usd"]) == 0
+    assert not list(root.glob("iterations/*/*/campaign/attempts/*"))
+    assert research.inspect_checkpoint(case["root"]) == mark
+    assert research.report_research(root)["started_attempts"] == 0

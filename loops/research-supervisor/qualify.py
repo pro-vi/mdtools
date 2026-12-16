@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from decimal import Decimal
 from enum import Enum
 import json
@@ -64,6 +64,8 @@ NOMINATION_RULE = {
                  "the session was qualified before any trial: its real tool permissions and an answer collected through exec",
                  "every scheduled attempt completed", "close verified the scientific and continuation evidence"],
     "never": ["adoption", "promotion", "release"]}
+SEGMENT_RULE = {**NOMINATION_RULE, "eligible_for": "development measurement only",
+                "never": ["nomination", *NOMINATION_RULE["never"]]}
 RESERVED_ENVIRONMENT = ("PATH", "CARGO_BUILD_JOBS")  # the packet sets these; the inputs cannot
 MAX_QUOTE_CHARACTERS = 16000  # chosen: the approval text of a start message is some kilobytes
 INPUTS_RECORD = "qualification_inputs"
@@ -358,11 +360,10 @@ def build_packet(inputs: Inputs, *, ledger: control.EnvelopeLedger, now: float,
     except (OSError, UnicodeError):
         raise PacketRefused(PacketReason.INPUTS_INVALID, ["evidence_note"]) from None
     binding = build_binding(inputs, runtime=runtime)
-    faults = control.source_faults(binding, inputs.incumbent)
+    head = control._git(inputs.repository, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    faults = control.source_faults(binding, inputs.incumbent, controller=head)
     if faults:
         raise PacketRefused(PacketReason.SOURCE, faults)
-    # The controller's sources are those of the final commit, which the checkout stands on; the product incumbent is its own input.
-    head = control._git(inputs.repository, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     if ledger.remaining_usd is None or ledger.next_run_max_usd is None:
         raise PacketRefused(PacketReason.ACCOUNTING, ["remaining"])
     allocation = min(binding.per_run_max_usd, ledger.remaining_usd)
@@ -373,6 +374,12 @@ def build_packet(inputs: Inputs, *, ledger: control.EnvelopeLedger, now: float,
                                             _corpus_objects(inputs.repository, inputs.incumbent), research.TASKS, (config.output_root,), True)
     spec = research.ResearchSpec.create(config, consent, inputs.repository, inputs.incumbent, inputs.cargo, controller_source_commit=head,
                                         route=ROUTE)
+    if control.CHECKPOINT_CLOSE in binding.pinned_files:
+        try:
+            mark = control.checkpoint_for(binding, brief, spec, now)
+            spec = replace(spec, checkpoint=mark)
+        except (Refused, *UNAVAILABLE, ArithmeticError, AttributeError):
+            raise PacketRefused(PacketReason.SOURCE, ["checkpoint"]) from None
     grant = research.ResearchGrant(spec.identity, inputs.approval_quote, research.POLICY["maximum_iterations"], control.SCHEDULED_STARTS,
                                    float(allocation))
     authority = _authority(inputs)
@@ -389,7 +396,8 @@ def packet_record(packet: Packet, inputs_sha256: str, binding_file: bytes, reque
     writes the same bytes. It holds no quote and no machine path. ``components`` are the digests of the programs that carry out the
     run (``control.COMPONENTS``): a changed one is a different packet."""
     return {"schema": SCHEMA, "record": PACKET_RECORD, "inputs_sha256": inputs_sha256,
-            "components": control.component_digests(), "nomination_rule": NOMINATION_RULE, "binding_sha256": bytes_digest(binding_file),
+            "components": control.component_digests(), "nomination_rule": SEGMENT_RULE if packet.spec.checkpoint else NOMINATION_RULE,
+            "binding_sha256": bytes_digest(binding_file),
             "request_file_sha256": bytes_digest(request_file), "request_sha256": packet.request.identity,
             "brief_identity": packet.brief.identity, "evidence_note_sha256": packet.note_sha256, "research_id": packet.spec.identity,
             "grant_id": packet.grant.identity, "incumbent": packet.request.incumbent,
@@ -702,9 +710,15 @@ def start_command(context: Context, terminal: launch.Terminal, expect: ProcessId
     if bytes_digest(launch.evidence_note(body)) != context.packet["evidence_note_sha256"]:  # the note the packet froze, before it is placed
         raise PacketRefused(PacketReason.PACKET_INVALID, ["evidence_note"])
     note_path, note_sha256 = launch.write_evidence_note(Path(admitted.agent.brief_view).parent, body)
+    checkpoint = context.request.spec.get("checkpoint")
+    files = ()
+    if checkpoint is not None:
+        files = tuple(control._diff_facts(context.binding.repository, context.request.incumbent, checkpoint["candidate"])[1])
+        if not files or not set(files) <= set(context.brief.allowed_files):
+            raise PacketRefused(PacketReason.SOURCE, ["checkpoint_files"])
     prompt = launch.start_message(run_id=admitted.run.id, objective=admitted.objective, brief_view=admitted.agent.brief_view, note=str(note_path),
                                   note_sha256=note_sha256, export=admitted.agent.export, scratch=admitted.agent.scratch,
-                                  client=admitted.agent.client)
+                                  client=admitted.agent.client, frozen_files=files)
     script = launch.write_launch_script(context.work, plan, prompt, stop_paths=(admitted.run.latch, admitted.run.request_latch),
                                         pins=sorted((pin.path, pin.sha256) for pin in context.binding.pinned_files.values()))
     script_sha256 = sha256_file(script)
@@ -830,6 +844,17 @@ def _figures(report: Mapping[str, object] | None, last: Mapping[str, object] | N
     return {"started_attempts": 0, "completed_attempts": 0}, None
 
 
+def _checkpoint_progress(spec: Mapping[str, object], figures: Mapping[str, object]) -> dict[str, object] | None:
+    """An advance stores cumulative figures. Recover the current segment even if final replay failed."""
+    if "checkpoint" not in spec or not figures.get("started_attempts"):
+        return None
+    mark = research.ResearchSpec.from_dict(spec).checkpoint
+    progress = mark.progress(figures["started_attempts"], Decimal(figures["spent_api_equivalent_usd"]))
+    if figures.get("checkpoint", progress) != progress:
+        raise RecordIntegrityError("checkpoint disagrees with the latest trial counts")
+    return progress
+
+
 def _attempts_of(run: Run, figures: Mapping[str, object], source: str | None) -> dict[str, object]:
     """The attempts started and completed that ``figures`` state. A step that began and left no result is an uncertain count, said as
     such and never rounded away."""
@@ -897,13 +922,20 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
     figures, source = _figures(report, control.last_advance(run))
     attempts = _attempts_of(run, figures, source)
     spent = figures.get("spent_api_equivalent_usd")
+    checkpoint = _checkpoint_progress(context.request.spec, figures)
+    if checkpoint:
+        spent = checkpoint["new_spent_usd"]
     basis = source or "none"
     assessment = (report or {}).get("assessment")
     paths = list(rollouts) if rollouts is not None else ([Path(session["rollout"])] if session else [])
     tokens = manager_usage(run, session, binding, chain, paths)
     completed = attempts["completed"] if type(attempts["completed"]) is int else 0
+    if checkpoint:
+        completed -= checkpoint["count"]
+        if completed < 0:
+            raise RecordIntegrityError("checkpoint exceeds completed trial count")
     per_trial = None
-    if tokens is not None and completed:
+    if tokens is not None and completed > 0:
         floor = tokens["tokens"]["at_least"]["total_tokens"]
         per_trial = {"total_tokens": round(floor / completed, 1), "exact": bool(tokens["complete"])}
     stopped = closing.terminal == "stopped"
@@ -916,6 +948,8 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
         "every_scheduled_attempt_completed": attempts["started"] == attempts["completed"] == control.SCHEDULED_STARTS,
         "sandbox_probe_of_bound_home_passed": bound_home_qualified(evidence),
         "session_qualified_before_any_trial": qualified_session is not None}
+    if control.CHECKPOINT_CLOSE in binding.pinned_files:
+        requirements["uninterrupted_comparison"] = False
     held = ledger.state != "accounted" or bool(ledger.faults) or ledger.unresolved_reservation_usd != 0 or run.claim.research_id not in ledger.research_ids
     summary = {
         "schema": SCHEMA, "record": "qualification_summary", "authorizes": dict(AUTHORIZES), "next_run": NEXT_RUN,
@@ -931,7 +965,8 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
         "preflight": {"passed": control.preflighted(run), "thread_id": session["thread_id"] if session else None,
                       "continuation_proof_sha256": closing.continuation.native_proof_sha256},
         "outcome": {"terminal": closing.terminal, "invalid": stopped, "reason": closing.operational.reason,
-                    "scientific": jsonable(closing.scientific), "review_hold": closing.review_hold, "nomination_rule": NOMINATION_RULE,
+                    "scientific": jsonable(closing.scientific), "review_hold": closing.review_hold,
+                    "nomination_rule": SEGMENT_RULE if control.CHECKPOINT_CLOSE in binding.pinned_files else NOMINATION_RULE,
                     # a review hold withholds the label at close, so a held run is never a nominee here
                     "nomination_eligible": not stopped and all(requirements.values())},
         "nomination_requirements": requirements,
@@ -946,6 +981,9 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
         "settlement_request": {"needed": stopped and held, "faults": list(ledger.faults), "ledger_state": ledger.state,
                                "unresolved_reservation_usd": str(ledger.unresolved_reservation_usd), "run_in_ledger": run.claim.research_id in ledger.research_ids,
                                "amount": None, "note": "an unknown charge stays unknown until the owner approves a settlement"}}
+    if control.CHECKPOINT_CLOSE in binding.pinned_files:
+        summary["recovery"] = {"uninterrupted": False, "proof_scope": "current segment only",
+                               "checkpoint": checkpoint, "combined_spent_usd": figures.get("spent_api_equivalent_usd")}
     write_once(run.dir / SUMMARY_FILE, json_bytes(summary))
     return summary
 

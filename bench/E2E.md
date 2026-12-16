@@ -396,6 +396,38 @@ pipes, owned child cleanup, saved-hold replay and fixed diagnostic labels.
 - **Gotcha:** test receipts are invented. They do not establish live provider
   compatibility, subscription behavior, model quality or native Goal continuation.
 
+#### Checkpoint recovery for development comparisons
+
+A stopped run keeps its original claim, grant, report, charge and terminal
+record. It cannot resume its session. Recovery uses a new explicit request,
+a new slot and a new private root. The binding pins the previous controller's
+`close.json` under `checkpoint_close`. The requested accounting scope must
+name that same run. The registered repeat must keep the mechanism, scope,
+route, forecast, tests and falsifier unchanged. Its export already contains
+the original candidate. The controller accepts only those exact bytes.
+
+`research.inspect_checkpoint` verifies the contiguous schedule from the
+canaries onward. It checks the recorded artifacts, grade, usage, producer
+and evaluator identities. Both a pass and a failure stay in the schedule.
+A known interruption between observations can carry completed work. A
+terminal weekly refusal with evidence of zero work leaves one pending
+observation. Unknown usage, a missing result or a conflicting stream blocks
+recovery. The prior controller's stop and advances must agree with the
+replay. A later matching claim prevents a second successor.
+
+The grant binds the original observations by digest. The new controller
+copies verified evidence into its own directory, rebuilds the campaign
+definition and lets normal admission select the first pending key. The
+comparison retains its original spend ceiling. The report gives the combined
+counts and cost, with new starts and new charges under `checkpoint`.
+The native continuation proof covers the new segment alone. A segmented
+result cannot qualify for nomination or demonstrate uninterrupted operation.
+
+`test_research.py` exercises interruptions inside a pair, multiple transfers,
+changed evidence, inherited costs and unfinished new work.
+`test_control_research.py` exercises separate admissions and closure through
+the real controller with synthetic trials. No test grants live authority.
+
 ### Zero-trial launch preflight
 
 - **Reach:** after `init`, run `research.py preflight-start ROOT --grant GRANT

@@ -1844,3 +1844,16 @@ def test_a_real_child_is_started_detached_and_found_again_by_identity(tmp_path: 
         os.kill(child.identity.pid, signal.SIGKILL)
         assert dead(child.identity.pid)
     assert not launch.is_live(child.identity)
+
+
+def test_recovery_message_has_the_same_protocol_but_keeps_the_frozen_files() -> None:
+    paths = ("src/cli/read.rs", "tests/cli.rs")
+    first = message_for()
+    resumed = message_for(frozen_files=paths)
+    assert "Do not edit any file" in resumed and "where you edit" not in resumed
+    assert "Implement the brief" not in resumed and " ".join(paths) in resumed
+    assert first.split("The Goal", 1)[1].split("  4. Implement")[0] == resumed.split("The Goal", 1)[1].split("  4. The exact")[0]
+    assert first.split("  6. Send advance once", 1)[1] == resumed.split("  6. Send advance once", 1)[1]
+    for invalid in ("../src/test.rs", "a b", "/absolute", "-option", "src/cli/read.rs\nextra"):
+        with pytest.raises(launch.LaunchRefused):
+            message_for(frozen_files=(invalid,))

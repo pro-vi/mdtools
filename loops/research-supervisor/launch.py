@@ -917,7 +917,7 @@ def session_marker(run_id: str) -> str:
 
 
 def start_message(*, run_id: str, objective: str, brief_view: str, note: str, note_sha256: str, export: str, scratch: str,
-                  client: str) -> str:
+                  client: str, frozen_files: Sequence[str] = ()) -> str:
     """The run agent's first and only message. It carries the objective verbatim, where everything is, and the exact protocol of the
     relay client; nobody types to the session after it. The client is run with ``AGENT_PYTHON`` and never with the system shim.
 
@@ -931,6 +931,19 @@ def start_message(*, run_id: str, objective: str, brief_view: str, note: str, no
     program of that session, printing the answer in the form the native proof reads."""
     stops = "|".join(STOP_REASONS)
     run = client_command(client)
+    if frozen_files:
+        if any(not re.fullmatch(r"[a-zA-Z0-9_./-]+", name) or name.startswith(("-", "/")) or ".." in name.split("/")
+               for name in frozen_files):
+            raise LaunchRefused(LaunchReason.MESSAGE_INVALID, "invalid checkpoint paths")
+        location = "with the frozen candidate already applied"
+        work = ("The exact candidate is already in the export. Do not edit any file. Run the brief's acceptance tests "
+                "and the product checks with one Cargo job at a time.")
+        submit = "Send submit once with these unchanged files in this order: " + " ".join(frozen_files)
+    else:
+        location = "where you edit the files the brief allows"
+        work = ("Implement the brief in the export. Edit only the files it allows. Run its acceptance tests and the "
+                "product's checks with one Cargo job at a time.")
+        submit = "Send submit once, naming every file you changed."
     message = f"""{session_marker(run_id)}
 
 You are the run agent for one frozen research brief. Apply that brief to the product export and do nothing else. A trusted controller outside your sandbox checks and evaluates what you submit; you reach it only through the relay client below. No one will type to you after this message.
@@ -939,7 +952,7 @@ Files
   Brief (read only): {brief_view}
   Evidence note for the brief (read only, SHA-256 {note_sha256}): {note}
     The brief and the note name files under .loop/. Those are the controller's own references. Your sandbox cannot read them; do not look for them.
-  Product export, where you edit the files the brief allows: {export}
+  Product export, {location}: {export}
   Scratch, where you may write: {scratch}
 
 The Goal
@@ -979,8 +992,8 @@ Order of work
   1. Create the Goal and save a Goal reading. While this first turn is still running, send preflight_start with that reading. Then end the turn with the Goal active and send nothing else: Codex re-enters the active Goal by itself.
   2. In the automatic turn that follows, save a fresh reading and send preflight_finish.
   3. Send qualify_session once. It runs a fixed list of operations in your sandbox and answers about half a minute later, so its answer arrives after the first `exec` call has returned with a session_id: start and collect it as step 3 of "How to run the client" says. The controller refuses everything that follows, and stops the run, unless the first `exec` call had exactly that start source and showed the client still running, and a later `exec` call had exactly the step 2 source for that same session_id and printed the answer.
-  4. Implement the brief in the export. Edit only the files it allows. Run its acceptance tests and the product's checks with one Cargo job at a time.
-  5. Send submit once, naming every file you changed.
+  4. {work}
+  5. {submit}
   6. Send advance once, with a fresh reading.
   7. While finished is false, send finish_evaluation with a fresh reading.
   8. When finished is true, send nothing more and end your work.

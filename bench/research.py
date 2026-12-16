@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 import decimal
 from decimal import Decimal
 import fcntl
@@ -249,6 +249,47 @@ def _envelope(schema: str, record: str, expected: str) -> None:
 
 
 @dataclass(frozen=True)
+class ResearchCheckpoint:
+    """A grant binds an exact prefix of an earlier comparison. It grants nothing by itself."""
+
+    source: str
+    research_id: str
+    candidate: str
+    count: int
+    spent_usd: str
+    evidence_sha256: str
+    refused_until: int | None
+
+    def __post_init__(self) -> None:
+        if type(self.source) is not str or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", self.source):
+            raise RecordIntegrityError("checkpoint must name a sibling run")
+        require_digest(self.research_id, "checkpoint source")
+        require_git_revision(self.candidate)
+        require_index(self.count, "completed trials")
+        require_digest(self.evidence_sha256, "checkpoint evidence")
+        if self.refused_until is not None:
+            require_index(self.refused_until, "checkpoint refusal reset")
+            if not self.refused_until:
+                raise RecordIntegrityError("checkpoint refusal lacks reset")
+        length = len(DEVELOPMENT_CONDITIONS) * (1 + len(TASKS) * POLICY["repetitions"])
+        if not 0 < self.count < length:
+            raise RecordIntegrityError("checkpoint needs a nonempty incomplete schedule")
+        try:
+            if (type(self.spent_usd) is not str or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[Ee][-+]?[0-9]+)?", self.spent_usd)
+                    or not Decimal(self.spent_usd).is_finite()):
+                raise ValueError
+        except (ValueError, decimal.InvalidOperation):
+            raise RecordIntegrityError("invalid checkpoint amount") from None
+
+    def progress(self, started: int, spent: Decimal) -> dict[str, object]:
+        """The controller limits the whole comparison. Only the new segment adds to the standing allocation."""
+        if type(started) is not int or started < self.count or not spent.is_finite() or spent < Decimal(self.spent_usd):
+            raise RecordIntegrityError("checkpoint exceeds cumulative records")
+        return {**record_dict(self), "uninterrupted": False, "new_attempts": started - self.count,
+                "new_spent_usd": str(spent - Decimal(self.spent_usd))}
+
+
+@dataclass(frozen=True)
 class ResearchSpec:
     config: CampaignConfig
     preparation_consent: DevelopmentPreparationConsent
@@ -266,9 +307,12 @@ class ResearchSpec:
     policy_sha256: str = POLICY_SHA256
     schema: str = SCHEMA
     record: str = "research_spec"
+    checkpoint: ResearchCheckpoint | None = field(default=None, metadata={"omit_if_none": True})
 
     def __post_init__(self) -> None:
         _envelope(self.schema, self.record, "research_spec")
+        if self.checkpoint is not None and type(self.checkpoint) is not ResearchCheckpoint:
+            raise RecordIntegrityError("invalid research checkpoint")
         if not isinstance(self.config, CampaignConfig) or type(self.preparation_consent) is not DevelopmentPreparationConsent:
             raise RecordIntegrityError("research requires checked configuration and development consent")
         if (not self.config.development_study or self.config.task_ids != TASKS or
@@ -317,7 +361,11 @@ class ResearchSpec:
 
     @classmethod
     def from_dict(cls, raw: object) -> ResearchSpec:
-        payload = _closed(raw, cls)
+        if type(raw) is dict and "checkpoint" in raw:
+            checkpoint = ResearchCheckpoint(**_closed(raw["checkpoint"], ResearchCheckpoint))
+        else:
+            checkpoint = None
+        payload = _closed({**raw, "checkpoint": checkpoint} if type(raw) is dict else raw, cls)
         payload["config"] = CampaignConfig.from_dict(payload["config"])
         payload["preparation_consent"] = DevelopmentPreparationConsent.from_dict(payload["preparation_consent"])
         return cls(**payload)
@@ -637,6 +685,8 @@ def register_proposal(root: Path, proposal: object, *, grant: ResearchGrant | No
         item = ResearchIteration(spec.identity, len(items)+1, **proposal)
         if item.baseline != spec.initial_baseline:
             raise RecordIntegrityError("proposal has a stale baseline")
+        if spec.checkpoint and spec.checkpoint.candidate != item.candidate:
+            raise RecordIntegrityError("checkpoint candidate changed")
         for revision in (item.baseline, item.candidate):
             if harness._core_git(Path(spec.product_root), "rev-parse", f"{revision}^{{commit}}").decode().strip() != revision:
                 raise RecordIntegrityError("proposal source must resolve to its exact commit")
@@ -774,17 +824,20 @@ def _run_candidate_check(command: list[str], source: Path, environment: dict[str
                            timeout_seconds=PRODUCT_CHECK_TIMEOUT_SECONDS)
 
 
-def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
+def _prepare(root: Path, spec: ResearchSpec, item: ResearchIteration, grant: ResearchGrant) -> None:
     with operation_deadline("preparation", CONTROLLER_STEP_TIMEOUT_SECONDS):
-        _prepare_iteration(root, spec, item)
+        _prepare_iteration(root, spec, item, grant)
 
 
-def _prepare_iteration(root: Path, spec: ResearchSpec, item: ResearchIteration) -> None:
+def _prepare_iteration(root: Path, spec: ResearchSpec, item: ResearchIteration, grant: ResearchGrant) -> None:
     directory = _iteration_root(root, item)
     if _prepared(root, spec, item) is not None or _decision(root, item) is not None:
         return
     if (directory / "preparing.json").exists():
         raise RecordIntegrityError("interrupted iteration preparation requires inspection")
+    if spec.checkpoint:
+        _prepare_checkpoint(root, spec, item, grant)
+        return
     fault = scope_fault(spec, item.candidate)
     if fault is not None:
         evidence = {"iteration_id": item.identity, "reason": fault}
@@ -914,6 +967,8 @@ class _Evidence:
         """Read an iteration afresh; also how a preparation made in this call enters."""
         self._prepared[item.number] = _prepared(self.root, self.spec, item)
         self._open(item)
+        if self.spec.checkpoint and self.prepared(item) is not None:
+            _verify_inherited(self.spec.checkpoint, item, self)
 
     def _open(self, item: ResearchIteration) -> None:
         """Read the campaigns of an iteration whose preparation has been read."""
@@ -983,6 +1038,281 @@ def _account(spec: ResearchSpec, items: Sequence[ResearchIteration], evidence: _
             faults.append("unknown_resource_measurement")
     return {"started": len(starts), "completed": len(results), "spent": estimated_usd_total(results),
             "reserved": reserved, "faults": sorted(set(faults))}
+
+
+def _checkpoint_rows(item: ResearchIteration, evidence: _Evidence, count: int | None = None) -> list[tuple[_Campaign, AttemptStart, AttemptResult]]:
+    """Read in frozen order. Arrival times and the order of filenames are not schedule positions."""
+    rows = []
+    gap = False
+    for name in ("canary", "assessment"):
+        campaign = evidence.campaign(item, name)
+        starts = {start.key.trial[1:]: start for start in campaign.starts}
+        results = {result.key: result for result in campaign.results}
+        if len(starts) != len(campaign.starts):
+            raise RecordIntegrityError("checkpoint contains a repeated attempt")
+        for entry in campaign.spec.schedule:
+            # A later start may still be unresolved. Accounting must see its reservation even then.
+            if count is not None and len(rows) == count:
+                return rows
+            start = starts.get(entry)
+            if start is not None and (start.key.ordinal or start.key not in results):
+                raise RecordIntegrityError("checkpoint contains an unfinished or repeated attempt")
+            if start is None:
+                gap = True
+            elif gap:
+                raise RecordIntegrityError("checkpoint skips a scheduled trial")
+            else:
+                rows.append((campaign, start, results[start.key]))
+    return rows
+
+
+def _prefix_digest(item: ResearchIteration, evidence: _Evidence, rows: Sequence[tuple]) -> str:
+    prepared = evidence.prepared(item)
+    return sha256_text(canonical_json({
+        "baseline": item.baseline, "candidate": item.candidate, "hypothesis": item.hypothesis,
+        "verification": prepared["verification"],
+        "campaigns": [evidence.campaign(item, name).spec.identity for name in ("canary", "assessment")],
+        "attempts": [[record_dict(start), record_dict(result)] for _, start, result in rows]}))
+
+
+def _verify_inherited(mark: ResearchCheckpoint, item: ResearchIteration, evidence: _Evidence) -> None:
+    rows = _checkpoint_rows(item, evidence, mark.count)
+    if (len(rows) != mark.count or item.candidate != mark.candidate or
+            _prefix_digest(item, evidence, rows) != mark.evidence_sha256 or
+            estimated_usd_total([result for _, _, result in rows]) != Decimal(mark.spent_usd)):
+        raise RecordIntegrityError("inherited checkpoint evidence changed")
+
+
+def _stream(directory: Path, result: AttemptResult) -> list[dict]:
+    """The controller records two views. Refuse a missing event even if the other stream looks complete."""
+    def events(name: str) -> list[dict]:
+        data = harness._read_source(directory, name)
+        if hashlib.sha256(data).hexdigest() != result.artifacts.get(name):
+            raise RecordIntegrityError("checkpoint stream digest changed")
+        return [decode_record_json(line) for line in data.splitlines() if line.strip()]
+
+    raw = events("artifacts/stdout.bin")
+    if (not raw or not all(type(event) is dict for event in raw) or
+            canonical_json(raw) != canonical_json(events("events.jsonl")) or
+            raw[-1].get("type") != "result" or sum(row.get("type") == "result" for row in raw) != 1):
+        raise RecordIntegrityError("checkpoint provider streams disagree")
+    return raw
+
+
+def _weekly_refusal(result: AttemptResult, events: Sequence[dict]) -> int:
+    """Claude Code 2.1.283 records a rejected request as a synthetic error followed by a zero-usage terminal."""
+    def zero(usage: dict) -> bool:
+        counters = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        if not all(type(usage.get(key)) is int and usage[key] == 0 for key in counters):
+            return False
+        for name in ("server_tool_use", "cache_creation", "output_tokens_details"):
+            detail = usage.get(name)
+            if detail is not None and (type(detail) is not dict or any(type(n) is not int or n for n in detail.values())):
+                return False
+        return usage.get("iterations") in (None, [])
+
+    try:
+        if [e["type"] for e in events] != ["system", "rate_limit_event", "assistant", "result"]:
+            raise ValueError
+        init, limit, error, final = events
+        info, message = limit["rate_limit_info"], error["message"]
+        window = info["unifiedWindows"]["seven_day"]
+        reset = info["resetsAt"]
+        if (not init.get("session_id") or any(e.get("session_id") != init["session_id"] for e in events) or
+                result.backend != "claude_cli" or result.execution.kind != "infrastructure_error" or
+                result.execution.reason != "receipt_integrity" or result.grade.kind != "not_run" or
+                result.permission_fault is not None or result.observed_model is not None or result.evidence_complete or
+                result.usage.estimated_usd != 0 or any(getattr(result.usage, key) != 0 for key in TOKEN_FIELDS) or
+                init["subtype"] != "init" or init["apiKeySource"] != "none" or init["claude_code_version"] != "2.1.283" or
+                info["status"] != "rejected" or info["rateLimitType"] != "seven_day" or
+                info["isUsingOverage"] is not False or info["overageStatus"] != "rejected" or
+                type(reset) is not int or reset <= 0 or window["resetsAt"] != reset or
+                type(window["utilization"]) not in (int, float) or window["utilization"] != 1 or
+                final.get("permission_denials") != [] or final.get("subtype") != "success" or
+                error["error"] != "rate_limit" or message["model"] != "<synthetic>" or
+                not message["content"] or any(part["type"] != "text" for part in message["content"]) or
+                not zero(message["usage"]) or final["is_error"] is not True or final["terminal_reason"] != "api_error" or
+                final["api_error_status"] != 429 or final["modelUsage"] != {} or not zero(final["usage"]) or
+                type(final["total_cost_usd"]) not in (int, float) or final["total_cost_usd"] != 0 or
+                type(final["duration_api_ms"]) is not int or final["duration_api_ms"] != 0):
+            raise ValueError
+        return reset
+    except (ValueError, TypeError, AttributeError, KeyError):
+        raise RecordIntegrityError("checkpoint lacks a proven zero-work weekly refusal") from None
+
+
+def _check_observation(directory: Path, task: harness.BenchTask | None, member, result: AttemptResult, live: bool) -> None:
+    if (admission_fault(result) or result.usage.estimated_usd is None or result.usage.completeness != "complete" or
+            (result.execution.kind == "completed" and result.exit_code != 0) or
+            any(getattr(result.usage, key) is None for key in TOKEN_FIELDS) or
+            (live and not result.live_study_evidence)):
+        raise RecordIntegrityError("checkpoint has an unresolved observation")
+    if live:
+        stream = _stream(directory, result)
+        if (stream[0].get("apiKeySource") != "none" or stream[0].get("subtype") != "init" or
+                not stream[0].get("session_id") or stream[0]["session_id"] != stream[-1].get("session_id") or
+                stream[-1].get("permission_denials") != [] or
+                any((event.get("rate_limit_info") or {}).get("status") == "rejected" for event in stream)):
+            raise RecordIntegrityError("checkpoint observation has conflicting provider evidence")
+    if result.execution.kind == "budget_exhausted" and result.live_study_evidence and result.key.task_id != "cli-canary":
+        return
+    if result.execution.kind != "completed" or result.grade.kind not in ("pass", "fail"):
+        raise RecordIntegrityError("checkpoint observation is not a scored outcome")
+
+    def artifact(name: str) -> bytes:
+        data = harness._read_source(directory, name)
+        if hashlib.sha256(data).hexdigest() != result.artifacts.get(name):
+            raise RecordIntegrityError("checkpoint grading artifact changed")
+        return data
+
+    if result.key.task_id == "cli-canary":
+        if result.grade.kind != "pass" or hashlib.sha256(artifact("artifacts/final/input.md")).hexdigest() != member.expected_sha256:
+            raise RecordIntegrityError("checkpoint requires successful canaries")
+        return
+    if task is None:
+        raise RecordIntegrityError("checkpoint task is missing")
+    captured = harness.captured_references(task)
+    expected = harness._read_source(directory.parents[2] / "expected", task.expected_output)
+    if hashlib.sha256(expected).hexdigest() != member.expected_sha256:
+        raise RecordIntegrityError("checkpoint expected artifact changed")
+    grade = harness.grade_submission(task.scorer, artifact=task.expected_artifact,
+        actual_file=artifact("artifacts/final/" + captured[0]) if captured else None,
+        final_text=artifact("artifacts/final_submission.bin") if task.expected_artifact != "file_contents" else b"",
+        expected=expected, expected_stdout=task.expected_stdout.encode() if task.expected_stdout is not None else None)
+    if grade != result.grade:
+        raise RecordIntegrityError("checkpoint grade does not replay")
+
+
+def _inspect_prefix(root: Path) -> tuple[ResearchCheckpoint, ResearchSpec, ResearchIteration, _Evidence]:
+    spec = load_research(root)
+    grant = _audit_grant(root)
+    grant.assert_scope(spec)
+    if spec.harness_sha256 != harness.harness_source_identity() or spec.runtime_sha256 != runtime_identity(spec.config):
+        raise RecordIntegrityError("checkpoint evaluator changed")
+    items = _iterations(root, spec)
+    if len(items) != 1 or _decision(root, items[0]) is not None:
+        raise RecordIntegrityError("checkpoint requires one incomplete comparison")
+    item = items[0]
+    evidence = _Evidence(root, spec, items)
+    if evidence.prepared(item) is None:
+        raise RecordIntegrityError("checkpoint has no preparation")
+    rows = _checkpoint_rows(item, evidence)
+    account = _account(spec, items, evidence)
+    if (not rows or account["reserved"] or len(rows) != account["started"] or len(rows) > grant.max_attempts or
+            account["spent"] > Decimal(str(grant.max_usd))):
+        raise RecordIntegrityError("checkpoint has an unresolved reservation or allocation")
+    reset = None
+    if account["faults"]:
+        campaign, _, last = rows[-1]
+        if account["faults"] != ["receipt_integrity"]:
+            raise RecordIntegrityError("checkpoint has unresolved attempt faults")
+        stream = _stream(campaign.directory / "attempts" / harness.campaign_attempt_name(last.key), last)
+        reset = _weekly_refusal(last, stream)
+        rows.pop()
+    tasks = {t.id: t for t in harness._core_tasks(spec.config, spec.preparation_consent)}
+    for campaign, start, result in rows:
+        member = campaign.spec.members[campaign.spec.member_name(start.key.task_id, start.key.condition)]
+        directory = campaign.directory / "attempts" / harness.campaign_attempt_name(start.key)
+        _check_observation(directory, tasks.get(start.key.task_id), member, result, spec.live)
+    cost = estimated_usd_total([result for _, _, result in rows])
+    if cost != account["spent"]:
+        raise RecordIntegrityError("checkpoint spend disagrees with verified trials")
+    if spec.live:
+        _replay_preflight(root, spec, grant)
+        for name in ("canary", "assessment"):
+            child = evidence.campaign(item, name)
+            if child.started:
+                prior = evidence.campaign(item, "canary") if name == "assessment" else None
+                issued, prerequisite = harness.load_authorization_evidence(child.directory, child.spec)
+                if (issued != _child_grant(child.spec, _configs(spec, item)[name], grant, prior.spec if prior else None)
+                        or prerequisite != (prior.directory if prior else None)):
+                    raise RecordIntegrityError("checkpoint campaign authorization changed")
+    mark = ResearchCheckpoint(root.name, spec.identity, item.candidate, len(rows), str(cost),
+                              _prefix_digest(item, evidence, rows), reset)
+    return mark, spec, item, evidence
+
+
+def inspect_checkpoint(root: Path) -> ResearchCheckpoint:
+    """Reconstruct the usable prefix. Closure, reset, ownership and new authority belong to admission."""
+    with _locked(root) as locked:
+        return _inspect_prefix(locked)[0]
+
+
+def _check_source(spec: ResearchSpec, previous: ResearchSpec) -> None:
+    # Only the authorization, output location and research controller may change. The evaluator stays pinned.
+    relocated = replace(previous, config=replace(previous.config, output_root=spec.config.output_root,
+                        pin_root=spec.config.pin_root), preparation_consent=replace(previous.preparation_consent,
+                        approval_quote=spec.preparation_consent.approval_quote,
+                        output_roots=spec.preparation_consent.output_roots), controller_sha256=spec.controller_sha256,
+                        controller_source_commit=spec.controller_source_commit, checkpoint=spec.checkpoint)
+    if relocated.identity != spec.identity or previous.identity != spec.checkpoint.research_id:
+        raise RecordIntegrityError("checkpoint comparison changed")
+
+
+def _prepare_checkpoint(root: Path, spec: ResearchSpec, item: ResearchIteration, grant: ResearchGrant) -> None:
+    """Copy only verified evidence into a fresh private root. Leave all parent bytes and permissions alone."""
+    mark = spec.checkpoint
+    directory = _iteration_root(root, item)
+    with _locked(root.parent / mark.source) as source:
+        current, previous, prior, evidence = _inspect_prefix(source)
+        _check_source(spec, previous)
+        if (mark != current or item.candidate != prior.candidate or item.hypothesis != prior.hypothesis or
+                scope_fault(spec, item.candidate) is not None):
+            raise RecordIntegrityError("checkpoint source or proposal changed")
+        _publish(directory, "preparing.json", {"iteration_id": item.identity})
+        prepared = evidence.prepared(prior)
+        configs = _configs(spec, item)
+        pins = {}
+        for role, raw in prepared["pins"].items():
+            pin = _pin(raw)
+            dest = Path(configs["assessment"].pin_root) / role
+            old = Path(previous.config.pin_root) / f"{prior.number:04d}" / role
+            harness._assert_no_symlinks(dest)
+            for name in ("md", "build.json", "schema.json"):
+                harness._write_private(dest / name, harness._read_source(old, name))
+            (dest / "md").chmod(0o700)
+            pins[role] = replace(pin, executable=str(dest / "md"), schema_path=str(dest / "schema.json"))
+            _publish(dest, "pin.json", pins[role])
+        for name in ("product-check.json", "product-check.stdout", "product-check.stderr"):
+            harness._write_private(directory / name, harness._read_source(_iteration_root(source, prior), name))
+        campaigns = {}
+        rows = _checkpoint_rows(prior, evidence, mark.count)
+        staged = []
+        for name, config in configs.items():
+            child = evidence.campaign(prior, name)
+            fresh = harness.configured_campaign(config, prepare_only=True, preparation_consent=_consent(spec, config))
+            if child.spec.identity != fresh["identity"]:
+                raise RecordIntegrityError("checkpoint schedule or member changed")
+            campaigns[name] = fresh["spec"]
+            selected = [(start, result) for campaign, start, result in rows if campaign is child]
+            if not selected:
+                continue
+            # An interruption while copying evidence must not expose a partially assembled campaign to accounting.
+            dest = Path(config.output_root) / "incoming"
+            harness._assert_no_symlinks(dest)
+            dest.mkdir(mode=0o700, exist_ok=False)
+            staged.append(dest)
+            _publish(dest, "campaign.json", fresh["spec"])
+            _publish(dest, "schedule.json", {"experiment_id": child.spec.identity, "schedule": child.spec.schedule})
+            if spec.live:
+                prior_campaign = evidence.campaign(prior, "canary") if name == "assessment" else None
+                issued = _child_grant(child.spec, config, grant, prior_campaign.spec if prior_campaign else None)
+                _publish(dest, "authorization-evidence.json", {"grant": issued, "grant_id": issued.identity,
+                    "prerequisite_bundle": str(directory / "canary/campaign") if prior_campaign else None})
+            for start, result in selected:
+                path = Path("attempts") / harness.campaign_attempt_name(start.key)
+                for file in ("started.json", "experiment.json", "artifact_manifest.json", *result.artifacts, "result.json"):
+                    harness._assert_no_symlinks(dest / path / file)
+                    harness._write_private(dest / path / file, harness._read_source(child.directory / path, file))
+        for path in staged:
+            final = path.with_name("campaign")
+            harness._assert_no_symlinks(final)
+            if final.exists():
+                raise RecordIntegrityError("checkpoint destination occupied")
+            path.rename(final)
+            harness._fsync_directory(final.parent)
+        _publish(directory, "prepared.json", {"iteration_id": item.identity, "pins": pins, "campaigns": campaigns,
+                                             "verification": prepared["verification"]})
 
 
 def _measure(result: AttemptResult, directory: Path) -> tuple[int, int, Decimal]:
@@ -1325,7 +1655,7 @@ def _advance_research(root: Path, *, grant: ResearchGrant | None, stop_after: in
                 _require_preflight(root, spec, grant, goal_reading)
                 if evidence.prepared(item) is None:
                     step.phase = "preparation"
-                    _prepare(root, spec, item)
+                    _prepare(root, spec, item, grant)
                     evidence.load(item)
                     if _decision(root, item) is not None:
                         return _status(root, spec, grant, items, evidence, saved=None)
@@ -1433,7 +1763,10 @@ def _status(root: Path, spec: ResearchSpec, grant: ResearchGrant, items: Sequenc
     found = None
     if decisions and decisions[-1] is not None and not (_iteration_root(root, items[-1]) / "precheck.json").exists():
         found = (assessed or {}).get(items[-1].number) or _assess(root, spec, items[-1], evidence)
-    return {"research_id": spec.identity, "state": "held" if hold else "finished" if finished else "ready",
+    progress = {}
+    if spec.checkpoint and items and evidence.prepared(items[0]) is not None:
+        progress["checkpoint"] = spec.checkpoint.progress(account["started"], account["spent"])
+    return {**progress, "research_id": spec.identity, "state": "held" if hold else "finished" if finished else "ready",
         "exit_code": 1 if hold else 0, "hold": hold, "baseline": spec.initial_baseline,
         **({"failed_phase": phase} if durable_fault else {}),
         **({"error": reason} if reason is not None else {}),
@@ -1860,7 +2193,9 @@ def verify_continuation(root: Path, start: object) -> dict[str, object]:
         if not registered or not completed:
             raise RecordIntegrityError("missing native continuation registration or terminal replay receipt")
         return {"continuation_verified": True,
-            "scope": "native one-hypothesis lifecycle only; not live readiness or autonomy between ideas",
+            "scope": ("native continuation of the new segment only" if spec.checkpoint else
+                      "native one-hypothesis lifecycle only; not live readiness or autonomy between ideas"),
+            **({"uninterrupted": False, "checkpoint_sha256": spec.checkpoint.evidence_sha256} if spec.checkpoint else {}),
             "research_id": report["research_id"], "first_turn_id": context["first_turn_id"],
             "continuation_turn_id": registration_turn, "iteration_id": item.identity,
             "start_sha256": sha256_text(canonical_json(start)),

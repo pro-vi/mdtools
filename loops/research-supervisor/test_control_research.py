@@ -58,7 +58,7 @@ def git(*arguments: str, cwd: Path) -> str:
 class Case:
     """One research definition over the synthetic product, with the controller's binding, request and ports around it."""
 
-    def __init__(self, case: dict[str, object], tmp_path: Path) -> None:
+    def __init__(self, case: dict[str, object], tmp_path: Path, *, attempt_limit: int = 50) -> None:
         self.root = Path(os.path.realpath(tmp_path))
         self.source: Path = case["source"]
         for name in ("CHANGELOG.md", "LICENSE"):  # the product allowlist names them, and git archive needs each to exist
@@ -76,7 +76,7 @@ class Case:
                           output_roots=(str(self.output),))
         self.spec = research.ResearchSpec.create(config, consent, self.source, self.incumbent, Path(case["spec"].cargo),
                                                  controller_source_commit=self.incumbent, route="resource")
-        self.grant = research.ResearchGrant(self.spec.identity, "Synthetic test grant; not live authority.", 1, 50, 2)
+        self.grant = research.ResearchGrant(self.spec.identity, "Synthetic test grant; not live authority.", 1, attempt_limit, 2)
         probe = self.root / "probe.txt"
         probe.write_text("probe\n")
         codex = self.root / "codex"
@@ -347,3 +347,113 @@ def test_the_real_port_refuses_a_controller_commit_that_does_not_hold_the_runnin
     refused = control.admit(request, case.brief(), binding=case.binding, ports=case.ports)
     assert refused.reason == "controller_source_mismatch" and refused.detail == ("controller_source_files_differ",), refused
     assert case.store().claims() == [] and not case.output.exists()
+
+
+def test_fresh_admission_continues_the_identical_candidate_after_a_clean_restart(tmp_path: Path, monkeypatch) -> None:
+    """The actual research port, two separate controller claims, no model or native session."""
+    from bench import test_research as tests
+    tests.scale_policy(monkeypatch, tests.SMALL_TASKS, tests.SMALL_REPETITIONS, tests.SMALL_BLOCKS)
+    size = tests.attempts_in(1)
+    monkeypatch.setattr(control, "SCHEDULED_STARTS", size)
+    fixture = tests.execution_double(tests.build_case(tmp_path), monkeypatch)
+    case = Case(fixture, tmp_path, attempt_limit=size)
+    guide = "src/protocol.rs"
+    files = {"files": [{"path": guide, "content_b64": base64.b64encode(b"New guide.\n").decode()}]}
+    brief = replace(case.brief(), allowed_files=(guide,), mechanism="Shorten the command guide.")
+    initial = replace(case.request(), slot=5, brief_sha256=brief.identity)
+    first = control.admit(initial, brief, binding=case.binding, ports=case.ports)
+    assert first.outcome is Outcome.AWAITING_GOAL, first
+    store = case.store()
+    source = store.run(store.claim_for_run(first.run_id))
+    case.preflight(source)
+    original = case.send(source, 1, "submit", files)
+    assert original.accepted
+    for sequence in range(2, 7):
+        step = case.send(source, sequence, "advance", {"goal_reading": case.reading(source)})
+        assert step.accepted and step.detail["started_attempts"] == sequence - 1, step
+    assert len(fixture["counts"]) == 5
+    control.reconcile(binding=case.binding, ports=case.ports, supervisor_restarted=True)
+    assert source.current().outcome is Outcome.STOPPED
+    assert control.close_run(source.id, binding=case.binding, ports=case.ports).accepted
+    assert not case.send(source, 7, "advance", {"goal_reading": case.reading(source)}).accepted
+    parent_close = source.dir / "close.json"
+    before = parent_close.read_bytes()
+    pin = control.PinnedFile(str(parent_close), records.bytes_digest(before))
+    report = research.report_research(case.output)
+    checkpoint = control.closed_checkpoint(source, case.output, report)
+    assert checkpoint.count == 5 and checkpoint.refused_until is None
+    assert checkpoint.candidate == original.detail["candidate"]
+    case.ledger = replace(case.ledger, research_ids=frozenset({source.claim.research_id}))
+    next_brief = replace(brief, repeat_of=(5,), prior_results=(control.PriorResult(5, source.current().scientific),))
+    # Only the controller commit moves. The product, corpus, proposed change and assessment are unchanged.
+    git("commit", "-qm", "controller update", "--allow-empty", cwd=case.source)
+    head = git("rev-parse", "HEAD", cwd=case.source)
+    case.output = case.runs / "remaining"
+    config = replace(case.spec.config, output_root=str(case.output), pin_root=str(case.output / "pins"))
+    consent = replace(case.spec.preparation_consent, output_roots=(str(case.output),))
+    spec = replace(case.spec, config=config, preparation_consent=consent, checkpoint=checkpoint, controller_source_commit=head)
+    grant = replace(case.grant, research_id=spec.identity, approval_quote="Separate authorization for synthetic resumption.")
+    other = replace(initial, slot=2, brief_sha256=next_brief.identity, spec=record_dict(spec), grant=record_dict(grant),
+                    authority=replace(initial.authority, quote="start the independent synthetic segment"))
+    absent = control.admit(other, next_brief, binding=case.binding, ports=case.ports)
+    assert absent.reason == "binding_mismatch" and len(store.claims()) == 1
+    case.binding = replace(case.binding, pinned_files={**case.binding.pinned_files, control.CHECKPOINT_CLOSE: pin})
+    altered = replace(next_brief, mechanism="Change the wording after seeing results.")
+    bad = control.admit(replace(other, brief_sha256=altered.identity), altered, binding=case.binding, ports=case.ports)
+    assert bad.reason == "binding_mismatch" and len(store.claims()) == 1
+    for requested in (None, "0" * 64):
+        with pytest.raises(records.Refused) as error:
+            control._check_ledger(case.binding, replace(case.ledger, requested_checkpoint=requested), store, NOW)
+        assert error.value.reason is Refusal.ACCOUNTING_UNRESOLVED
+    case.ledger = replace(case.ledger, requested_checkpoint=source.id)
+    with pytest.raises(records.Refused) as error:
+        control._check_ledger(replace(case.binding, pinned_files={}), case.ledger, store, NOW)
+    assert error.value.reason is Refusal.ACCOUNTING_UNRESOLVED
+    next_run = control.admit(other, next_brief, binding=case.binding, ports=case.ports)
+    assert next_run.outcome is Outcome.AWAITING_GOAL, next_run
+    active = store.run(store.claim_for_run(next_run.run_id))
+    assert active.id != source.id and active.claim.incumbent == source.claim.incumbent
+    assert (Path(next_run.agent.export) / guide).read_bytes() == b"New guide.\n"
+    case.root = case.root / "another-session"
+    case.root.mkdir()
+    trace = case.preflight(active)
+    wrong = {"files": [{"path": guide, "content_b64": base64.b64encode(b"Changed bytes.\n").decode()}]}
+    assert not case.send(active, 1, "submit", wrong).accepted
+    assert len(fixture["counts"]) == 5
+    correct = case.send(active, 2, "submit", files)
+    assert correct.accepted and correct.detail["candidate"] == checkpoint.candidate, correct
+    for index in range(5):
+        seq = index + 3
+        step = case.send(active, seq, "advance", {"goal_reading": case.reading(active)})
+        assert step.accepted and step.detail["started_attempts"] == 6 + index, step
+        call_id = f"step-{seq}"
+        append_trace(trace, [item("custom_tool_call", name="exec", call_id=call_id, input="advance"),
+                             execution_text(records.json_bytes(step).decode(), call_id)])
+    assert step.detail["finished"] and len(fixture["counts"]) == len(set(fixture["counts"])) == size
+    case.ledger = replace(case.ledger, research_ids=frozenset({active.claim.research_id, source.claim.research_id}))
+    closed = control.close_run(active.id, binding=case.binding, ports=case.ports)
+    assert closed.accepted and closed.detail["terminal"] == "completed", closed
+    assert control.verify_run(active).last.outcome is Outcome.CLOSED
+    assert parent_close.read_bytes() == before and source.current().scientific.label is None
+    proof = research.verify_continuation(case.output, control.preflight_start_of(active))
+    assert proof["uninterrupted"] is False and proof["checkpoint_sha256"] == checkpoint.evidence_sha256
+    report = research.report_research(case.output)
+    assert report["checkpoint"]["new_attempts"] == 5
+    # Slot numbers are not chronological. A later request must not fork the original prefix.
+    another = replace(next_brief, repeat_of=(2, 5), prior_results=(control.PriorResult(2, active.current().scientific),
+                                                                *next_brief.prior_results))
+    with pytest.raises(records.RecordIntegrityError, match="superseded"):
+        control.checkpoint_for(case.binding, another, spec, NOW)
+    import qualify
+    last, origin = qualify._figures(None, control.last_advance(active))
+    assert origin == "last_advance_result" and "checkpoint" not in last
+    assert qualify._checkpoint_progress(other.spec, last) == report["checkpoint"]
+    first_step = active.load("advance/0003-result.json")
+    partial = qualify._checkpoint_progress(other.spec, first_step)
+    assert partial["new_attempts"] == 1
+    assert Decimal(partial["new_spent_usd"]) + Decimal(checkpoint.spent_usd) == Decimal(first_step["spent_api_equivalent_usd"])
+    assert qualify._checkpoint_progress(other.spec, {"started_attempts": 0}) is None
+    with pytest.raises(records.RecordIntegrityError, match="exceeds cumulative"):
+        qualify._checkpoint_progress(other.spec, {**first_step, "spent_api_equivalent_usd": "0"})
+    with pytest.raises(records.RecordIntegrityError, match="disagrees"):
+        qualify._checkpoint_progress(other.spec, {**first_step, "checkpoint": report["checkpoint"]})

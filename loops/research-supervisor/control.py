@@ -520,6 +520,7 @@ class EnvelopeLedger:
     settlements_sha256: str | None
     ledger_sha256: str
     observed_at: float
+    requested_checkpoint: str | None = None
 
 
 def _amount(value: object) -> Decimal | None:
@@ -542,7 +543,8 @@ def ledger_from_replay(raw: object) -> EnvelopeLedger:
             remaining_usd=_amount(raw["remaining_api_equivalent_usd"]), next_run_max_usd=_amount(raw["next_run_max_api_equivalent_usd"]),
             unresolved_reservation_usd=_amount(raw["unresolved_reservation_api_equivalent_usd"]) or Decimal(0), research_ids=ids,
             settlements_sha256=sha256_text(canonical_json(settlements)) if settlements else None,
-            ledger_sha256=sha256_text(canonical_json(raw)), observed_at=datetime.fromisoformat(raw["replayed_at"]).timestamp())
+            ledger_sha256=sha256_text(canonical_json(raw)), observed_at=datetime.fromisoformat(raw["replayed_at"]).timestamp(),
+            requested_checkpoint=optional(lambda value: hex_digest(value, "checkpoint run"))(raw.get("requested_checkpoint")))
     except (KeyError, TypeError, ValueError, ArithmeticError, AttributeError) as error:
         raise RecordIntegrityError("replay fields are missing or malformed") from error
 
@@ -938,6 +940,9 @@ def observe_identities(binding: Binding, records: RunRecords, ports: Ports, work
         raise Refused(Refusal.INVENTORY_UNAVAILABLE, [error.reason_code]) from None
     identities = {"binding": binding.identity, "policy": binding.policy_sha256, "inventory": configuration.digest,
                   "incumbent_tree": _checkout_tree(binding.repository), "route": records.route}
+    if CHECKPOINT_CLOSE in binding.pinned_files:
+        identities["controller_tree"] = identities["incumbent_tree"]
+        identities["incumbent_tree"] = _git(binding.repository, "rev-parse", "--verify", records.baseline + "^{tree}").decode().strip()
     for name, pin in sorted(binding.pinned_files.items()):
         identities["file." + name] = file_digest(Path(pin.path))
     identities.update({"research." + name: value for name, value in ports.research.current(records).items()})
@@ -949,10 +954,15 @@ def changed_identities(frozen: Mapping[str, str], fresh: Mapping[str, str]) -> l
     return sorted(name for name in {*frozen, *fresh} if frozen.get(name) != fresh.get(name))
 
 
-def source_faults(binding: Binding, incumbent: str) -> list[str]:
-    """Why the checkout is not exactly the incumbent: a different HEAD, or foreign product or corpus edits."""
+def source_faults(binding: Binding, incumbent: str, *, controller: str | None = None) -> list[str]:
+    """Recovery can use a later controller commit only with the original product and corpus."""
     faults = []
-    if _git(binding.repository, "rev-parse", "--verify", "HEAD^{commit}").decode().strip() != incumbent:
+    expected = incumbent
+    if CHECKPOINT_CLOSE in binding.pinned_files and controller is not None:
+        expected = controller
+        if _git(binding.repository, "diff", "--name-only", "-z", incumbent, controller, "--", *PROTECTED_PRODUCT_PATHS):
+            faults.append("checkpoint_product")
+    if _git(binding.repository, "rev-parse", "--verify", "HEAD^{commit}").decode().strip() != expected:
         faults.append("head")
     if _git(binding.repository, "diff", "--name-only", "-z", "HEAD", "--", *PROTECTED_PRODUCT_PATHS):
         faults.append("tracked_changes")
@@ -1016,6 +1026,12 @@ def _check_ledger(binding: Binding, ledger: EnvelopeLedger, store: Store, now: f
     if (ledger.envelope_id != binding.envelope_id or ledger.state != "accounted" or not ledger.budget_accounted or
             ledger.faults or ledger.unresolved_reservation_usd != 0):
         raise Refused(Refusal.ACCOUNTING_UNRESOLVED, ledger.faults)
+    pin = binding.pinned_files.get(CHECKPOINT_CLOSE)
+    if ledger.requested_checkpoint is not None or pin is not None:
+        source = store.claim_for_run(ledger.requested_checkpoint) if ledger.requested_checkpoint else None
+        if (source is None or pin is None or pin.path != str(store.run(source).dir / "close.json") or
+                file_digest(Path(pin.path)) != pin.sha256):
+            raise Refused(Refusal.ACCOUNTING_UNRESOLVED, ["checkpoint_scope"])
     if not ledger.usage_known and (ledger.settlements_sha256 is None or
                                    ledger.settlements_sha256 != binding.accepted_settlements_sha256):
         raise Refused(Refusal.SETTLEMENT_UNACCEPTED)
@@ -1074,6 +1090,114 @@ def check_registry(brief: Brief, store: Store) -> None:
         latest = store.run(claim).current() if claim else None
         if latest is None or latest.outcome is not Outcome.CLOSED or latest.scientific != prior.scientific:
             raise Refused(Refusal.PRIOR_RESULTS_MISMATCH, [f"slot:{prior.slot}"])
+
+
+CHECKPOINT_CLOSE = "checkpoint_close"
+
+
+def closed_checkpoint(run: Run, root: Path, report: Record) -> research.ResearchCheckpoint:
+    """Bind the replayed comparison to one closed, stopped study claim and its ordered controller advances."""
+    chain = verify_run(run)
+    claim = run.claim
+    closing = CloseRecord.from_dict(run.load("close.json"))
+    submitted = run.submission()
+    if (chain.last is None or chain.last.outcome is not Outcome.CLOSED or closing.terminal != "stopped" or
+            closing.review_hold or closing.owned_survivors or closing.operational.ownership != "clean" or
+            not closing.incumbent.kept or closing.incumbent.commit != claim.incumbent or
+            closing.incumbent.tree != claim.incumbent_tree or closing.inventory.get("ok") is not True or
+            closing.scope.within_allowed is not True or closing.scope.text_exact is False or
+            closing.rollout is None or closing.diff is None or closing.continuation.preflight_sha256 is None or
+            submitted is None or submitted.candidate != closing.scope.candidate or not registered(run) or not preflighted(run)):
+        raise RecordIntegrityError("checkpoint source is not a clean stopped comparison")
+    spec = research.load_research(root)
+    if (spec.identity != claim.research_id or spec.initial_baseline != claim.incumbent or spec.route != claim.route or
+            spec.policy_sha256 != claim.policy_sha256 or research._audit_grant(root).identity != claim.grant_id or
+            report.get("research_id") != claim.research_id or report.get("candidate") != submitted.candidate or
+            report.get("baseline") != claim.incumbent or report.get("decisions") != [] or report.get("iterations") != 1 or
+            report.get("state") != "held" or report.get("usage_known", True) is not True or
+            report.get("cleanup_fault") is not None or report.get("error") is not None or
+            report.get("consecutive_warmup_faults") != 0 or Decimal(report["reserved_api_equivalent_usd"]) != 0):
+        raise RecordIntegrityError("checkpoint source report disagrees with its claim")
+    if (file_digest(run.dir / PREFLIGHT_FILE) != closing.continuation.preflight_sha256 or
+            run.load(PREFLIGHT_FILE) != research.read_record(root, PREFLIGHT_FILE) or
+            run.load(PREFLIGHT_START_FILE) != research.read_record(root, PREFLIGHT_START_FILE)):
+        raise RecordIntegrityError("checkpoint preflight evidence changed")
+    mark = research.inspect_checkpoint(root)
+    refused = mark.refused_until is not None
+    count = mark.count + int(refused)
+    reason = closing.operational.reason
+    if (mark.candidate != submitted.candidate or mark.research_id != claim.research_id or
+            run.load(REGISTERED_FILE) != {"candidate": mark.candidate} or
+            research._iterations(root, spec)[0].hypothesis != brief_of(run).mechanism or
+            report["started_attempts"] != count or report["completed_attempts"] != count or
+            Decimal(report["spent_api_equivalent_usd"]) != Decimal(mark.spent_usd) or
+            (refused and (reason != "hold:receipt_integrity" or report["hold"] != "receipt_integrity")) or
+            (not refused and (reason not in ("supervisor_restart", "advance_interrupted") or report["hold"] != "operator_stop"))):
+        raise RecordIntegrityError("checkpoint stop has an unresolved cause")
+    prior_count = spec.checkpoint.count if spec.checkpoint else 0
+    stamps = [entry.evidence_sha256 for entry in chain.records
+              if entry.outcome is Outcome.ACTIVE and entry.operational.phase is usage.Phase.EVALUATION]
+    begun, ended = advance_steps(run)
+    if (len(stamps) != len(ended) or len(ended) != mark.count - prior_count or
+            not ended <= begun or len(begun - ended) != int(refused) or
+            (refused and begun - ended != {max(begun)})):
+        raise RecordIntegrityError("checkpoint has an uncertain controller advance")
+    for offset, key in enumerate(sorted(ended)):
+        path = run.dir / "advance" / f"{key}-result.json"
+        stored = run.load(f"advance/{key}-result.json")
+        expected = prior_count + offset + 1
+        if run.load(f"advance/{key}-started.json") != {"sequence": int(key)}:
+            raise RecordIntegrityError("checkpoint advance start changed")
+        if (file_digest(path) != stamps[offset] or stored.get("hold") != "operator_stop" or
+                stored.get("started_attempts") != expected or stored.get("completed_attempts") != expected):
+            raise RecordIntegrityError("checkpoint advance evidence changed")
+    if refused:
+        # A held child prints its report before the supervisor records the stop. It has no ordinary result publication.
+        last_output = run.dir / "advance" / f"{max(begun)}.out"
+        if (last_output.is_symlink() or run.load(f"advance/{max(begun)}-started.json") != {"sequence": int(max(begun))}):
+            raise RecordIntegrityError("checkpoint refusal advance changed")
+        raw = _read_advance(last_output)
+        if raw is None or any(raw.get(k) != report.get(k) for k in
+                             ("state", "hold", "iterations", "started_attempts", "completed_attempts", "spent_api_equivalent_usd")):
+            raise RecordIntegrityError("checkpoint refusal has no matching terminal advance")
+    return mark
+
+
+def checkpoint_for(binding: Binding, brief: Brief, spec: research.ResearchSpec, now: float) -> research.ResearchCheckpoint | None:
+    """Resolve a pinned close from this study. Only its last unconsumed prefix can continue."""
+    pin = binding.pinned_files.get(CHECKPOINT_CLOSE)
+    if pin is None:
+        return None
+    from bench.research_replay import replay_research
+    store = Store(binding.state_root)
+    claims = store.claims()
+    matches = [claim for claim in claims if str(store.run(claim).dir / "close.json") == pin.path]
+    if len(matches) != 1:
+        raise RecordIntegrityError("no unique checkpoint source")
+    source = store.run(matches[0])
+    # A slot number identifies a claim but does not order admissions. Even a stopped successor consumes this prefix.
+    if any(source.claim.slot in claim.repeat_of for claim in claims):
+        raise RecordIntegrityError("checkpoint already superseded by a later claim")
+    close = source.dir / "close.json"
+    if (file_digest(close) != pin.sha256 or source.claim.study_id != binding.study_id or
+            source.claim.incumbent != spec.initial_baseline or source.claim.slot not in brief.repeat_of):
+        raise RecordIntegrityError("checkpoint does not name the latest matching claim")
+    original = brief_of(source)
+    if (replace(brief, prior_results=original.prior_results, repeat_of=original.repeat_of) != original or
+            not set(original.prior_results) <= set(brief.prior_results)):
+        raise RecordIntegrityError("checkpoint brief changed")
+    check_registry(brief, store)
+    prior = research.ResearchSpec.from_dict(source.load("spec.json"))
+    root = Path(prior.config.output_root)
+    if root.parent != binding.runs_root or prior.product_root != str(binding.repository):
+        raise RecordIntegrityError("checkpoint source is outside the study")
+    mark = closed_checkpoint(source, root, replay_research(root))
+    research._check_source(replace(spec, checkpoint=mark), prior)
+    if mark.refused_until is not None and now < mark.refused_until:
+        raise Refused(Refusal.QUOTA_UNAVAILABLE, ["checkpoint_reset"])
+    if Decimal(mark.spent_usd) + Decimal(str(spec.config.attempt_usd)) > Decimal(str(spec.config.campaign_usd)):
+        raise Refused(Refusal.ALLOCATION_MISMATCH, ["checkpoint_budget"])
+    return mark
 
 
 def check_prior_runs(store: Store) -> None:
@@ -1300,6 +1424,13 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
         raise Refused(Refusal.BINDING_MISMATCH, ["spec_policy"])
     if records.product_root != binding.repository or records.baseline != request.incumbent:
         raise Refused(Refusal.SOURCE_MISMATCH, ["spec_source"])
+    mark = getattr(records.spec, "checkpoint", None)
+    if mark is not None or CHECKPOINT_CLOSE in binding.pinned_files:
+        try:
+            if mark is None or mark != checkpoint_for(binding, brief, records.spec, now) or request.authority.kind != "explicit":
+                raise RecordIntegrityError("unbound checkpoint")
+        except (*UNAVAILABLE, AttributeError, ArithmeticError):
+            raise Refused(Refusal.BINDING_MISMATCH, ["checkpoint"]) from None
     if records.output_root.parent != binding.runs_root:
         raise Refused(Refusal.ROOT_OUTSIDE_RUNS)  # the lock and survivor scans of later admissions would not see it
     used = any(claim.research_id == records.research_id or claim.grant_id == records.grant_id for claim in store.claims())
@@ -1312,7 +1443,7 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
     wrong += [name for name, value in frozen.items() if name.startswith("component.") and value == ABSENT]
     if wrong:
         raise Refused(Refusal.IDENTITY_CHANGED, wrong)
-    faults = source_faults(binding, request.incumbent)
+    faults = source_faults(binding, request.incumbent, controller=records.controller_source_commit)
     if faults:
         raise Refused(Refusal.SOURCE_MISMATCH, faults)
     if brief.text_only is not None:
@@ -1336,7 +1467,7 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
     where = agent_paths(work)
     objective_for("0" * 64, records.research_id, request.slot, brief.identity, Path(where.brief_view), Path(where.export))
     try:
-        export, scratch, _, manifest, config = build_run_agent(binding, brief, request.incumbent, work,
+        export, scratch, _, manifest, config = build_run_agent(binding, brief, mark.candidate if mark else request.incumbent, work,
                                                                profile=containment.run_profile_name(request.identity))
         plan = ports.prepare_launch(work, config, export)
         # The probe runs against the bound Codex home with the override vector the session will use, so it sees the layers and the
@@ -1357,7 +1488,7 @@ def _precheck(request: AdmissionRequest, brief: Brief, binding: Binding, ports: 
     moved = [name for name in changed_identities(frozen, observation.identities) if name != "inventory"]
     if moved:
         raise Refused(Refusal.IDENTITY_CHANGED, moved)
-    faults = source_faults(binding, request.incumbent)
+    faults = source_faults(binding, request.incumbent, controller=records.controller_source_commit)
     if faults:
         raise Refused(Refusal.SOURCE_MISMATCH, faults)
     frozen = observation.identities
@@ -1512,13 +1643,14 @@ def check_goal_reading(reading: object, run: Run, binding: Binding) -> Record:
 def _recheck(run: Run, binding: Binding, ports: Ports, chain: Chain) -> None:
     """Fresh identities against the frozen ones, and the checkout against the incumbent: any difference ends the run and nothing
     spawns. The checkout's tree is read from git now, and a changed inventory names the entries that changed."""
-    observation = observe_identities(binding, records_of(run, ports), ports, work_directory(binding, run.claim.request_sha256))
+    records = records_of(run, ports)
+    observation = observe_identities(binding, records, ports, work_directory(binding, run.claim.request_sha256))
     changed = changed_identities(run.load("identities.json"), observation.identities)
     if "inventory" in changed:
         change = compare_inventories(stored_inventory(run), observation.inventory)
         entries = [f"inventory:{label}" for label in (*change.changed, *change.appeared, *change.disappeared, *change.unmatched)]
         changed = sorted({*(name for name in changed if name != "inventory"), *(entries or ["inventory"])})
-    changed += [f"source.{fault}" for fault in source_faults(binding, run.claim.incumbent)]
+    changed += [f"source.{fault}" for fault in source_faults(binding, run.claim.incumbent, controller=records.controller_source_commit)]
     if changed:
         finish_stop(run, ports, reason="identity_changed", sequence=0, chain=chain)
         raise Refused(Refusal.IDENTITY_CHANGED, changed)
@@ -1797,8 +1929,18 @@ def _submit(run: Run, request: EndpointRequest, binding: Binding, ports: Ports, 
             return _ok(run, request, candidate=saved.candidate, replayed=True)
         raise Refused(Refusal.SUBMISSION_EXISTS)
     records = records_of(run, ports)
-    candidate = import_candidate(binding.repository, run.claim.incumbent, files, when=run.claim.admitted_at,
-                                 reference=slot_reference(run.claim), check=lambda commit: ports.research.scope_fault(records, commit))
+    mark = getattr(records.spec, "checkpoint", None)
+    if mark:
+        candidate = mark.candidate
+        changed = _diff_facts(binding.repository, run.claim.incumbent, candidate)[1]
+        if (not changed or set(changed) != set(files) or
+                any(_blob(binding.repository, candidate, path) != files[path] for path in changed) or
+                ports.research.scope_fault(records, candidate) is not None):
+            raise Refused(Refusal.SUBMISSION_INVALID, ["checkpoint"])
+        pin_reference(binding.repository, slot_reference(run.claim), candidate, Refusal.SUBMISSION_EXISTS)
+    else:
+        candidate = import_candidate(binding.repository, run.claim.incumbent, files, when=run.claim.admitted_at,
+                                     reference=slot_reference(run.claim), check=lambda commit: ports.research.scope_fault(records, commit))
     run.publish("submission.json", Submission(candidate, digests))
     return _ok(run, request, candidate=candidate, paths=sorted(files))
 
@@ -2221,7 +2363,7 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports, *, pre
     failed: list[str] = []
     unfit: list[str] = []  # blocks a completed close only; a stopped run keeps it as evidence
     # The incumbent and unrelated edits stay: nothing here writes the work tree, index or HEAD.
-    faults = source_faults(binding, claim.incumbent)
+    faults = source_faults(binding, claim.incumbent, controller=records.controller_source_commit)
     head_tree = _git(binding.repository, "rev-parse", "--verify", claim.incumbent + "^{tree}").decode().strip()
     try:
         owned = {*run.owned(), *(_registry_identities(records.output_root) if records.output_root.is_dir() else ())}
@@ -2285,6 +2427,9 @@ def _close_record(run: Run, chain: Chain, binding: Binding, ports: Ports, *, pre
         raise Refused(Refusal.CLOSE_INCOMPLETE, ["rollout"])
     review = bool(scan and scan.flagged) or not changes["ok"]
     label = report["decisions"][-1]["verdict"] if not stopped and not review else None
+    if label == "nominated" and CHECKPOINT_CLOSE in binding.pinned_files:
+        # The report keeps the measured result. No single native proof covers the whole comparison.
+        label = None
     started = latest.operational.ended_at
     ended = prepared.operational.ended_at if prepared else max(started, ports.clock())
     return CloseRecord(
@@ -2344,6 +2489,12 @@ def _valid_closure_faults(claim: Claim, records: RunRecords, report: Record | No
         failed.append("route")
     if proof.get("continuation_verified") is not True or proof.get("research_id") != claim.research_id:
         failed.append("continuation")
+    mark = getattr(records.spec, "checkpoint", None)
+    if mark and (not isinstance(report.get("checkpoint"), dict) or report["checkpoint"].get("uninterrupted") is not False
+                 or report["checkpoint"].get("evidence_sha256") != mark.evidence_sha256 or
+                 report.get("started_attempts") != SCHEDULED_STARTS or proof.get("uninterrupted") is not False or
+                 proof.get("checkpoint_sha256") != mark.evidence_sha256 or mark.research_id not in ledger.research_ids):
+        failed.append("checkpoint")
     if claim.research_id not in ledger.research_ids:
         failed.append("accounting")
     return failed
