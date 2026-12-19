@@ -55,7 +55,7 @@ from records import (
     decline, digest, end_owned_work, finish_stop, hex_digest, integer, is_live, json_bytes, jsonable, load, lock_held, lock_or_none,
     make, nested, optional, private_directory, process_holder, read_checked, request_stop, sequence, settle, stop as stop_request, stop_owned, text, write_once)
 
-VERBS = ("submit", "advance", "stop")
+VERBS = ("submit", "register", "advance", "stop")
 
 # The vocabulary is frozen: a brief outside it is refused, never matched by synonym. Measurements are named by research. The
 # four classes and the four surfaces cover the hypotheses studied so far, listed in matching order but keyed as independent
@@ -583,6 +583,7 @@ class RunRecords:
     max_usd: Decimal
     max_attempts: int
     expected: Mapping[str, str]
+    live: bool
     spec: object
     grant: object
 
@@ -622,7 +623,7 @@ class BenchResearch:
             product_root=Path(parsed.product_root), baseline=parsed.initial_baseline,
             controller_source_commit=parsed.controller_source_commit, corpus_commit=parsed.preparation_consent.source_commit,
             max_usd=Decimal(str(allowance.max_usd)), max_attempts=allowance.max_attempts,
-            expected=research.frozen_identities(parsed), spec=parsed, grant=allowance)
+            expected=research.frozen_identities(parsed), live=parsed.live, spec=parsed, grant=allowance)
 
     def current(self, records: RunRecords) -> Mapping[str, str]:
         return research.current_identities(records.spec)
@@ -1771,10 +1772,10 @@ def decode_request(raw: object) -> EndpointRequest:
             raise RecordIntegrityError("submission is too large")
         payload = {"files": [{"path": path, "content_b64": base64.b64encode(content).decode()}
                              for path, content in sorted(decoded.items())]}
-    elif verb == "advance":
-        payload = _fields(payload, {"goal_reading"}, "advance payload")
+    elif verb in ("register", "advance"):
+        payload = _fields(payload, {"goal_reading"}, f"{verb} payload")
         if type(payload["goal_reading"]) is not dict or len(canonical_json(payload["goal_reading"])) > MAX_GOAL_READING_CHARACTERS:
-            raise RecordIntegrityError("advance needs a bounded Goal reading")
+            raise RecordIntegrityError(f"{verb} needs a bounded Goal reading")
     else:
         payload = _fields(payload, {"reason"}, "stop payload")
         choice(payload["reason"], STOP_REASONS, "stop reason")
@@ -1808,7 +1809,7 @@ SESSION_BINDING_FILE = "session-binding.json"
 
 
 def registered(run: Run) -> bool:
-    """Whether an advance has registered the run's proposal."""
+    """Whether the controller saved a registration for the run's proposal."""
     return run.exists(REGISTERED_FILE)
 
 
@@ -2005,9 +2006,9 @@ def _hold_reason(hold: object) -> str:
 def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports, chain: Chain) -> Response:
     """One controlled step: at most one attempt spawn, and no spawn without a fresh identity check.
 
-    Stages: validate the request (a refusal leaves the chain alone); stamp the end of implementation and the start of
-    evaluation; register the proposal once; recheck identities; spawn the research controller for one attempt and watch it for
-    a latched stop; read its one JSON line. Everything from the request to the result is the evaluation phase.
+    Registration returns before the product checks. For a live run the relay must collect the receipt in the same automatic
+    turn and confirm it before forwarding an advance. An advance covers at most one trial and rechecks identities before
+    starting its child. The controller watches for a latched stop until that child returns.
 
     The response shows the run agent the two receipts the native proof reads, each once and verbatim: research's registration
     receipt in the call that registered the proposal, and a compact terminal receipt (a digest of the replayed report and
@@ -2020,6 +2021,18 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
     if submission is None:
         raise Refused(Refusal.SUBMISSION_REQUIRED)
     reading = check_goal_reading(request.payload["goal_reading"], run, binding)
+    if request.verb == "register":
+        if registered(run):
+            raise Refused(Refusal.NOT_IN_STATE, ["already_registered"])
+        _recheck(run, binding, ports, chain)
+        if run.stop_requested():
+            raise Refused(Refusal.RUN_STOPPED)
+        run.publish(f"goal-readings/{request.sequence:04d}.json", reading)
+        receipt = _register_submission(run, ports, records_of(run, ports), submission, reading)
+        if receipt.get("created") is not True or run.stop_requested():
+            finish_stop(run, ports, reason="receipt_invalid", sequence=0, chain=chain)
+            raise Refused(Refusal.RUN_STOPPED)
+        return _ok(run, request, finished=False, **{research.REGISTRATION: receipt})
     implementation = run.append(chain, Outcome.ACTIVE, evidence=bytes_digest((run.dir / "submission.json").read_bytes()),
                                 phase=usage.Phase.IMPLEMENTATION, at=ports.clock())
     try:
@@ -2034,6 +2047,14 @@ def _advance(run: Run, request: EndpointRequest, binding: Binding, ports: Ports,
                completed_attempts=result.get("completed_attempts"), **receipts)
 
 
+def _register_submission(run: Run, ports: Ports, records: RunRecords, submission: Submission, reading: Record) -> Record:
+    receipt = ports.research.register(
+        records, {"baseline": run.claim.incumbent, "candidate": submission.candidate, "hypothesis": brief_of(run).mechanism},
+        goal_reading=reading)
+    run.publish(REGISTERED_FILE, {"candidate": submission.candidate})
+    return receipt
+
+
 def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports, chain: Chain, submission: Submission,
               reading: Record) -> tuple[str, dict[str, object], dict[str, Record]]:
     """The evaluation step of an advance: returns the digest of the saved result, the result and the receipts to show."""
@@ -2042,10 +2063,10 @@ def _evaluate(run: Run, request: EndpointRequest, binding: Binding, ports: Ports
     run.publish(f"goal-readings/{sequence_number:04d}.json", reading)
     receipts: dict[str, Record] = {}
     if not registered(run):
-        receipts[research.REGISTRATION] = ports.research.register(
-            records, {"baseline": run.claim.incumbent, "candidate": submission.candidate, "hypothesis": brief_of(run).mechanism},
-            goal_reading=reading)
-        run.publish(REGISTERED_FILE, {"candidate": submission.candidate})
+        # An offline campaign can register and execute together. A paid trial needs the earlier round trip.
+        if records.live:
+            raise Refused(Refusal.NOT_IN_STATE, ["register_first"])
+        receipts[research.REGISTRATION] = _register_submission(run, ports, records, submission, reading)
     # Check again just before starting the child, after argument construction and file creation.
     if run.stop_requested():
         raise Refused(Refusal.RUN_STOPPED)

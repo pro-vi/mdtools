@@ -10,7 +10,7 @@ The agent writes a request into its inbox and reads the answer from a directory 
 module: the inbox is read through one directory descriptor, each entry opened without following a link, accepted only as a
 regular single-link file of bounded size, copied once and judged from that copy. A request names itself ``NNNN-<16 hex>`` with
 the digest of its bytes, so a different request at a used number is a conflict that cannot be mistaken for the first, and its
-reply carries the same name. The seven verbs map onto ``control`` calls, except ``qualify_session``, which reaches no controller;
+reply carries the same name. The client verbs map onto ``control`` calls, except ``qualify_session``, which reaches no controller;
 and no field of a request becomes an argument, an environment, a destination or a sequence of the controller.
 
 Delivery is once, to the client invocation whose request the relay processed. Every request carries a random ``invocation`` the
@@ -23,7 +23,7 @@ whose native turn had ended, or could not be read to be the active one, before t
 response stays in the private journal. A lost
 registration receipt leaves the native proof unreachable, and the relay stops the run instead of paying for the rest of it; so does
 a registration the controller made and never showed, and so does one that the rollout does not show in the form the proof reads
-before any later step that spends, a batch or another ``advance``.
+before the first live advance or any later batch.
 
 Before a submission or an evaluation, the session is qualified by one closed request that spawns nothing in research. The client
 runs a fixed list of operations in the agent's real sandbox and reports how each ended; the relay checks the effects of every one,
@@ -69,14 +69,14 @@ from bench.trial_records import RecordIntegrityError, decode_record_json
 from records import (OPEN_OUTCOMES, NotRegularFile, Refusal, Refused, Response, Store, UNAVAILABLE, assert_no_symlinks, bytes_digest,
                      decline, digest, json_bytes, jsonable, open_regular, replace_file, request_stop, write_once)
 
-VERBS = ("preflight_start", "preflight_finish", "qualify_session", "submit", "advance", "finish_evaluation", "stop")
+VERBS = ("preflight_start", "preflight_finish", "qualify_session", "submit", "register", "advance", "finish_evaluation", "stop")
 # The controller verb whose payload shape each request verb has. The shapes are the controller's own, so ``control.decode_request``
 # checks them and they are not described a second time here. ``qualify_session`` is the relay's own and reaches no controller.
 PAYLOAD_AS = {"preflight_start": "advance", "preflight_finish": "advance", "advance": "advance", "finish_evaluation": "advance",
-              "submit": "submit", "stop": "stop"}
+              "submit": "submit", "register": "register", "stop": "stop"}
 RESPONSE_VERB = {"preflight_start": "preflight-start", "preflight_finish": "preflight-finish", "qualify_session": "qualify-session",
-                 "submit": "submit", "advance": "advance", "finish_evaluation": "advance", "stop": "stop"}
-SPENDING_VERBS = ("submit", "advance", "finish_evaluation")  # none is taken before the session is qualified
+                 "submit": "submit", "register": "register", "advance": "advance", "finish_evaluation": "advance", "stop": "stop"}
+SPENDING_VERBS = ("submit", "register", "advance", "finish_evaluation")  # none is taken before the session is qualified
 REQUEST_NAME = re.compile(r"(\d{4})-([0-9a-f]{16})\.request\.json")
 ACK_NAME = re.compile(r"(\d{4}-[0-9a-f]{16})\.ack")
 INVOCATION = re.compile(r"[0-9a-f]{16}")
@@ -247,7 +247,7 @@ class Relay:
         self.holders: dict[int, str] = {}  # transport number -> the request that holds it
         self.pending: dict[str, tuple[float, Response]] = {}  # replies that hold a receipt and wait for their client: deadline, response
         self.contended: set[str] = set()  # names asked for again while their request was running
-        self.origins: dict[str, str] = {}  # advance request -> the native turn it was taken in
+        self.origins: dict[str, str] = {}  # receipt request -> its originating automatic turn
         self.registration: Mapping[str, object] | None = None  # the registration receipt a reply showed, for the proof's parser to find
         self.registration_confirmed = False  # the rollout showed it in the form the proof reads, before a later spend
         self.qualification: Mapping[str, object] | None = None  # the receipt the qualification answer carries, once its checks passed
@@ -457,6 +457,9 @@ class Relay:
         except Invalid as error:
             return self._answer(key, self._decline(error.reason, error.detail, self._verb_of(body), sequence))
         self._journal(f"{key}.request", body)
+        # The client acknowledges only after printing the receipt. A new request cannot replace that acknowledgement.
+        if job.verb in ("advance", "finish_evaluation") and any(reply.verb == "register" for _, reply in self.pending.values()):
+            return self._answer(key, self._decline(Refusal.NOT_IN_STATE, ["registration_pending"], job.verb, sequence))
         if job.verb != "stop" and self.busy is not None:
             return self._answer(key, self._decline(Refusal.RUN_BUSY, [], job.verb, sequence))
         self._journal(f"{key}.intent.json", {"sequence": sequence, "verb": job.verb, "request_sha256": job.sha256})
@@ -549,7 +552,7 @@ class Relay:
             self._stop_run("advance_interrupted", job.sequence)
             response = self._decline(Refusal.RUN_STOPPED, ["dispatch_interrupted"], job.verb, job.sequence)
         self._answer(job.key, response)
-        if job.verb in ("advance", "finish_evaluation") and self.registration is None and control.registered(self.run):
+        if job.verb in ("register", "advance", "finish_evaluation") and self.registration is None and control.registered(self.run):
             # The controller registered the proposal and no reply ever showed its receipt (a check or a spawn failed after the
             # registration was saved): the proof cannot be earned, and nothing else would stop the run before it spent.
             self._journal(f"{job.key}.unshown.json", {"reason": "registration_never_shown", "receipts": [research.REGISTRATION]})
@@ -573,7 +576,7 @@ class Relay:
             return self._decline(Refusal.CHECK_UNAVAILABLE, [], job.verb, job.sequence)
 
     def _dispatch(self, job: Job) -> Response:
-        if job.verb in ("preflight_start", "preflight_finish", "advance", "finish_evaluation"):
+        if job.verb in ("preflight_start", "preflight_finish", "register", "advance", "finish_evaluation"):
             # The reading is the agent's to supply, the thread is not: it is the one this relay was launched with.
             goal = job.payload["goal_reading"].get("goal")
             if type(goal) is not dict or goal.get("threadId") != self.thread_id:
@@ -588,11 +591,13 @@ class Relay:
                                             ports=self.ports)
         if job.verb == "submit":
             return self._call("submit", job.payload)
-        if job.verb == "advance":
-            self.origins[job.key] = self._turn(job)
-            if control.registered(self.run) and not self.run.stop_requested():  # the registering advance is the one that needs none
+        if job.verb in ("register", "advance"):
+            turn = self._turn(job)
+            if not control.registered(self.run):
+                self.origins[job.key] = turn
+            elif job.verb == "advance" and not self.run.stop_requested():
                 self._confirm_registration(job)
-            return self._call("advance", job.payload)
+            return self._call(job.verb, job.payload)
         return self._batch(job)
 
     def _call(self, verb: str, payload: Mapping[str, object]) -> Response:
@@ -736,9 +741,8 @@ class Relay:
         self.qualified = True
 
     def _confirm_registration(self, job: Job) -> None:
-        """Before any step that spends after the registering advance, a later ``advance`` as much as a batch: the registration
-        receipt was shown in the rollout in the form the proof reads (the output of an ``exec`` call, not a bare ``wait``).
-        Otherwise the proof cannot be earned and the step would spend for nothing."""
+        """The native proof needs the registration receipt in the output of an exec call. Check that evidence before
+        forwarding the first live advance or a batch. Client delivery alone cannot establish what the agent saw."""
         if self.registration_confirmed:
             return
         self._require_shown(job, lambda: self.registration is not None and self._receipt_shown(research.REGISTRATION, self.registration),

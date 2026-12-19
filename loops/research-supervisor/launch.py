@@ -965,6 +965,7 @@ The relay client
     {run} preflight_start --reading <file>
     {run} preflight_finish --reading <file>
     {run} qualify_session
+    {run} register --reading <file>
     {run} advance --reading <file>
     {run} finish_evaluation --reading <file>
     {run} submit --root {export} <repository-relative file>...
@@ -994,6 +995,7 @@ Order of work
   3. Send qualify_session once. It runs a fixed list of operations in your sandbox and answers about half a minute later, so its answer arrives after the first `exec` call has returned with a session_id: start and collect it as step 3 of "How to run the client" says. The controller refuses everything that follows, and stops the run, unless the first `exec` call had exactly that start source and showed the client still running, and a later `exec` call had exactly the step 2 source for that same session_id and printed the answer.
   4. {work}
   5. {submit}
+     Then send register once with a fresh reading. Collect its registration receipt through exec in this same automatic turn. Do not start product checks or trials until you have this receipt.
   6. Send advance once, with a fresh reading.
   7. While finished is false, send finish_evaluation with a fresh reading.
   8. When finished is true, send nothing more and end your work.

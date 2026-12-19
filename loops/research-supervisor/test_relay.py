@@ -254,7 +254,7 @@ def started(world: World, **kwargs) -> tuple[Rig, str]:
 
 
 def advanced(world: World, *, show: bool = True, **kwargs) -> tuple[Rig, str, dict]:
-    """A run whose first advance has registered the proposal, as the agent's first request does. The agent collected the answer
+    """An offline run whose first advance registers the proposal. The agent collected the answer
     through ``exec``, so the rollout shows the registration receipt (``show``)."""
     rig, candidate = started(world, **kwargs)
     first = rig.say("advance", rig.goal())
@@ -265,7 +265,7 @@ def advanced(world: World, *, show: bool = True, **kwargs) -> tuple[Rig, str, di
 
 
 def prepared(world: World, *, inline: bool = True, attempts: int = 8, **options) -> tuple[Rig, str]:
-    """An advanced run whose advance child is a ``Counting`` one, so a batch has attempts to count."""
+    """An advanced offline run whose advance child is a ``Counting`` one, so a batch has attempts to count."""
     counting = Counting(**options)
     world.spawner = counting
     world.ports = replace(world.ports, popen=counting)
@@ -635,7 +635,7 @@ def test_the_same_request_again_has_one_effect_and_shows_no_receipt(world: World
 def test_a_verb_outside_the_closed_set_reaches_nothing(world: World, monkeypatch) -> None:
     rig = opened(world)
     calls = controller_calls(monkeypatch)
-    for verb in ("close", "admit", "reconcile", "status", "exec", "register", "preflight-start", "ADVANCE"):
+    for verb in ("close", "admit", "reconcile", "status", "exec", "register_proposal", "preflight-start", "ADVANCE"):
         assert rig.say(verb, {})["reason"] == "request_invalid"
     untouched(rig, calls)
 
@@ -2380,3 +2380,156 @@ def test_the_native_turn_port_reads_the_rollout_with_the_proofs_own_observer(pre
     append_trace(trace, [event("user_message", message="continue")])
     with pytest.raises(RecordIntegrityError):
         port.native_turn(records_, start)
+
+
+def collect_registration(rig: Rig) -> dict:
+    key = rig.put("register", rig.goal())
+    answer = rig.answer(key)
+    assert answer["accepted"] and not answer["replayed"] and not answer["detail"]["finished"]
+    assert answer["detail"]["registration"]["created"] is True and "terminal" not in answer["detail"]
+    assert not rig.world.spawner.argvs and control.advance_steps(rig.run) == (set(), set())
+    rig.ack(key)
+    rig.relay.poll()
+    return answer["detail"]["registration"]
+
+
+def test_a_live_run_must_register_before_its_first_advance(world: World, monkeypatch) -> None:
+    rig, _ = started(world)
+    decode = world.research.decode
+    monkeypatch.setattr(world.research, "decode", lambda *args: replace(decode(*args), live=True))
+    refused = rig.say("advance", rig.goal())
+    assert not refused["accepted"] and refused["detail"] == {"detail": ["register_first"]}
+    assert not world.spawner.argvs and not control.registered(rig.run)
+    assert not batch(rig)["accepted"]
+    world.research.show("registration", collect_registration(rig))
+    assert not batch(rig)["accepted"]
+    repeated = rig.say("register", rig.goal())
+    assert not repeated["accepted"] and "registration" not in repeated["detail"]
+    assert not world.spawner.argvs
+    rig.turns.state = ("next-automatic-turn", True)
+    first = rig.say("advance", rig.goal())
+    assert first["accepted"] and "registration" not in first["detail"]
+    assert len(world.spawner.argvs) == world.research.calls.count("register") == 1
+
+
+def test_registration_needs_the_client_acknowledgement_as_well_as_the_trace(world: World) -> None:
+    rig, _ = started(world)
+    answer = rig.say("register", rig.goal())
+    world.research.show("registration", answer["detail"]["registration"])
+    refused = rig.say("advance", rig.goal())
+    assert not refused["accepted"] and not world.spawner.argvs
+    rig.clock.advance(relay_module.ACK_SECONDS + 1)
+    rig.relay.poll()
+    assert rig.run.current().operational.reason == "receipt_invalid"
+
+
+def test_register_only_checks_the_submission_and_bound_thread(world: World) -> None:
+    rig = opened(world)
+    assert rig.say("preflight_start", rig.goal())["accepted"]
+    assert rig.say("preflight_finish", rig.goal())["accepted"]
+    assert rig.qualify()["accepted"]
+    assert rig.say("register", rig.goal())["reason"] == "submission_required"
+    assert rig.say("submit", files_payload({"src/protocol.rs": exact_text(world)}))["accepted"]
+    assert rig.say("register", rig.goal(threadId="foreign"))["reason"] == "goal_reading_invalid"
+    assert not control.registered(rig.run) and not world.spawner.argvs
+
+
+@pytest.mark.parametrize("later", [("b", True), ("a", False), None])
+def test_register_cannot_cross_a_turn_before_showing_its_receipt(world: World, later) -> None:
+    rig, _ = started(world)
+    world.research.hooks["register"] = lambda: setattr(rig.turns, "state", later)
+    answer = rig.say("register", rig.goal())
+    assert "registration" not in answer["detail"] and not world.spawner.argvs
+    assert rig.run.current().operational.reason == "receipt_invalid"
+
+
+def test_register_cannot_reissue_a_stale_receipt(world: World) -> None:
+    rig, _ = started(world)
+    world.research.registered = True
+    answer = rig.say("register", rig.goal())
+    assert not answer["accepted"] and "registration" not in answer["detail"]
+    assert not world.spawner.argvs and rig.run.current().operational.reason == "receipt_invalid"
+
+
+def test_a_stop_between_registration_and_advance_spends_nothing(world: World) -> None:
+    rig, _ = started(world)
+    world.research.show("registration", collect_registration(rig))
+    assert rig.say("stop", {"reason": "agent_stop"})["accepted"]
+    assert not rig.say("advance", rig.goal())["accepted"] and not batch(rig)["accepted"]
+    assert not world.spawner.argvs
+
+
+def automatic_turn(life: Lifecycle, previous: str, current: str) -> None:
+    message = life.case.goal_continuation(life.run)
+    message["payload"]["internal_chat_message_metadata_passthrough"]["turn_id"] = current
+    append_trace(life.trace, [event("task_complete", turn_id=previous), event("task_started", turn_id=current), message])
+
+
+@pytest.mark.parametrize("delivery", ["missing", "next_turn"])
+def test_no_child_starts_without_the_registration_output_in_the_original_turn(case: Case, monkeypatch, delivery: str) -> None:
+    life = Lifecycle(case, monkeypatch)
+    life.through_preflight()
+    life.qualify()
+    assert life.submit()[0] == 0
+    append_trace(life.trace, [item("custom_tool_call", name="exec", call_id="register", input="client")])
+    code, printed = life.go("register", "--reading", life.reading())
+    assert code == 0 and "registration" in json.loads(printed)["detail"]
+    if delivery == "next_turn":
+        automatic_turn(life, "automatic-turn", "new-turn")
+        append_trace(life.trace, [execution_text(printed, "register")])
+    code, printed = life.go("advance", "--reading", life.reading())
+    assert code != 0 and not json.loads(printed)["accepted"]
+    assert not case.advanced and life.run.current().operational.reason == "receipt_invalid"
+
+
+def test_turn_changes_during_product_checks_preserve_the_receipt_and_each_attempt(tmp_path: Path, monkeypatch) -> None:
+    """Reproduce two automatic turns while the first child runs. Registration must already be visible before it starts."""
+    from bench import test_research as trials
+
+    trials.scale_policy(monkeypatch, trials.SMALL_TASKS, trials.SMALL_REPETITIONS, trials.SMALL_BLOCKS)
+    count = trials.attempts_in(1)
+    monkeypatch.setattr(control, "SCHEDULED_STARTS", count)
+    fixture = trials.execution_double(trials.build_case(tmp_path), monkeypatch)
+    target = Case(fixture, tmp_path, attempt_limit=count)
+    name = "src/protocol.rs"
+    proposal = replace(target.brief(), allowed_files=(name,), mechanism="Shorten the command guide.")
+    monkeypatch.setattr(target, "brief", lambda: proposal)
+    launch_child = target.ports.popen
+
+    def slow_check(argv, **options):
+        if not target.advanced:
+            automatic_turn(life, "automatic-turn", "middle")
+            automatic_turn(life, "middle", "last")
+        return launch_child(argv, **options)
+
+    target.ports = replace(target.ports, popen=slow_check)
+    life = Lifecycle(target, monkeypatch)
+    life.through_preflight()
+    life.qualify()
+    (Path(life.relay.paths.export) / name).write_bytes(b"New guide.\n")
+    assert life.go("submit", "--root", life.relay.paths.export, name)[0] == 0
+    code, printed = life.go("register", "--reading", life.reading())
+    assert code == 0 and not fixture["counts"] and not target.advanced
+    life.shown("register", printed)
+    start = control.preflight_start_of(life.run)
+    records_ = control.records_of(life.run, target.ports)
+    assert not records_.live and not target.spec.live
+    receipt = json.loads(printed)["detail"]["registration"]
+    assert control.BenchResearch().receipt_shown(records_, start, "registration", receipt)
+    code, printed = life.go("advance", "--reading", life.reading())
+    assert code == 0 and json.loads(printed)["detail"]["started_attempts"] == 1
+    assert "registration" not in json.loads(printed)["detail"] and len(fixture["counts"]) == len(target.advanced) == 1
+    life.shown("first", printed)
+    code, printed = life.go("finish_evaluation", "--reading", life.reading())
+    result = json.loads(printed)["detail"]
+    assert code == 0 and result["finished"] and "terminal" in result and "registration" not in result
+    assert len(fixture["counts"]) == len(set(fixture["counts"])) == len(target.advanced) == count
+    life.shown("terminal", printed)
+    life.relay.poll()
+    assert not life.relay.pending
+    target.ledger = replace(target.ledger, research_ids=frozenset({life.run.claim.research_id}))
+    closed = control.close_run(life.run.id, binding=target.binding, ports=target.ports)
+    assert closed.accepted and closed.outcome is Outcome.CLOSED and closed.detail["terminal"] == "completed"
+    assert research.verify_continuation(target.output, start)["continuation_verified"] is True
+    report = research.report_research(target.output)
+    assert report["started_attempts"] == report["completed_attempts"] == count and len(report["decisions"]) == 1

@@ -1401,7 +1401,7 @@ def message_for(**changes) -> str:
 def test_the_start_message_states_the_protocol_with_the_silent_interpreter() -> None:
     message = message_for()
     python = f"{launch.AGENT_PYTHON} -I -B /work/ab/relay/client/relay_client.py"
-    for verb in ("preflight_start", "preflight_finish", "advance", "finish_evaluation"):
+    for verb in ("preflight_start", "preflight_finish", "register", "advance", "finish_evaluation"):
         assert f"    {python} {verb} --reading <file>\n" in message
     assert f"    {python} qualify_session\n" in message
     assert f"    {python} submit --root /work/ab/export <repository-relative file>...\n" in message
@@ -1420,7 +1420,8 @@ def test_the_start_message_states_the_protocol_with_the_silent_interpreter() -> 
         assert rule in message
     assert "--sequence" not in message and "own wait" not in message
     order = [message.index(text) for text in ("send preflight_start", "send preflight_finish", "Send qualify_session once", "Implement the brief",
-                                               "Send submit once", "Send advance once", "send finish_evaluation", "When finished is true")]
+                                               "Send submit once", "send register once", "in this same automatic turn",
+                                               "Send advance once", "send finish_evaluation", "When finished is true")]
     assert order == sorted(order)
     assert "SHA-256 " + hashlib.sha256(b"note").hexdigest() in message and "/work/ab/view/brief-evidence-note.md" in message
 
@@ -1470,7 +1471,7 @@ def test_the_start_message_is_pinned_byte_for_byte() -> None:
     change to any character of the message is a change of what the agent is told: it must be made on purpose, with this digest."""
     message = message_for()
     assert (hashlib.sha256(message.encode()).hexdigest(), len(message)) == (
-        "3b7022f3508f84bdb5f5c9c189a07fe3bd64df5e52c175b72eb2c46ca1a4eb52", 6191)
+        "61f9ea0d722f6a400554d1c207115ad442e4bb5c7b174d75ad4f9bae21e9130f", 6510)
     assert launch.client_command("/w x/it's/client.py") == f"{launch.AGENT_PYTHON} -I -B '/w x/it'\"'\"'s/client.py'"
 
 

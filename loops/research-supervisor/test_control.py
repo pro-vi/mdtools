@@ -120,7 +120,7 @@ class FakeResearch:
             research_id=spec["research_id"], grant_id=grant["grant_id"], route=spec["route"], output_root=Path(spec["output_root"]),
             product_root=self.repo, baseline=spec["baseline"], controller_source_commit=spec["controller_source_commit"],
             corpus_commit=spec["baseline"], max_usd=Decimal(grant["max_usd"]), max_attempts=grant["max_attempts"],
-            expected=dict(spec["fingerprints"]), spec=spec, grant=grant)
+            expected=dict(spec["fingerprints"]), live=False, spec=spec, grant=grant)
 
     def current(self, records_):
         return dict(self.fingerprints)
@@ -3672,7 +3672,7 @@ def test_the_default_research_port_decodes_through_the_bench_constructors(world:
         port.decode({"unexpected": 1}, {"also": 2})
     records_ = control.RunRecords(research_id=hexed("r"), grant_id=hexed("g"), route="resource", output_root=Path("/runs/x"),
                                   product_root=world.repo, baseline=world.incumbent, controller_source_commit=world.incumbent,
-                                  corpus_commit=world.incumbent, max_usd=Decimal(10), max_attempts=100, expected={}, spec=None, grant=None)
+                                  corpus_commit=world.incumbent, max_usd=Decimal(10), max_attempts=100, expected={}, live=False, spec=None, grant=None)
     argv = port.advance_argv(records_, interpreter="/usr/bin/python3", grant=Path("/g.json"), goal_reading=Path("/r.json"))
     assert argv[:2] == ["/usr/bin/python3", "-I"] and argv[3] == "advance" and argv[-2:] == ["--stop-after", "1"]
     assert argv[argv.index("--grant") + 1] == "/g.json" and argv[argv.index("--goal-reading") + 1] == "/r.json"
