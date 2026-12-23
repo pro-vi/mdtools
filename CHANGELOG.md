@@ -24,6 +24,11 @@ the minor.
   with its results in `bench/runs/cli-keyword-grammar-haiku-2026-10-01/`;
   it is not the active parser. No installed default changes.
 
+- `md patch FILE set-task-status` accepts several tasks after one `--target`. They
+  change in one edit; a stale, malformed, repeated or non-task target refuses the
+  whole command, names that target and leaves the file unchanged. Output for one
+  target is unchanged. A conflict hint for this action mentions the shared edit.
+
 - Add direct task, link, frontmatter, outline and table data commands. Their
   default JSON omits edit evidence; `--refs` includes an observation reference.
 - Add stateless full-snapshot references for reads and patch actions, retaining

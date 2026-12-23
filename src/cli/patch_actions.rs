@@ -119,14 +119,14 @@ pub enum PatchAction {
         #[arg(short = 'w', long)]
         row: u32,
     },
-    /// Set one observed checkbox to a specific status.
+    /// Set one or more observed checkboxes to a specific status in one edit.
     #[command(
-        after_help = "Example:\n  md tasks tasks.md --contains Ship --refs\n  md patch tasks.md set-task-status --target REF --status done -i\nCopy the chosen task's ref. Saved snapshot files and '-' for snapshot stdin also work."
+        after_help = "Example:\n  md tasks tasks.md --contains Ship --refs\n  md patch tasks.md set-task-status --target REF --status done -i\n  md patch tasks.md set-task-status --target REF1 REF2 --status done -i\nCopy the chosen tasks' refs from one read. All targets change together, or none do. Saved snapshot files and '-' for snapshot stdin also work."
     )]
     SetTaskStatus {
-        /// Observed ref or saved TargetSnapshot path; '-' reads snapshot JSON from stdin.
-        #[arg(short = 't', long, value_name = "REF|SNAPSHOT")]
-        target: PathBuf,
+        /// Observed refs or saved TargetSnapshot paths; '-' reads snapshot JSON from stdin.
+        #[arg(short = 't', long = "target", value_name = "REF|SNAPSHOT", required = true, num_args = 1..)]
+        targets: Vec<PathBuf>,
         #[arg(short = 's', long, value_parser = parse_status)]
         status: TaskStatus,
     },
@@ -290,6 +290,51 @@ fn target_patch(
     })
 }
 
+/// Say which of several targets an error is about. A lone target needs no name.
+fn name_target(mut error: CommandError, target: &Path, targets: &[PathBuf]) -> CommandError {
+    if targets.len() > 1 {
+        error.message = format!("{}: {}", target.display(), error.message);
+    }
+    error
+}
+
+/// Build one patch from every target, so that a refused target leaves the file unchanged.
+fn task_status_patch(
+    targets: &[PathBuf],
+    status: TaskStatus,
+    document: &Document,
+) -> Result<Patch, CommandError> {
+    let mut observations: Vec<TargetSnapshot> = Vec::with_capacity(targets.len());
+    let mut operations = Vec::with_capacity(targets.len());
+    for path in targets {
+        let named = |error| name_target(error, path, targets);
+        let observed = snapshot(path, document).map_err(named)?;
+        if observed.revision != *document.revision() {
+            let stale = mdtools::core_error::CoreError::DocumentRevisionMismatch {
+                expected: observed.revision.to_string(),
+                actual: document.revision().to_string(),
+            };
+            return Err(named(stale.into()));
+        }
+        let target = TaskPatchTarget::try_from(&observed).map_err(|error| named(error.into()))?;
+        if observations
+            .iter()
+            .any(|earlier| earlier.address == observed.address)
+        {
+            return Err(named(CommandError::new(
+                DiagnosticCode::InvalidInput,
+                "this task is already a target; pass each task once",
+            )));
+        }
+        operations.push(PatchOp::SetTaskStatus { target, status });
+        observations.push(observed);
+    }
+    Ok(Patch {
+        base_revision: document.revision().clone(),
+        operations,
+    })
+}
+
 fn section_fragment(from: &Path, literal: bool) -> Result<SectionFragment, CommandError> {
     let markdown = output::read_content(Some(from))?;
     Ok(if literal {
@@ -368,7 +413,10 @@ impl PatchAction {
             Self::DeleteBlock(input) | Self::DeleteSection(input) | Self::DeleteTableRow(input) => {
                 vec![ActionInput::Observation(input.target.as_path())]
             }
-            Self::SetTaskStatus { target, .. } => vec![ActionInput::Observation(target.as_path())],
+            Self::SetTaskStatus { targets, .. } => targets
+                .iter()
+                .map(|target| ActionInput::Observation(target.as_path()))
+                .collect(),
             Self::DeleteFrontmatter(input) => {
                 vec![ActionInput::Observation(input.target.target.as_path())]
             }
@@ -422,7 +470,14 @@ impl PatchAction {
         for input in self.inputs() {
             if let ActionInput::Observation(path) = input {
                 if let Some(value) = reference_text(path) {
-                    value.parse::<mdtools::target_reference::TargetReference>()?;
+                    value
+                        .parse::<mdtools::target_reference::TargetReference>()
+                        .map_err(|error| match self {
+                            Self::SetTaskStatus { targets, .. } => {
+                                name_target(error.into(), path, targets)
+                            }
+                            _ => error.into(),
+                        })?;
                 }
             }
         }
@@ -609,15 +664,8 @@ impl PatchAction {
                     })
                 })
             }
-            Self::SetTaskStatus { target, status } => {
-                let observed = snapshot(target, document)?;
-                Ok(Patch {
-                    base_revision: observed.revision.clone(),
-                    operations: vec![PatchOp::SetTaskStatus {
-                        target: TaskPatchTarget::try_from(&observed)?,
-                        status: *status,
-                    }],
-                })
+            Self::SetTaskStatus { targets, status } => {
+                task_status_patch(targets, *status, document)
             }
             Self::InsertSection {
                 before,

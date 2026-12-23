@@ -127,6 +127,125 @@ fn task_reference_edits_without_snapshot_files_and_rejects_stale_reuse() {
     );
 }
 
+fn task_references(root: &Path) -> Vec<String> {
+    let output = md(root, &["tasks", "doc.md", "--refs"]);
+    success(&output);
+    let tasks: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["ref"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn set_tasks_done(root: &Path, targets: &[&str], extra: &[&str]) -> Output {
+    let mut args = vec!["patch", "doc.md", "set-task-status", "--target"];
+    args.extend_from_slice(targets);
+    args.extend_from_slice(&["--status", "done"]);
+    args.extend_from_slice(extra);
+    md(root, &args)
+}
+
+#[test]
+fn several_task_references_change_in_one_edit() {
+    let original = "- [ ] parent\n  - [ ] child\n\n> - [ ] quoted\n\n- [ ] untouched\n";
+    let expected = "- [x] parent\n  - [x] child\n\n> - [x] quoted\n\n- [ ] untouched\n";
+    let root = directory();
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    let refs = task_references(&root);
+    assert_eq!(refs.len(), 4);
+    // Receipts follow the order of the targets, not their order in the file.
+    let targets = [refs[2].as_str(), &refs[0], &refs[1]];
+
+    let preview = set_tasks_done(&root, &targets, &[]);
+    success(&preview);
+    assert_eq!(String::from_utf8(preview.stdout).unwrap(), expected);
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        original
+    );
+
+    let saved = set_tasks_done(&root, &targets, &["-i"]);
+    success(&saved);
+    let receipts: serde_json::Value = serde_json::from_slice(&saved.stdout).unwrap();
+    let changed = receipts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|receipt| {
+            assert_eq!(receipt["operation"], "set_task_status");
+            assert_eq!(receipt["outcome"]["disposition"], "replaced");
+            let before = &receipt["outcome"]["before"];
+            serde_json::json!([before["block"]["ordinal"], before["path"]])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::json!(changed),
+        serde_json::json!([[1, [0, 0]], [0, [0]], [0, [0, 0]]])
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("doc.md")).unwrap(),
+        expected
+    );
+
+    std::fs::write(root.join("doc.md"), original).unwrap();
+    let repeated_flag = set_tasks_done(
+        &root,
+        &[targets[0], "--target", targets[1], "-t", targets[2]],
+        &["-i"],
+    );
+    success(&repeated_flag);
+    assert_eq!(repeated_flag.stdout, saved.stdout);
+}
+
+#[test]
+fn one_refused_task_target_leaves_the_file_unchanged_and_is_named() {
+    let root = directory();
+    std::fs::write(root.join("doc.md"), "# Work\n\n- [ ] a\n- [ ] Ship\n").unwrap();
+    let stale = task_references(&root)[1].clone();
+    observe_task(&root);
+    let current = "# Work\n\n- [ ] a\n- [ ] Ship\n- [ ] c\n";
+    std::fs::write(root.join("doc.md"), current).unwrap();
+    let refs = task_references(&root);
+    let section = reference(&root, "read", &["--section", "Work"]);
+    let malformed = "@1:abc";
+    for (bad, exit, reason) in [
+        (stale.as_str(), 4, "no longer matches"),
+        (malformed, 3, "invalid target reference"),
+        (section.as_str(), 3, ""),
+        (refs[0].as_str(), 3, "pass each task once"),
+        ("task.json", 4, "revision mismatch"),
+    ] {
+        for targets in [
+            vec![refs[0].as_str(), bad, &refs[2]],
+            vec![refs[0].as_str(), &refs[2], bad],
+            vec![bad, &refs[2], bad],
+        ] {
+            let refused = set_tasks_done(&root, &targets, &["-i"]);
+            let message = String::from_utf8(refused.stderr).unwrap();
+            assert_eq!(refused.status.code(), Some(exit), "{bad}: {message}");
+            assert!(message.starts_with(&format!("{bad}: ")), "{message}");
+            assert!(message.contains(reason), "{message}");
+            assert_eq!(
+                message.contains("pass their new refs together after one --target"),
+                exit == 4,
+                "{message}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(root.join("doc.md")).unwrap(),
+                current
+            );
+        }
+    }
+    let alone = set_tasks_done(&root, &[&stale], &["-i"]);
+    assert_eq!(alone.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&alone.stderr).starts_with("target reference no longer"));
+    assert_eq!(set_tasks_done(&root, &[], &[]).status.code(), Some(2));
+    let stdin_twice = set_tasks_done(&root, &["-", "-"], &[]);
+    assert!(String::from_utf8_lossy(&stdin_twice.stderr).contains("may read stdin"));
+}
+
 #[test]
 fn section_reference_replacement_keeps_literal_and_semantic_modes_distinct() {
     let root = directory();

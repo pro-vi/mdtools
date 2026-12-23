@@ -85,11 +85,13 @@ field query has no match, while its exact address can report `present: false`.
 ## Examples
 
 Common edits use the reference from an earlier read. Copy it unchanged where
-`REF` appears below:
+`REF` appears below. `set-task-status` also takes several refs from one read
+(`REF1 REF2`); all those tasks change together, or none do:
 
 ```sh
 md tasks notes.md --contains Ship --refs
 md patch notes.md set-task-status --target REF --status done -i
+md patch notes.md set-task-status --target REF1 REF2 --status done -i
 
 md read notes.md --section Config --refs
 md patch notes.md replace-section --target REF --from replacement.md --literal -i

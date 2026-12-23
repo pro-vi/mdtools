@@ -470,6 +470,9 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
     ] {
         let root =
             fixture("---\nname: Example\n---\n\n# Config\n\n- [ ] Publish\n\n# Last\n\nkeep\n");
+        if action == "set-task-status" {
+            std::fs::write(root.join("doc.md"), "- [ ] Publish\n- [ ] Announce\n").unwrap();
+        }
         std::fs::write(root.join("replacement.md"), "# Config\n\nreplacement\n").unwrap();
         std::fs::write(root.join("new-section.md"), "# Added\n\nnew content\n\n").unwrap();
         let observation = match action {
@@ -480,23 +483,35 @@ fn schema_agent_reference_is_usable_without_snapshot_files() {
             )),
             _ => value(md(&root, &["frontmatter", "doc.md", "--refs"])),
         };
+        // Only the set-task-status fixture has a second task.
+        let second_task = value(md(&root, &["tasks", "doc.md", "--refs"]))[1]["ref"].clone();
         let example = reference
             .lines()
             .find(|line| line.starts_with(&format!("md patch doc.md {action} ")))
             .unwrap();
+        let expected = if action == "set-task-status" { 2 } else { 1 };
+        assert_eq!(example.contains(" REF1 REF2 "), expected == 2);
         let script = example
             .replacen("md ", "\"$MD_EXAMPLE_BIN\" ", 1)
-            .replace(" REF ", " \"$MD_EXAMPLE_REF\" ");
+            .replace(" REF ", " \"$MD_EXAMPLE_REF\" ")
+            .replace(
+                " REF1 REF2 ",
+                " \"$MD_EXAMPLE_REF\" \"$MD_EXAMPLE_SECOND_REF\" ",
+            );
         let output = Command::new("/bin/bash")
             .current_dir(&root)
             .env_remove("MD_USAGE_LOG")
             .env("MD_EXAMPLE_BIN", env!("CARGO_BIN_EXE_md"))
             .env("MD_EXAMPLE_REF", observation["ref"].as_str().unwrap())
+            .env(
+                "MD_EXAMPLE_SECOND_REF",
+                second_task.as_str().unwrap_or_default(),
+            )
             .args(["--noprofile", "--norc", "-c", &script])
             .output()
             .unwrap();
         let receipts = value(output);
-        assert_eq!(receipts.as_array().unwrap().len(), 1);
+        assert_eq!(receipts.as_array().unwrap().len(), expected);
         assert_eq!(
             receipts[0]["outcome"]["disposition"],
             if action == "insert-section" {
