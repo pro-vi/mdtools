@@ -1,17 +1,16 @@
 """Offline power diagnostics for the research decision rule, by simulation.
 
-The rule in `bench.stats` is a set of fixed-horizon product tests. Its validity is a theorem about independent pairs and
-nothing here supports, calibrates or replaces it: no threshold or margin is chosen from these draws. This module
-only asks how often the rule would pass each endpoint, and nominate, when a candidate has a stated true effect in a simulated
-world built from recorded attempts. Every number it reports is a diagnostic of those worlds, not a probability for a real
-study, and the shared-shock world, whose pairs are not independent, is a dependence sensitivity check outside the proof.
+The rule in `bench.stats` is a set of fixed-horizon stratified tests, whose error rates are approximate. This module asks how
+often the rule would pass each endpoint, and nominate, when a candidate has a stated true effect in a simulated world built from
+recorded attempts; a cell with no true effect shows how often it nominates wrongly there. Every number it reports is a diagnostic
+of those worlds, not a probability for a real study. The pairs of the shared-shock world are not independent: it is a check of
+what dependence does.
 
 A simulated study draws every task's pairs from a `World`, a per-task model built from recorded attempts, with the candidate's
 true success difference and cost ratio set exactly (not approximately) on the equal-task means, and goes through the same
 `bench.stats.decide` the controller runs. A success cell states its true effect as `mean_success_gain_points`, spread over the
 tasks in proportion to their headroom, in multiples of 1 / task_count of the mean; no cell fixes a particular task. A cost cell
-states a nominal raw cut. The cost tests read the capped utility, so every cell also reports the expected effect actually
-tested, after the cap and the scaling, computed analytically from the world, beside the Monte Carlo draws. The power of each
+states the cut in the equal-task mean cost. The power of each
 endpoint and the joint power of each route are reported separately, each with its Monte Carlo uncertainty; a route's joint
 power cannot exceed either of its endpoints.
 """
@@ -33,17 +32,17 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bench.manifest import canonical_json, sha256_text
-from bench.stats import BASELINE, CANDIDATE, ROUTES, RULE_SHA256, CostSupport, Observation, Pair, decide, reaches
+from bench.stats import BASELINE, CANDIDATE, ROUTES, RULE_SHA256, Observation, Pair, decide
 from bench.trial_records import decode_record_json
 
-LABEL = ("simulation diagnostic only: the power of the fixed-horizon tests in simulated worlds; it supports no claim of validity "
-         "and gives no nomination probability for a real study")
+LABEL = ("simulation diagnostic only: the power of the fixed-horizon tests in simulated worlds; it "
+         "gives no nomination probability for a real study")
 SCENARIOS = ("empirical_aa", "smoothed_aa", "cheap_failures", "shared_run_shocks")
-# The pairs of this scenario share shocks, so the proof of the rule does not cover it: it is a dependence sensitivity check.
+# The pairs of this scenario share shocks, which the rule assumes does not happen: it is a dependence sensitivity check.
 DEPENDENT_SCENARIOS = ("shared_run_shocks",)
 SEED = 1729
 DRAWS = 2000
-# The true mean success gains, in multiples of 1 / task_count of the mean, and the nominal raw cost cuts.
+# The true mean success gains, in multiples of 1 / task_count of the mean, and the cuts in the mean cost.
 GAIN_SHARES = (1, 2, 3, 4)
 COST_CUTS = (0.0, 0.10, 0.20, 0.30)
 # A true cost cut of this size should be nominated by the resource route at least this often, or the owner reviews the rule.
@@ -185,7 +184,7 @@ def build_world(scenario: str, attempts: Sequence[Attempt], tasks: Sequence[str]
 @dataclass(frozen=True)
 class Cell:
     """One simulated condition: the candidate's true equal-task mean success difference (a fraction) and the ratio of
-    its equal-task mean raw cost to the baseline's."""
+    its equal-task mean cost to the baseline's."""
     scenario: str
     success_difference: float
     cost_ratio: float
@@ -249,53 +248,16 @@ def draw_study(world: World, plan: Plan, rng: random.Random, repetitions: int) -
     return study
 
 
-def _capped_lognormal(mu: float, sigma: float, cap: float) -> tuple[float, float]:
-    """(E[min(X, cap)], P(X > cap)) for X = exp(N(mu, sigma ** 2)); a zero sigma is the constant exp(mu)."""
-    if sigma == 0:
-        value = math.exp(mu)
-        return min(value, cap), float(value > cap)
-    normal = statistics.NormalDist()
-    z = (math.log(cap) - mu) / sigma
-    tail = normal.cdf(-z)
-    return math.exp(mu + sigma * sigma / 2) * normal.cdf(z - sigma) + cap * tail, tail
-
-
-def _capped_moments(law: Empirical | LogNormal | Scaled, factor: float, shock_variance: float, cap: float) -> tuple[float, float]:
-    """(expected capped cost, probability of exceeding the cap) of one attempt drawn from `law`, times `factor`, times a
-    mean-one log-normal shock of the given variance."""
-    if isinstance(law, Scaled):
-        return _capped_moments(law.law, factor * law.factor, shock_variance, cap)
-    if isinstance(law, LogNormal):
-        return _capped_lognormal(law.mu + math.log(factor) - shock_variance / 2, math.sqrt(law.sigma ** 2 + shock_variance), cap)
-    if shock_variance == 0:  # each recorded cost scaled as a draw scales it: a log/exp round trip could carry it across the cap
-        return (statistics.mean(min(cost * factor, cap) for cost in law.costs),
-                statistics.mean(float(cost * factor > cap) for cost in law.costs))
-    found = [_capped_lognormal(math.log(cost * factor) - shock_variance / 2, math.sqrt(shock_variance), cap) if cost > 0
-             else (0.0, 0.0) for cost in law.costs]
-    return statistics.mean(value for value, _ in found), statistics.mean(tail for _, tail in found)
-
-
-def expected_effects(world: World, plan: Plan, cell: Cell, cap: float) -> dict[str, float]:
-    """The effect a cell actually tests, computed from the world and not drawn: the true success difference, the nominal raw
-    cost cut, and the equal-task mean cost of each arm after the cap with the cut that leaves. Once the cap bites that cut can
-    differ from the nominal one in either direction, since the candidate's success mix moves its costs too. Both arms carry the
-    shocks of the world; the cap applies to each attempt."""
-    shock_variance = world.pair_sigma ** 2 + world.block_sigma ** 2
-    baseline, candidate, exceed = [], [], []
-    for task, model in world.models.items():
-        scale = plan.cost_scale[task]
-        base_ok, cand_ok = model.success_probability, plan.success_probability[task]
-        base_win, base_loss = (_capped_moments(law, 1.0, shock_variance, cap) for law in (model.success_cost, model.failure_cost))
-        cand_win, cand_loss = (_capped_moments(law, scale, shock_variance, cap) for law in (model.success_cost, model.failure_cost))
-        baseline.append(base_ok * base_win[0] + (1 - base_ok) * base_loss[0])
-        candidate.append(cand_ok * cand_win[0] + (1 - cand_ok) * cand_loss[0])
-        exceed += [base_ok * base_win[1] + (1 - base_ok) * base_loss[1], cand_ok * cand_win[1] + (1 - cand_ok) * cand_loss[1]]
-    capped_baseline, capped_candidate = statistics.mean(baseline), statistics.mean(candidate)
+def expected_effects(world: World, plan: Plan, cell: Cell) -> dict[str, float]:
+    """The effect a cell tests, computed from the world and not drawn: the true success difference and each arm's equal-task mean
+    cost. Every shock of the world has mean one, so it leaves the means alone."""
+    probabilities = {task: model.success_probability for task, model in world.models.items()}
+    baseline = statistics.mean(model.mean_cost(probabilities[task]) for task, model in world.models.items())
+    candidate = statistics.mean(plan.cost_scale[task] * model.mean_cost(plan.success_probability[task])
+                                for task, model in world.models.items())
     return {"success_difference_points": 100 * (statistics.mean(plan.success_probability.values()) -
-                                                statistics.mean(model.success_probability for model in world.models.values())),
-            "nominal_raw_cost_cut": round(1 - cell.cost_ratio, 12), "baseline_capped_mean_usd": capped_baseline,
-            "candidate_capped_mean_usd": capped_candidate, "capped_cost_cut": 1 - capped_candidate / capped_baseline,
-            "cap_exceedance_probability": statistics.mean(exceed)}
+                                                statistics.mean(probabilities.values())),
+            "cost_cut": round(1 - cell.cost_ratio, 12), "baseline_mean_usd": baseline, "candidate_mean_usd": candidate}
 
 
 def seed_of(*parts: object) -> int:
@@ -307,7 +269,7 @@ _WILSON_Z = statistics.NormalDist().inv_cdf(0.975)
 
 
 def wilson_interval(passed: int, draws: int) -> list[float]:
-    """The 95% Wilson score interval of a simulated proportion. It describes Monte Carlo precision, not the rule's validity."""
+    """The 95% Wilson score interval of a simulated proportion. It describes Monte Carlo precision only."""
     if not 0 <= passed <= draws or draws <= 0:
         raise ValueError("invalid count")
     z = _WILSON_Z
@@ -325,22 +287,21 @@ def power(passed: int, draws: int) -> dict[str, object]:
 
 
 def study_passes(study: Mapping[str, Sequence[Pair]], *, tasks: Sequence[str], repetitions: int, margins: Mapping[str, Fraction],
-                 tolerance: Fraction, support: CostSupport) -> dict[str, bool]:
+                 tolerance: Fraction) -> dict[str, bool]:
     """Which endpoints, and which routes jointly, one simulated study passes, from the rule's own gates: the route's success
     nomination gate, its cost nomination gate, and the nomination the rule gives."""
     passes = {}
     for route in ROUTES:
         decision = decide(study, route=route, tasks=tasks, repetitions=repetitions, margin=margins[route],
-                          tolerance=tolerance, cost_support=support)
+                          tolerance=tolerance)
         for endpoint in ("success", "cost"):
-            gate = decision.gates[f"nomination_{endpoint}"]
-            passes[f"{route}_{endpoint}"] = reaches(gate.evidence, gate.threshold)
+            passes[f"{route}_{endpoint}"] = decision.gates[f"nomination_{endpoint}"].passes
         passes[f"{route}_joint"] = decision.label == "nominated"
     return passes
 
 
 def run_cell(attempts: Sequence[Attempt], tasks: Sequence[str], cell: Cell, *, draws: int, seed: int, repetitions: int,
-             margins: Mapping[str, Fraction], tolerance: Fraction, support: CostSupport) -> dict[str, object]:
+             margins: Mapping[str, Fraction], tolerance: Fraction) -> dict[str, object]:
     """The expected effect of one cell and the number of `draws` simulated studies passing each endpoint and each route."""
     world = build_world(cell.scenario, attempts, tasks)
     rng = random.Random(seed)
@@ -348,10 +309,10 @@ def run_cell(attempts: Sequence[Attempt], tasks: Sequence[str], cell: Cell, *, d
     counts = dict.fromkeys((*ENDPOINTS, *(f"{route}_joint" for route in ROUTES)), 0)
     for _ in range(draws):
         found = study_passes(draw_study(world, plan, rng, repetitions), tasks=tasks, repetitions=repetitions, margins=margins,
-                             tolerance=tolerance, support=support)
+                             tolerance=tolerance)
         for name in counts:
             counts[name] += found[name]
-    return {"expected": expected_effects(world, plan, cell, float(support.cap)), "draws": draws, "counts": counts}
+    return {"expected": expected_effects(world, plan, cell), "draws": draws, "counts": counts}
 
 
 def power_cells(headroom: float, *, task_count: int) -> list[tuple[str, str, Cell]]:
@@ -370,19 +331,19 @@ def power_cells(headroom: float, *, task_count: int) -> list[tuple[str, str, Cel
             label = f"mean success gain {gain * 100:.4f} points" + (" limited by headroom" if share / task_count > ceiling else "")
             cells.append(("success_gain", label, Cell(scenario, gain, 1.0)))
         for cut in COST_CUTS:
-            cells.append(("cost_cut", f"nominal raw cost cut {round(cut * 100)}%", Cell(scenario, 0.0, 1 - cut)))
+            cells.append(("cost_cut", f"cost cut {round(cut * 100)}%", Cell(scenario, 0.0, 1 - cut)))
     return cells
 
 
 def joint_power_review(cells: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    """The resource route's joint power at a true `REVIEW_COST_CUT` nominal cost cut with success unchanged, in each simulated
+    """The resource route's joint power at a true `REVIEW_COST_CUT` cost cut with success unchanged, in each simulated
     world, and the worlds in which it is below `REVIEW_POWER`. Information for the owner; nothing in the rule reads it."""
-    rows = [row for row in cells if row["kind"] == "cost_cut" and row["nominal_raw_cost_cut"] == REVIEW_COST_CUT]
+    rows = [row for row in cells if row["kind"] == "cost_cut" and row["cost_cut"] == REVIEW_COST_CUT]
     if not rows:
         raise ValueError("the power cells hold no review cost cut")
     joint = {row["scenario"]: row["joint_power"]["resource"]["power"] for row in rows}
     below = [scenario for scenario, value in joint.items() if value < REVIEW_POWER]
-    return {"nominal_raw_cost_cut": REVIEW_COST_CUT, "resource_route_joint_power": joint,
+    return {"cost_cut": REVIEW_COST_CUT, "resource_route_joint_power": joint,
             "cost_endpoint_power": {row["scenario"]: row["endpoint_power"]["resource_cost"]["power"] for row in rows},
             "threshold": REVIEW_POWER, "minimum_resource_route_joint_power": min(joint.values()),
             "worlds_below_threshold": below, "hold_for_review": bool(below)}
@@ -393,13 +354,13 @@ def _job(arguments: tuple) -> dict[str, object]:
 
 
 def diagnose(attempts: Sequence[Attempt], tasks: Sequence[str], *, repetitions: int, margins: Mapping[str, Fraction],
-             tolerance: Fraction, support: CostSupport, draws: int, seed: int, workers: int = 1) -> dict[str, object]:
+             tolerance: Fraction, draws: int, seed: int, workers: int = 1) -> dict[str, object]:
     """Power of each endpoint and each route in every cell, with the expected effect each cell tests and the Monte Carlo
     uncertainty. Returns a JSON-safe report that says what it is (`LABEL`), the rule it ran against and its parameters."""
     attempts = tuple(attempts)
     headroom = statistics.mean(1 - model.success_probability for model in build_world("empirical_aa", attempts, tasks).models.values())
     cells = power_cells(headroom, task_count=len(tasks))
-    options = {"repetitions": repetitions, "margins": margins, "tolerance": tolerance, "support": support}
+    options = {"repetitions": repetitions, "margins": margins, "tolerance": tolerance}
     jobs = [(attempts, tasks, cell, {"draws": draws, "seed": seed_of(seed, label, cell.name), **options}) for _, label, cell in cells]
     if workers > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -410,23 +371,22 @@ def diagnose(attempts: Sequence[Attempt], tasks: Sequence[str], *, repetitions: 
     for (kind, label, cell), result in zip(cells, found):
         counts = result["counts"]
         rows.append({"kind": kind, "cell": label, "scenario": cell.scenario,
-                     "independence_proof_applies": cell.scenario not in DEPENDENT_SCENARIOS,
+                     "pairs_are_independent": cell.scenario not in DEPENDENT_SCENARIOS,
                      "mean_success_gain_points": result["expected"]["success_difference_points"],
-                     "nominal_raw_cost_cut": round(1 - cell.cost_ratio, 12), "expected": result["expected"], "draws": result["draws"],
+                     "cost_cut": round(1 - cell.cost_ratio, 12), "expected": result["expected"], "draws": result["draws"],
                      "endpoint_power": {name: power(counts[name], result["draws"]) for name in ENDPOINTS},
                      "joint_power": {route: power(counts[f"{route}_joint"], result["draws"]) for route in ROUTES}})
     return {"label": LABEL, "rule_sha256": RULE_SHA256, "headroom": headroom, "cells": rows,
             "review": joint_power_review(rows),
             "parameters": {"seed": seed, "draws_per_cell": draws, "repetitions": repetitions,
                            "margins": {route: str(margins[route]) for route in ROUTES}, "cost_tolerance": str(tolerance),
-                           "cost_support": support.as_dict(), "scenarios": list(SCENARIOS), "tasks": list(tasks)}}
+                           "scenarios": list(SCENARIOS), "tasks": list(tasks)}}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     from bench import research  # here, not at import: a worker process re-imports this module and needs none of research
     resource_margin, tolerance = research.policy_margin_and_tolerance("resource")
     correctness_margin, _ = research.policy_margin_and_tolerance("correctness")
-    support = research.policy_cost_support()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path, help="JSON list of attempt records with task, cost and success")
     parser.add_argument("--tasks", nargs="+", default=list(research.POLICY["tasks"]))
@@ -443,7 +403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     attempts, unknown = read_attempts(decode_record_json(data))
     report = diagnose(attempts, args.tasks, repetitions=args.repetitions,
                       margins={"resource": args.resource_margin, "correctness": args.correctness_margin}, tolerance=args.tolerance,
-                      support=support, draws=args.draws, seed=args.seed,
+                      draws=args.draws, seed=args.seed,
                       workers=args.workers)
     report.update(records_sha256=hashlib.sha256(data).hexdigest(), attempts=len(attempts), unknown_attempts_left_out=unknown)
     print(canonical_json(report))

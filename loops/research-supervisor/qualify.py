@@ -54,7 +54,7 @@ EVALUATION_MODEL, EVALUATION_THINKING = "claude-haiku-4-5-20251001", "disabled"
 # The settings the earlier development runs' definitions carried (``bench/harness.py`` default seed, the limits ``bench/confirmation.py``
 # checks): a frozen 180-second trial deadline, 30 turns, a 0.10 allowance for one attempt.
 SEED, TIMEOUT_SECONDS, MAX_TURNS, ATTEMPT_USD = 1729, 180, 30, 0.1
-MINIMUM_REMAINING_USD, PER_RUN_MAX_USD = Decimal("1.50"), Decimal("10")  # the envelope policy's start minimum and per-run cap
+MINIMUM_REMAINING_USD, PER_RUN_MAX_USD = Decimal("1.50"), Decimal("15")  # the envelope policy's start minimum and per-run cap
 # Frozen in the packet before anything is spent: a nominee of this run may go to independent validation and nowhere else, and only if
 # every operational obligation held. A failed one means a stopped or invalid run, whatever a classifier would say of its numbers.
 NOMINATION_RULE = {
@@ -972,7 +972,7 @@ def write_summary(context: Context, run_id: str, *, ports: control.Ports, rollou
         "nomination_requirements": requirements,
         "qualification": {"session_receipt_sha256": digest(qualified_session) if qualified_session is not None else None},
         "attempts": attempts,
-        "spend": {"raw_charged_usd": spent, "basis": basis, "capped_metric": assessment.get("cost_report") if type(assessment) is dict else None,
+        "spend": {"raw_charged_usd": spent, "basis": basis, "cost_report": assessment.get("cost_report") if type(assessment) is dict else None,
                   "envelope_remaining_usd": str(ledger.remaining_usd) if ledger.remaining_usd is not None else None,
                   "ledger_sha256": ledger.ledger_sha256, "usage_known": closing.accounting.usage_known},
         "ownership": {"ownership": closing.operational.ownership, "owned_survivors": closing.owned_survivors},

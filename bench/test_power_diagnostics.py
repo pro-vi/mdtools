@@ -1,4 +1,4 @@
-"""The power diagnostics on invented attempts: exact effects, the expected effect after the cap, separate endpoint and joint power."""
+"""The power diagnostics on invented attempts: exact effects, the expected effect of a cell, separate endpoint and joint power."""
 from __future__ import annotations
 
 import json
@@ -20,7 +20,6 @@ from bench.power_diagnostics import (Attempt, Cell, build_world, diagnose, draw_
 TASKS = ("T1", "T2", "T3", "T4")
 MARGINS = {"resource": Fraction(1, 10), "correctness": Fraction(1, 20)}
 TOLERANCE = Fraction(3, 16)
-SUPPORT = stats.CostSupport(stats.CAPPED_DEVELOPMENT_UTILITY, Fraction(1, 10), stats.APPROVED_BOUNDED_METRIC)
 
 
 def invented_attempts() -> list[Attempt]:
@@ -32,7 +31,7 @@ def invented_attempts() -> list[Attempt]:
 
 
 def costly_attempts() -> list[Attempt]:
-    """Costs well above the cap of ten cents in half the attempts, so that the cap changes the effect a cell tests."""
+    """Costs that differ more than tenfold within every task, up to forty cents an attempt."""
     rng = random.Random(4)
     return [Attempt(task, rng.choice([0.03, 0.06, 0.2, 0.4]), rng.random() < (0.9, 0.7, 0.5, 0.3)[index])
             for index, task in enumerate(TASKS) for _ in range(40)]
@@ -141,78 +140,43 @@ def test_both_arms_of_a_pair_share_the_pair_shock() -> None:
     assert len({pair.baseline.cost for pairs in study.values() for pair in pairs}) > 4
 
 
-def capped_mean(costs: list[float], scale: float, cap: float) -> float:
-    return statistics.mean(min(cost * scale, cap) for cost in costs)
-
-
-def test_the_expected_effect_after_the_cap_is_exact_in_a_world_without_shocks() -> None:
+def test_the_expected_effect_is_the_mean_of_the_recorded_costs() -> None:
     attempts = costly_attempts()
     world = build_world("empirical_aa", attempts, TASKS)
     cell = Cell("empirical_aa", 0.05, 0.8)
     plan = plan_candidate(world, cell, random.Random(1))
-    expected = expected_effects(world, plan, cell, 0.1)
-    baseline, candidate, exceed = [], [], []
+    expected = expected_effects(world, plan, cell)
+    baseline, candidate = [], []
     for task in TASKS:  # an independent computation from the recorded costs, attempt by attempt
         rows = [a for a in attempts if a.task == task]
         wins, losses = [a.cost for a in rows if a.success], [a.cost for a in rows if not a.success]
-        p, q, scale = world.models[task].success_probability, plan.success_probability[task], plan.cost_scale[task]
-        baseline.append(p * capped_mean(wins, 1.0, 0.1) + (1 - p) * capped_mean(losses, 1.0, 0.1))
-        candidate.append(q * capped_mean(wins, scale, 0.1) + (1 - q) * capped_mean(losses, scale, 0.1))
-        exceed += [p * statistics.mean(c > 0.1 for c in wins) + (1 - p) * statistics.mean(c > 0.1 for c in losses),
-                   q * statistics.mean(c * scale > 0.1 for c in wins) + (1 - q) * statistics.mean(c * scale > 0.1 for c in losses)]
-    assert expected["baseline_capped_mean_usd"] == pytest.approx(statistics.mean(baseline), rel=1e-12)
-    assert expected["candidate_capped_mean_usd"] == pytest.approx(statistics.mean(candidate), rel=1e-12)
-    assert expected["capped_cost_cut"] == pytest.approx(1 - statistics.mean(candidate) / statistics.mean(baseline), rel=1e-12)
-    assert expected["cap_exceedance_probability"] == pytest.approx(statistics.mean(exceed), rel=1e-12)
-    assert expected["success_difference_points"] == pytest.approx(5.0, abs=1e-9)
-    assert expected["nominal_raw_cost_cut"] == 0.2 and 0 < expected["capped_cost_cut"] < 0.2  # the cap shrinks the tested cut
-
-
-def test_a_cap_that_never_bites_leaves_the_tested_cut_at_the_nominal_one() -> None:
-    world = build_world("empirical_aa", invented_attempts(), TASKS)
-    cell = Cell("empirical_aa", 0.0, 0.7)
-    expected = expected_effects(world, plan_candidate(world, cell, random.Random(1)), cell, 10.0)
-    assert expected["capped_cost_cut"] == pytest.approx(0.3, rel=1e-12) and expected["cap_exceedance_probability"] == 0.0
-    tight = expected_effects(world, plan_candidate(world, cell, random.Random(1)), cell, 0.0001)
-    assert tight["capped_cost_cut"] == pytest.approx(0.0, abs=1e-12) and tight["cap_exceedance_probability"] > 0.99  # everything is capped
-
-
-def test_a_cost_exactly_at_the_cap_does_not_exceed_it() -> None:
-    capped = diagnostics_tool._capped_moments
-    assert capped(diagnostics_tool.Empirical([0.1]), 1.0, 0.0, 0.1) == (0.1, 0.0)
-    assert capped(diagnostics_tool.Empirical([0.05]), 2.0, 0.0, 0.1) == (0.1, 0.0)  # scaled onto the cap
-    assert capped(diagnostics_tool.Scaled(diagnostics_tool.Empirical([0.2]), 0.5), 1.0, 0.0, 0.1) == (0.1, 0.0)
-    assert capped(diagnostics_tool.Empirical([0.1 + 1e-12]), 1.0, 0.0, 0.1) == (0.1, 1.0)  # just above it does
-    assert capped(diagnostics_tool.Empirical([0.1 - 1e-12]), 1.0, 0.0, 0.1) == (0.1 - 1e-12, 0.0)
-    # A world whose every attempt costs exactly the cap: nothing exceeds it, as a drawn study confirms.
-    world = build_world("empirical_aa", [Attempt(task, 0.1, index % 2 == 0) for task in TASKS for index in range(10)], TASKS)
-    cell = Cell("empirical_aa", 0.0, 1.0)
-    plan = plan_candidate(world, cell, random.Random(1))
-    expected = expected_effects(world, plan, cell, 0.1)
-    assert expected["cap_exceedance_probability"] == 0.0 and expected["baseline_capped_mean_usd"] == pytest.approx(0.1, rel=1e-12)
-    study = draw_study(world, plan, random.Random(2), 8)
-    assert not any(pair.baseline.cost > 0.1 or pair.candidate.cost > 0.1 for pairs in study.values() for pair in pairs)
+        q, scale = plan.success_probability[task], plan.cost_scale[task]
+        baseline.append(statistics.mean(a.cost for a in rows))
+        candidate.append(scale * (q * statistics.mean(wins) + (1 - q) * statistics.mean(losses)))
+    assert set(expected) == {"success_difference_points", "cost_cut", "baseline_mean_usd", "candidate_mean_usd"}
+    assert expected["baseline_mean_usd"] == pytest.approx(statistics.mean(baseline), rel=1e-12)
+    assert expected["candidate_mean_usd"] == pytest.approx(statistics.mean(candidate), rel=1e-12)
+    assert expected["candidate_mean_usd"] / expected["baseline_mean_usd"] == pytest.approx(0.8, rel=1e-12)
+    assert expected["success_difference_points"] == pytest.approx(5.0, abs=1e-9) and expected["cost_cut"] == 0.2
 
 
 @pytest.mark.parametrize("scenario", ["smoothed_aa", "cheap_failures", "shared_run_shocks"])
 def test_the_expected_effect_matches_a_large_simulation_in_the_worlds_with_shocks_and_log_normal_costs(scenario: str) -> None:
-    attempts = costly_attempts()
-    world = build_world(scenario, attempts, TASKS)
+    world = build_world(scenario, costly_attempts(), TASKS)
     cell = Cell(scenario, 0.0, 0.8)
     plan = plan_candidate(world, cell, random.Random(5))
-    expected = expected_effects(world, plan, cell, 0.1)
+    expected = expected_effects(world, plan, cell)
     study = draw_study(world, plan, random.Random(6), 5000)
     pairs = [pair for rows in study.values() for pair in rows]
-    baseline = statistics.mean(min(pair.baseline.cost, 0.1) for pair in pairs)
-    candidate = statistics.mean(min(pair.candidate.cost, 0.1) for pair in pairs)
-    exceeded = statistics.mean([pair.baseline.cost > 0.1 for pair in pairs] + [pair.candidate.cost > 0.1 for pair in pairs])
-    assert baseline == pytest.approx(expected["baseline_capped_mean_usd"], rel=0.03)
-    assert candidate == pytest.approx(expected["candidate_capped_mean_usd"], rel=0.03)
-    assert exceeded == pytest.approx(expected["cap_exceedance_probability"], abs=0.015)
-    assert 1 - candidate / baseline == pytest.approx(expected["capped_cost_cut"], abs=0.04) and expected["capped_cost_cut"] < 0.2
+    baseline = statistics.mean(pair.baseline.cost for pair in pairs)
+    candidate = statistics.mean(pair.candidate.cost for pair in pairs)
+    # 20000 attempts per arm whose costs spread by about their own mean: one standard error is about 1% of the mean.
+    assert baseline == pytest.approx(expected["baseline_mean_usd"], rel=0.04)
+    assert candidate == pytest.approx(expected["candidate_mean_usd"], rel=0.04)
+    assert 1 - candidate / baseline == pytest.approx(expected["cost_cut"], abs=0.04) and expected["cost_cut"] == 0.2
 
 
-def test_the_cells_state_their_true_effects_as_mean_points_and_raw_cost_cuts() -> None:
+def test_the_cells_state_their_true_effects_as_mean_points_and_cost_cuts() -> None:
     cells = power_cells(0.17, task_count=24)
     assert len(cells) == 32
     assert {kind for kind, _, _ in cells} == {"success_gain", "cost_cut"}
@@ -221,8 +185,8 @@ def test_the_cells_state_their_true_effects_as_mean_points_and_raw_cost_cuts() -
     assert [label for label, _ in gains] == ["mean success gain 4.1667 points", "mean success gain 8.3333 points",
                                              "mean success gain 12.5000 points", "mean success gain 16.6667 points"]
     cuts = [(label, cell) for kind, label, cell in cells if kind == "cost_cut" and cell.scenario == "empirical_aa"]
-    assert [label for label, _ in cuts] == ["nominal raw cost cut 0%", "nominal raw cost cut 10%", "nominal raw cost cut 20%",
-                                            "nominal raw cost cut 30%"]
+    assert [label for label, _ in cuts] == ["cost cut 0%", "cost cut 10%", "cost cut 20%",
+                                            "cost cut 30%"]
     assert [cell.cost_ratio for _, cell in cuts] == [1.0, 0.9, 0.8, 0.7] and all(cell.success_difference == 0.0 for _, cell in cuts)
     limited = power_cells(0.1, task_count=24)  # a world with only ten points of headroom cannot give 12.5 or 16.7
     labels = [label for kind, label, cell in limited if kind == "success_gain" and cell.scenario == "empirical_aa"]
@@ -237,17 +201,16 @@ def test_a_study_is_judged_by_the_rule_and_a_route_never_passes_jointly_what_an_
     rng = random.Random(2)
     for _ in range(30):
         study = draw_study(world, plan, rng, 6)
-        passes = study_passes(study, tasks=TASKS, repetitions=6, margins=MARGINS, tolerance=TOLERANCE, support=SUPPORT)
+        passes = study_passes(study, tasks=TASKS, repetitions=6, margins=MARGINS, tolerance=TOLERANCE)
         assert set(passes) == set(diagnostics_tool.ENDPOINTS) | {"resource_joint", "correctness_joint"}
         for route in stats.ROUTES:
             assert passes[f"{route}_joint"] <= (passes[f"{route}_success"] and passes[f"{route}_cost"])
-            decision = stats.decide(study, route=route, tasks=TASKS, repetitions=6, margin=MARGINS[route], tolerance=TOLERANCE,
-                                    cost_support=SUPPORT)  # the same code path the controller runs
+            decision = stats.decide(study, route=route, tasks=TASKS, repetitions=6, margin=MARGINS[route], tolerance=TOLERANCE)  # the same code path the controller runs
             assert passes[f"{route}_joint"] == (decision.label == "nominated")
             assert passes[f"{route}_success"] == decision.gates["nomination_success"].passes
 
 
-OPTIONS = {"repetitions": 4, "margins": MARGINS, "tolerance": TOLERANCE, "support": SUPPORT}
+OPTIONS = {"repetitions": 4, "margins": MARGINS, "tolerance": TOLERANCE}
 
 
 def test_a_cell_run_is_reproducible_and_changes_with_its_seed() -> None:
@@ -267,7 +230,7 @@ def test_a_cell_run_is_reproducible_and_changes_with_its_seed() -> None:
 def test_the_report_separates_endpoint_power_from_joint_power_and_states_what_it_is() -> None:
     attempts = invented_attempts()
     report = diagnose(attempts, TASKS, draws=30, seed=3, **OPTIONS)
-    assert report["label"] == diagnostics_tool.LABEL and "no claim of validity" in report["label"]
+    assert report["label"] == diagnostics_tool.LABEL and "simulation diagnostic only" in report["label"]
     # four scenarios of two distinct gains (the headroom limits the larger two to one cell) and four cost cuts
     assert report["rule_sha256"] == stats.RULE_SHA256 and len(report["cells"]) == 4 * (2 + 4)
     for cell in report["cells"]:
@@ -279,17 +242,17 @@ def test_the_report_separates_endpoint_power_from_joint_power_and_states_what_it
         for row in (*cell["endpoint_power"].values(), *cell["joint_power"].values()):
             assert row["power"] == row["passed"] / 30 and row["wilson_95"][0] <= row["power"] <= row["wilson_95"][1]
             assert row["monte_carlo_standard_error"] >= 0
-        assert cell["independence_proof_applies"] == (cell["scenario"] != "shared_run_shocks")
+        assert cell["pairs_are_independent"] == (cell["scenario"] != "shared_run_shocks")
         if cell["kind"] == "success_gain":
-            assert cell["nominal_raw_cost_cut"] == 0.0 and cell["mean_success_gain_points"] > 0
+            assert cell["cost_cut"] == 0.0 and cell["mean_success_gain_points"] > 0
         else:
             assert cell["mean_success_gain_points"] == 0.0 and cell["expected"]["success_difference_points"] == 0.0
-        assert cell["expected"]["nominal_raw_cost_cut"] == cell["nominal_raw_cost_cut"]
+        assert cell["expected"]["cost_cut"] == cell["cost_cut"]
     assert json.loads(json.dumps(report, allow_nan=False, sort_keys=True)) == report
     assert diagnose(attempts, TASKS, draws=30, seed=3, **OPTIONS) == report
     assert report["parameters"] == {"seed": 3, "draws_per_cell": 30, "repetitions": 4,
                                     "margins": {"resource": "1/10", "correctness": "1/20"}, "cost_tolerance": "3/16",
-                                    "cost_support": SUPPORT.as_dict(), "scenarios": list(diagnostics_tool.SCENARIOS), "tasks": list(TASKS)}
+                                    "scenarios": list(diagnostics_tool.SCENARIOS), "tasks": list(TASKS)}
     gains = [cell for cell in report["cells"] if cell["kind"] == "success_gain"]
     assert [round(cell["mean_success_gain_points"], 4) for cell in gains if cell["scenario"] == "empirical_aa"] == [
         round(100 * gain, 4) for gain in dict.fromkeys(min(k / 4, 0.99 * report["headroom"]) for k in diagnostics_tool.GAIN_SHARES)]
@@ -301,7 +264,7 @@ def test_worker_processes_return_what_one_process_computes() -> None:
 
 
 def power_row(scenario: str, cut: float, joint: float, cost: float = 1.0) -> dict:
-    return {"kind": "cost_cut", "scenario": scenario, "nominal_raw_cost_cut": cut, "joint_power": {"resource": {"power": joint}},
+    return {"kind": "cost_cut", "scenario": scenario, "cost_cut": cut, "joint_power": {"resource": {"power": joint}},
             "endpoint_power": {"resource_cost": {"power": cost}}}
 
 
@@ -310,7 +273,7 @@ def test_the_joint_power_review_flags_a_resource_route_below_eighty_percent() ->
     clear = [power_row(name, 0.2, 0.9, 0.99) for name in diagnostics_tool.SCENARIOS]
     review = joint_power_review([other, *clear])
     assert review["hold_for_review"] is False and review["worlds_below_threshold"] == [] and review["minimum_resource_route_joint_power"] == 0.9
-    assert review["nominal_raw_cost_cut"] == 0.2 and review["threshold"] == 0.8
+    assert review["cost_cut"] == 0.2 and review["threshold"] == 0.8
     assert set(review["resource_route_joint_power"]) == set(diagnostics_tool.SCENARIOS)
     weak = [*clear[:3], power_row("shared_run_shocks", 0.2, 0.79, 0.99)]
     review = joint_power_review(weak)
@@ -343,9 +306,6 @@ def test_the_defaults_are_the_policy(tmp_path: Path, monkeypatch: pytest.MonkeyP
     records.write_text(canonical_json([{"task": "T1", "cost": 0.01, "success": True}]))
     diagnostics_tool.main([str(records)])
     assert seen["tasks"] == list(research.POLICY["tasks"])
-    assert seen["repetitions"] == research.POLICY["repetitions"] and seen["tolerance"] == Fraction(3, 16)
+    assert seen["repetitions"] == research.POLICY["repetitions"] == 12 and seen["tolerance"] == Fraction(3, 16)
     assert seen["margins"] == {"resource": Fraction(1, 10), "correctness": Fraction(1, 20)}
-    assert seen["support"] == research.policy_cost_support() and seen["support"].cap == Fraction(1, 10)
-    with pytest.raises(SystemExit):  # the cap is the approved policy's; a different one would print as approved too
-        diagnostics_tool.main([str(records), "--cap", "1/50"])
     assert (seen["draws"], seen["seed"]) == (diagnostics_tool.DRAWS, diagnostics_tool.SEED)

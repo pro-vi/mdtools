@@ -73,9 +73,9 @@ root's `pins` directory. Both template producer bindings name the initial
 baseline; registered proposals supply each later candidate.
 
 The separately supplied `ResearchGrant` binds that definition and explicit
-iteration, attempt and API-equivalent allocations. The bounded selector accepts
-at most two hypotheses on the fixed six-task, four-repetition design. No default
-grant or saved-result fallback exists.
+iteration, attempt and API-equivalent allocations. One run tests one
+hypothesis over all 24 tasks, twelve repetitions per task per arm, plus two
+canaries: 578 attempts at most. No default grant or saved-result fallback exists.
 
 ```sh
 python -I bench/research.py init /absolute/research-spec.json --grant /absolute/operator-grant.json
@@ -98,11 +98,10 @@ permission, identity and incomplete-evidence faults hold further admission.
 Per-attempt and aggregate USD values are receipt-based stop allocations, not
 guaranteed invoice maxima.
 
-The two-block selector gives correctness priority and independently replays
-published decisions. It preserves all per-task outcomes and failed-trial
-resources. A retained revision is a development decision, not installation,
-release, unseen-task validation or an equivalence claim. Small improvements can
-remain undetected under its fixed noise margins.
+The label comes from the rule in `bench/E2E.md` ("Decision rule and power
+diagnostics"). The report preserves all per-task outcomes and failed-trial
+resources. A nomination permits independent validation only: it is not
+installation, release, unseen-task validation or an equivalence claim.
 
 `status` and `report` are read-only with respect to trials. Initialization and
 registration make no provider calls. `advance` may execute only under the supplied

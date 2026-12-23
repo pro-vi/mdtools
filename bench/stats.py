@@ -13,24 +13,21 @@ and leaving it out was not accepted) and InsufficientPairsError (too few known p
 for the statistic).
 
 The decision rule (`decide`) turns complete task-paired observations into one of three labels for a predeclared route, with
-fixed-horizon product tests. A test multiplies one nonnegative factor per pair into an evidence value. When the pairs are
-independent given the frozen candidate and the null hypothesis holds, the expectation of every factor product is at most one
-(the geometric mean of the pair expectations does not exceed their arithmetic mean), so by Markov's inequality the probability
-that the evidence reaches a threshold T is at most 1/T, whatever the variance and the distribution. That holds for the
-success difference, a mean of {-1, 0, 1} outcomes tested exactly from the gain, loss and tie counts, and for a cost score
-bounded below by -1. Nothing is estimated and no normal approximation is involved. The tests are fixed-horizon: only the complete frozen panel is read, and an evidence value that crossed a threshold
-part way authorizes nothing. All arithmetic is on exact integers and fractions, margins and costs included; a float never
-decides a label. A nomination needs both endpoints of its route at threshold 200 (alpha .005); each of the two rejection
-components needs threshold 400, which splits the same .005 between them. Diagnostics (`diagnostics`) are computed apart from the
-rule and nothing in `decide` reads them. `RULE_SHA256` binds the source of the functions that decide a label and the constants
-in `RULE`, so a change to either is a different rule.
+fixed-horizon stratified tests. A test reads one score per pair, averages the scores within each task and weighs every task
+equally. Its standard error comes from the spread of the scores between the repetitions of each task, so differences between
+tasks are never counted as noise. It passes when the mean is positive and at least a fixed number of standard errors from zero:
+2.7 for a nomination, 3 for a rejection. The error rates are approximate and rest on simulation (`research.GUARANTEE_STATEMENT`
+gives them). The tests are fixed-horizon: only the complete frozen panel is read, and a value that crossed a threshold part way
+authorizes nothing. All arithmetic is on exact fractions, margins
+and costs included; no square root and no float decides a label. A nomination needs both endpoints of its
+route; a rejection needs either of its components. Diagnostics (`diagnostics`) are computed apart from the rule and nothing in
+`decide` reads them. `RULE_SHA256` binds the source of the functions that decide a label and the constants in `RULE`, so a
+change to either is a different rule.
 """
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-import decimal
-from decimal import Decimal
 from fractions import Fraction
 import inspect
 import math
@@ -226,26 +223,19 @@ LABELS = ("nominated", "rejected", "inconclusive")
 SUCCESS_LOSS = "success_loss_beyond_margin"
 COST_INCREASE = "cost_increase"
 COST_BEYOND_TOLERANCE = "cost_beyond_tolerance"
-COST_SUPPORT_NOT_ESTABLISHED = "cost_support_not_established"
 RESOURCE_ESTABLISHED = "resource_requirements_established"
 CORRECTNESS_ESTABLISHED = "correctness_requirements_established"
 NOT_ESTABLISHED = "route_requirements_not_established"
 # Every reason `classify` gives, the one list a consumer decodes. A run rejected before any trial has its own reasons in
 # `bench.research`.
-REASONS = (SUCCESS_LOSS, COST_INCREASE, COST_BEYOND_TOLERANCE, COST_SUPPORT_NOT_ESTABLISHED, RESOURCE_ESTABLISHED,
-           CORRECTNESS_ESTABLISHED, NOT_ESTABLISHED)
-# A nomination passes at evidence 200 (alpha .005: Markov gives P(evidence >= 200) <= 1/200 under the null). Each of the two
-# rejection components passes at 400, so the rejection error of a proposal stays within the same .005 whichever component fires.
-NOMINATION_THRESHOLD = 200
-REJECTION_THRESHOLD = 400
-# The success tests mix this many fixed bets, lambda_j = j / (16 * (1 + mu0)), by an equal-weight arithmetic mean. The bets are
-# never chosen or maximized after the data: the mixture pays for using all of them, a maximum would not be a valid test.
-SUCCESS_BETS = 16
-# What a report says about the status of the guarantee: it is claimed only when both endpoints of a route have a supported target.
-GUARANTEE = "fixed_panel_guarantee_conditional"
-EXPLORATORY = "exploratory mechanism diagnostic; not nomination-eligible"
-CAPPED_DEVELOPMENT_UTILITY = "capped_development_utility"
-APPROVED_BOUNDED_METRIC = "approved_bounded_metric"
+REASONS = (SUCCESS_LOSS, COST_INCREASE, COST_BEYOND_TOLERANCE, RESOURCE_ESTABLISHED, CORRECTNESS_ESTABLISHED, NOT_ESTABLISHED)
+# How many standard errors above zero the mean score of a test must be. Three tasks carry most of the cost variance, so a normal
+# quantile for 1 in 200 (2.576) passes too often; 2.7 brings the simulated rate to about 1 in 200 at 12 repetitions. A rejection has
+# two components, so each needs 3, about 1 in 400.
+NOMINATION_ERRORS = Fraction(27, 10)
+REJECTION_ERRORS = Fraction(3)
+# What a report says about the status of the error rates.
+GUARANTEE = "approximate_error_by_simulation"
 COST_SCORES = ("cost_improvement", "cost_tolerance", "cost_increase", "cost_excess")
 
 
@@ -256,7 +246,7 @@ class DecisionFault(RuntimeError):
 
 def receipt_amount(value: int | float) -> Fraction:
     """The exact decimal a receipt recorded: a float's shortest round-trip digits, as accounting reads it (``Decimal(str(x))``),
-    never its binary expansion, so 0.1 is exactly one tenth and a cost compares with its cap without rounding."""
+    never its binary expansion, so 0.1 is exactly one tenth."""
     if type(value) is float:
         return Fraction(repr(value))
     if type(value) is int:
@@ -265,42 +255,12 @@ def receipt_amount(value: int | float) -> Fraction:
 
 
 @dataclass(frozen=True)
-class CostSupport:
-    """The support that makes a cost gate valid, and who allowed it.
-
-    A raw receipt cost has no verified upper bound: a complete attempt may exceed its allowance, so no gate on raw dollars is
-    valid. The development cost target is a capped utility instead, each attempt scored `min(cost, cap)`, which is bounded by
-    construction. It measures something other than raw dollars and certifies no raw saving. `provenance` names the authority
-    for that metric; only `APPROVED_BOUNDED_METRIC` makes the support usable, and the policy record carrying it is what binds
-    the approval. A cap is never inferred from an attempt allowance or from the largest observed cost.
-    """
-    metric: str
-    cap: Fraction
-    provenance: str
-
-    def __post_init__(self) -> None:
-        if self.metric != CAPPED_DEVELOPMENT_UTILITY:
-            raise ValueError(f"the cost metric must be {CAPPED_DEVELOPMENT_UTILITY!r}")
-        if type(self.cap) is not Fraction or self.cap <= 0:
-            raise ValueError("the cost cap must be a positive exact fraction")
-        require_text(self.provenance, "cost support provenance")
-
-    @property
-    def approved(self) -> bool:
-        return self.provenance == APPROVED_BOUNDED_METRIC
-
-    def as_dict(self) -> dict[str, str]:
-        return {"metric": self.metric, "cap_usd": str(self.cap), "provenance": self.provenance}
-
-
-@dataclass(frozen=True)
 class Panel:
-    """The complete frozen rectangle of pairs, reduced to what the tests read: the success counts and the exact cost amounts."""
+    """The complete frozen rectangle of pairs, reduced to what the tests read. The three tuples hold every pair in the same order:
+    task by task, each task's `repetitions` pairs together. A success change is candidate minus baseline, in {-1, 0, 1}."""
     tasks: int
     repetitions: int
-    gains: int
-    losses: int
-    ties: int
+    success_changes: tuple[int, ...]
     baseline_costs: tuple[Fraction, ...]
     candidate_costs: tuple[Fraction, ...]
 
@@ -317,14 +277,13 @@ def _panel(by_task: Mapping[str, Sequence[Pair]], tasks: Sequence[str], repetiti
     or success is refused, never padded or dropped. With every task holding the same number of pairs, the equal-task mean
     equals the mean over all pairs.
     """
-    if type(repetitions) is not int or repetitions < 1:
-        raise ValueError("repetitions must be a positive integer")
+    if type(repetitions) is not int or repetitions < 2:
+        raise ValueError("repetitions must be an integer of at least 2: a task's spread needs two pairs")
     if not tasks or len(set(tasks)) != len(tasks):
         raise ValueError("tasks must be a non-empty list of distinct ids")
     if set(by_task) != set(tasks):
         raise CorruptPairingError("the pairs are not those of exactly the frozen tasks")
-    gains = losses = 0
-    baseline_costs, candidate_costs, experiments = [], [], set()
+    success_changes, baseline_costs, candidate_costs, experiments = [], [], [], set()
     for task, pairs in by_task.items():
         if len(pairs) != repetitions or {pair.baseline.repetition for pair in pairs} != set(range(repetitions)):
             raise CorruptPairingError(f"task {task!r} does not hold exactly the frozen {repetitions} repetitions")
@@ -334,143 +293,111 @@ def _panel(by_task: Mapping[str, Sequence[Pair]], tasks: Sequence[str], repetiti
             paired_differences(pairs, measure)  # refuses an unknown value
         for pair in pairs:
             experiments.add(pair.baseline.experiment)
-            gains += int(pair.candidate.success and not pair.baseline.success)
-            losses += int(pair.baseline.success and not pair.candidate.success)
+            success_changes.append(int(pair.candidate.success) - int(pair.baseline.success))
             baseline_costs.append(receipt_amount(pair.baseline.cost))
             candidate_costs.append(receipt_amount(pair.candidate.cost))
     if len(experiments) != 1:
         raise CorruptPairingError("a decision cannot pool experiments")
-    ties = len(baseline_costs) - gains - losses
-    return Panel(len(tasks), repetitions, gains, losses, ties, tuple(baseline_costs), tuple(candidate_costs))
+    return Panel(len(tasks), repetitions, tuple(success_changes), tuple(baseline_costs), tuple(candidate_costs))
 
 
-def success_evidence(gains: int, losses: int, ties: int, tested_mean: Fraction) -> Fraction:
-    """Evidence against `mean of X <= tested_mean` for pairs with X in {-1, 0, 1}, from the counts of X = 1, -1 and 0.
+def cost_scores(kind: str, baseline: Sequence[Fraction], candidate: Sequence[Fraction], *, tolerance: Fraction) -> list[Fraction]:
+    """One score per pair, in exact dollars, positive when the pair favors what the test wants to show.
 
-    The mean of the sixteen products of 1 + lambda_j * (X - mu0), lambda_j = j / (16 * (1 + mu0)), with mu0 = tested_mean, which
-    must lie strictly between -1 and 1 so every factor is nonnegative. Under mu0 = u / v and D = 16 * (v + u) the factor of a
-    gain is (D + j * (v - u)) / D, of a loss (D - j * (v + u)) / D and of a tie (D - j * u) / D; the sum of the sixteen
-    integer products over 16 * D ** pairs is exact, and a zero factor makes its product zero (0 ** 0 is 1). The expectation
-    is at most one when the mean of the pairs' expected X is at most mu0, however the pairs differ. Testing mean(X) >= -m is
-    this function on the swapped counts with mu0 = +m. A negative tested mean is a non-inferiority test, zero a superiority test.
+    cost_improvement b - c tests a saving, cost_tolerance (1 + tolerance) * b - c a cost within the tolerance, cost_increase c - b
+    a rise, and cost_excess c - (1 + tolerance) * b a cost beyond the tolerance.
     """
-    for count in (gains, losses, ties):
-        if type(count) is not int or count < 0:
-            raise ValueError("the counts must be nonnegative integers")
-    if type(tested_mean) is not Fraction or not -1 < tested_mean < 1:
-        raise ValueError("the tested mean must be an exact fraction strictly between -1 and 1")
-    u, v = tested_mean.numerator, tested_mean.denominator
-    denominator = SUCCESS_BETS * (v + u)
-    total = sum((denominator + j * (v - u)) ** gains * (denominator - j * (v + u)) ** losses * (denominator - j * u) ** ties
-                for j in range(1, SUCCESS_BETS + 1))
-    return Fraction(total, SUCCESS_BETS * denominator ** (gains + losses + ties))
+    if kind not in COST_SCORES:
+        raise ValueError(f"cost score must be one of {COST_SCORES}")
+    scale = 1 + tolerance if kind in ("cost_tolerance", "cost_excess") else Fraction(1)
+    sign = 1 if kind in ("cost_improvement", "cost_tolerance") else -1
+    return [sign * (scale * b - c) for b, c in zip(baseline, candidate)]
 
 
-def cost_scores(kind: str, baseline: Sequence[Fraction], candidate: Sequence[Fraction], *, cap: Fraction,
-                tolerance: Fraction) -> list[Fraction]:
-    """One score per pair of capped amounts b = min(baseline, cap) and c = min(candidate, cap), exact.
+def stratified(scores: Sequence[Fraction], repetitions: int) -> tuple[Fraction, Fraction]:
+    """(mean, squared standard error) of the scores, which hold each task's `repetitions` values together, task by task.
 
-    cost_improvement (b - c) / cap tests a saving, cost_tolerance ((1 + tolerance) * b - c) / cap a cost within the tolerance,
-    cost_increase (c - b) / cap a rise, and cost_excess (c - (1 + tolerance) * b) / ((1 + tolerance) * cap) a cost beyond the
-    tolerance. With the cap, every score is at least -1, so the factor 1 + score is not negative.
+    The mean weighs every task equally. The variance of one task is the unbiased sample variance of its own scores, so the squared
+    standard error is the sum over tasks of variance / repetitions, over the square of the number of tasks.
     """
-    scale = 1 + tolerance
-    scores = []
-    for raw_baseline, raw_candidate in zip(baseline, candidate):
-        b, c = min(raw_baseline, cap), min(raw_candidate, cap)
-        if kind == "cost_improvement":
-            scores.append((b - c) / cap)
-        elif kind == "cost_tolerance":
-            scores.append((scale * b - c) / cap)
-        elif kind == "cost_increase":
-            scores.append((c - b) / cap)
-        elif kind == "cost_excess":
-            scores.append((c - scale * b) / (scale * cap))
-        else:
-            raise ValueError(f"cost score must be one of {COST_SCORES}")
-    return scores
+    if type(repetitions) is not int or repetitions < 2:
+        raise ValueError("a task's spread needs at least two repetitions")
+    if not scores or len(scores) % repetitions or any(type(score) is not Fraction for score in scores):
+        raise ValueError("the scores must be exact fractions, the same number for every task")
+    strata = [scores[start:start + repetitions] for start in range(0, len(scores), repetitions)]
+    means = [sum(stratum, Fraction(0)) / repetitions for stratum in strata]
+    spread = sum((sum(((score - mean) ** 2 for score in stratum), Fraction(0)) for stratum, mean in zip(strata, means)), Fraction(0))
+    return sum(means, Fraction(0)) / len(strata), spread / ((repetitions - 1) * repetitions * len(strata) ** 2)
 
 
-def cost_evidence(scores: Sequence[Fraction]) -> Fraction:
-    """The product of 1 + score over the pairs: one fixed bet, exact.
-
-    A score is a fraction at least -1; the factor is zero when it equals -1 and a zero factor makes the whole product zero
-    (never replaced by a small number). With the mean score at most zero and independent pairs the expectation is at most one.
-    """
-    if not scores or any(type(score) is not Fraction or score < -1 for score in scores):
-        raise ValueError("cost scores must be exact fractions, each at least -1")
-    scale = math.lcm(*(score.denominator for score in scores))
-    return Fraction(math.prod(score.numerator * (scale // score.denominator) + scale for score in scores), scale ** len(scores))
-
-
-_EVIDENCE_DIGITS = decimal.Context(prec=15)
-
-
-def evidence_text(value: Fraction) -> str:
-    """An evidence value as scientific text of 15 significant digits for a report; the label never reads it."""
-    return "0" if value == 0 else format(_EVIDENCE_DIGITS.divide(Decimal(value.numerator), Decimal(value.denominator)), ".14E")
-
-
-def reaches(evidence: Fraction, threshold: int) -> bool:
-    """The one comparison that decides a test: on exact values, with equality passing; no tolerance and no rounding."""
-    return evidence >= threshold
+def clears(mean: Fraction, squared_error: Fraction, errors: Fraction, *, needs_spread: bool) -> bool:
+    """The one comparison that decides a test: the mean is positive and at least `errors` standard errors from zero, on exact
+    values, with equality passing. Scores that never vary have no measured error. A nomination `needs_spread`, so it is not given on
+    them; a rejection is, because a loss that never varies is the plainest one."""
+    return mean > 0 and mean * mean >= errors * errors * squared_error and (squared_error > 0 or not needs_spread)
 
 
 @dataclass(frozen=True)
 class Gate:
-    """One product test: what it tests, its evidence value and the threshold it must reach."""
+    """One stratified test: what it tests, the mean score, its squared standard error, how many errors it must clear and whether
+    it did."""
     kind: str
-    evidence: Fraction
-    threshold: int
+    mean: Fraction
+    squared_error: Fraction
+    errors: Fraction
+    passes: bool
     detail: Mapping[str, object]
 
     @property
-    def passes(self) -> bool:
-        return reaches(self.evidence, self.threshold)
+    def statistic(self) -> float | None:
+        """The mean over its standard error, for a report. The label never reads it."""
+        return _over_error(self.mean, self.squared_error)
 
     def as_dict(self) -> dict[str, object]:
-        return {"kind": self.kind, "evidence": evidence_text(self.evidence), "threshold": self.threshold,
-                "passes": self.passes, **self.detail}
+        return {"kind": self.kind, "mean_score": float(self.mean), "standard_error": math.sqrt(self.squared_error),
+                "statistic": self.statistic, "required": str(self.errors), "passes": self.passes, **self.detail}
 
 
-def _success_gate(kind: str, panel: Panel, tested_mean: Fraction, threshold: int, *, negated: bool) -> Gate:
-    """A success test on X = candidate - baseline, or on -X when `negated`, whose gains are then the baseline-only successes."""
-    gains, losses = (panel.losses, panel.gains) if negated else (panel.gains, panel.losses)
-    return Gate(kind, success_evidence(gains, losses, panel.ties, tested_mean), threshold,
-                {"tested_mean": str(tested_mean), "variable": "baseline_minus_candidate" if negated else "candidate_minus_baseline",
-                 "bets": SUCCESS_BETS, "gain_pairs": gains, "loss_pairs": losses, "tie_pairs": panel.ties})
+def _gate(kind: str, scores: Sequence[Fraction], panel: Panel, detail: Mapping[str, object], *, nomination: bool) -> Gate:
+    """The test of one list of pair scores, judged as a nomination or as a rejection."""
+    errors = NOMINATION_ERRORS if nomination else REJECTION_ERRORS
+    mean, squared_error = stratified(scores, panel.repetitions)
+    return Gate(kind, mean, squared_error, errors, clears(mean, squared_error, errors, needs_spread=nomination), detail)
 
 
-def _cost_gate(kind: str, panel: Panel, support: CostSupport, tolerance: Fraction, threshold: int) -> Gate:
-    scores = cost_scores(kind, panel.baseline_costs, panel.candidate_costs, cap=support.cap, tolerance=tolerance)
-    detail = {"metric": support.metric, "cap_usd": str(support.cap), "bet": 1, "pairs": panel.pairs}
+def _success_gate(kind: str, panel: Panel, tested_mean: Fraction, *, nomination: bool) -> Gate:
+    """A test that the mean of X exceeds `tested_mean`, with X = candidate - baseline, or its negative for a rejection. The score of
+    a pair is X - tested_mean."""
+    sign = 1 if nomination else -1
+    return _gate(kind, [sign * change - tested_mean for change in panel.success_changes], panel,
+                 {"tested_mean": str(tested_mean), "variable": "candidate_minus_baseline" if nomination else "baseline_minus_candidate",
+                  "gain_pairs": panel.success_changes.count(sign), "loss_pairs": panel.success_changes.count(-sign),
+                  "tie_pairs": panel.success_changes.count(0)}, nomination=nomination)
+
+
+def _cost_gate(kind: str, panel: Panel, tolerance: Fraction, *, nomination: bool) -> Gate:
+    detail = {"metric": "usd_per_attempt", "pairs": panel.pairs}
     if kind in ("cost_tolerance", "cost_excess"):
         detail["tolerance"] = str(tolerance)
-    return Gate(kind, cost_evidence(scores), threshold, detail)
+    return _gate(kind, cost_scores(kind, panel.baseline_costs, panel.candidate_costs, tolerance=tolerance), panel, detail,
+                 nomination=nomination)
 
 
-def classify(route: str, *, nominate_success: bool, nominate_cost: bool | None, reject_success: bool,
-             reject_cost: bool | None) -> tuple[str, str]:
-    """(label, reason) for a route from which of its four product tests passed; None for a cost test means no cost support.
+def classify(route: str, *, nominate_success: bool, nominate_cost: bool, reject_success: bool, reject_cost: bool) -> tuple[str, str]:
+    """(label, reason) for a route from which of its four tests passed.
 
     A nomination needs both its endpoints, a rejection either of its components, and a nomination and a rejection of the same
     quantity cannot both hold: that is a `DecisionFault`. A rejection by success loss takes precedence over one by cost, and
-    both stay visible in the gates. Without cost support nothing is nominated, whatever the success test says, and the reason
-    says so; a success-loss rejection is still given. Anything else is inconclusive: failure to establish a requirement is not
-    equality.
+    both stay visible in the gates. Anything else is inconclusive: failure to establish a requirement is not equality.
     """
     if route not in ROUTES:
         raise ValueError(f"route must be one of {ROUTES}")
-    if (nominate_cost is None) != (reject_cost is None):
-        raise ValueError("the cost tests are both given or both missing")
     if (nominate_success and reject_success) or (nominate_cost and reject_cost):
         raise DecisionFault("a nomination and a rejection of one quantity both hold")
     if reject_success:
         return "rejected", SUCCESS_LOSS
     if reject_cost:
         return "rejected", COST_INCREASE if route == "resource" else COST_BEYOND_TOLERANCE
-    if nominate_cost is None:
-        return "inconclusive", COST_SUPPORT_NOT_ESTABLISHED
     if nominate_success and nominate_cost:
         return "nominated", RESOURCE_ESTABLISHED if route == "resource" else CORRECTNESS_ESTABLISHED
     return "inconclusive", NOT_ESTABLISHED
@@ -478,57 +405,41 @@ def classify(route: str, *, nominate_success: bool, nominate_cost: bool | None, 
 
 @dataclass(frozen=True)
 class Decision:
-    """The label for one route with the four product tests it rests on and the exact differences it was read beside.
+    """The label for one route with the four tests it rests on and the exact differences it was read beside.
 
-    The success difference and the cost differences are candidate minus baseline, equal-task means (the panel is rectangular,
-    so they are also the means over all pairs), exact. `cost_difference` is raw dollars; `capped_cost_difference` is the mean of
-    min(candidate, cap) - min(baseline, cap) in dollars and exists only with a cost support. Gates a missing cost support
-    prevents are None.
+    The success difference and the cost difference are candidate minus baseline, equal-task means (the panel is rectangular, so
+    they are also the means over all pairs), exact. `cost_difference` is dollars per attempt.
     """
     route: str
     label: str
     reason: str
     margin: Fraction
     tolerance: Fraction
-    cost_support: CostSupport | None
     tasks: int
     repetitions: int
     success_difference: Fraction
     cost_difference: Fraction
-    capped_cost_difference: Fraction | None
-    gates: Mapping[str, Gate | None]
-
-    @property
-    def supported(self) -> bool:
-        return self.cost_support is not None and self.cost_support.approved
-
-    @property
-    def guarantee(self) -> str:
-        return GUARANTEE if self.supported else EXPLORATORY
+    gates: Mapping[str, Gate]
 
     def as_dict(self) -> dict[str, object]:
-        return {"route": self.route, "label": self.label, "reason": self.reason, "guarantee": self.guarantee,
-                # What the guarantee rests on: the panel is checked complete, independence is assumed and never tested here.
-                "assumptions": {"complete_horizon": "verified", "pair_independence": "assumed",
-                                "bounded_cost_support": "approved" if self.supported else "not_established"},
+        return {"route": self.route, "label": self.label, "reason": self.reason, "guarantee": GUARANTEE,
+                # What the error rates rest on: the panel is checked complete, independence is assumed and never tested here.
+                "assumptions": {"complete_horizon": "verified", "pair_independence": "assumed", "error_rates": "simulated"},
                 "coverage": {"tasks": self.tasks, "pairs_per_task": self.repetitions, "pairs": self.tasks * self.repetitions},
                 "success_difference": float(self.success_difference), "cost_difference": float(self.cost_difference),
-                "capped_cost_difference": None if self.capped_cost_difference is None else float(self.capped_cost_difference),
                 "success_margin": str(self.margin), "cost_tolerance": str(self.tolerance),
-                "cost_support": None if self.cost_support is None else self.cost_support.as_dict(),
-                "gates": {name: None if gate is None else gate.as_dict() for name, gate in self.gates.items()}}
+                "gates": {name: gate.as_dict() for name, gate in self.gates.items()}}
 
 
 def decide(by_task: Mapping[str, Sequence[Pair]], *, route: str, tasks: Sequence[str], repetitions: int, margin: Fraction,
-           tolerance: Fraction, cost_support: CostSupport | None) -> Decision:
+           tolerance: Fraction) -> Decision:
     """Label the complete frozen panel `nominated`, `rejected` or `inconclusive` for a predeclared route (see `classify`).
 
-    The route, the horizon (every one of `tasks`, `repetitions` times), the success margin, the cost tolerance and the cost
-    support are the caller's predeclaration; nothing here chooses them, and no default cap exists. The margin is the route's: the
-    resource route nominates a success loss no worse than it (non-inferiority at -margin) and rejects a loss beyond it, the
-    correctness route nominates only a success gain (superiority) and rejects a loss beyond its margin. The resource route
-    nominates a saving, (b - c) / cap, and rejects a rise, (c - b) / cap; the correctness route nominates a cost within the
-    tolerance, ((1 + tolerance) * b - c) / cap, and rejects a cost beyond it. Nomination tests pass at 200, rejection tests at 400.
+    The route, the horizon (every one of `tasks`, `repetitions` times), the success margin and the cost tolerance are the caller's
+    predeclaration; nothing here chooses them. The margin is the route's: the resource route nominates a success loss no worse than
+    it (non-inferiority at -margin) and rejects a loss beyond it, the correctness route nominates only a success gain (superiority)
+    and rejects a loss beyond its margin. The resource route nominates a saving, b - c, and rejects a rise, c - b; the correctness
+    route nominates a cost within the tolerance, (1 + tolerance) * b - c, and rejects a cost beyond it.
     """
     if route not in ROUTES:
         raise ValueError(f"route must be one of {ROUTES}")
@@ -536,56 +447,42 @@ def decide(by_task: Mapping[str, Sequence[Pair]], *, route: str, tasks: Sequence
         raise ValueError("margin must be an exact fraction strictly between 0 and 1")
     if type(tolerance) is not Fraction or tolerance < 0:
         raise ValueError("tolerance must be an exact nonnegative fraction")
-    if cost_support is not None and not isinstance(cost_support, CostSupport):
-        raise ValueError("cost support must be a CostSupport or None")
     panel = _panel(by_task, tasks, repetitions)
     resource = route == "resource"
-    gates: dict[str, Gate | None] = {
+    gates = {
         "nomination_success": _success_gate("non_inferiority" if resource else "superiority", panel,
-                                            -margin if resource else Fraction(0), NOMINATION_THRESHOLD, negated=False),
-        "nomination_cost": None, "rejection_success": _success_gate("success_loss", panel, margin, REJECTION_THRESHOLD, negated=True),
-        "rejection_cost": None}
-    supported = cost_support is not None and cost_support.approved
-    if supported:
-        gates["nomination_cost"] = _cost_gate("cost_improvement" if resource else "cost_tolerance", panel, cost_support,
-                                              tolerance, NOMINATION_THRESHOLD)
-        gates["rejection_cost"] = _cost_gate("cost_increase" if resource else "cost_excess", panel, cost_support,
-                                             tolerance, REJECTION_THRESHOLD)
-    passed = {name: None if gate is None else reaches(gate.evidence, gate.threshold) for name, gate in gates.items()}
-    label, reason = classify(route, nominate_success=passed["nomination_success"], nominate_cost=passed["nomination_cost"],
-                             reject_success=passed["rejection_success"], reject_cost=passed["rejection_cost"])
-    capped = None
-    if supported:
-        capped = sum((min(c, cost_support.cap) - min(b, cost_support.cap)
-                      for b, c in zip(panel.baseline_costs, panel.candidate_costs)), Fraction(0)) / panel.pairs
-    return Decision(route, label, reason, margin, tolerance, cost_support, panel.tasks, panel.repetitions,
-                    Fraction(panel.gains - panel.losses, panel.pairs),
-                    (sum(panel.candidate_costs, Fraction(0)) - sum(panel.baseline_costs, Fraction(0))) / panel.pairs,
-                    capped, gates)
+                                            -margin if resource else Fraction(0), nomination=True),
+        "nomination_cost": _cost_gate("cost_improvement" if resource else "cost_tolerance", panel, tolerance, nomination=True),
+        "rejection_success": _success_gate("success_loss", panel, margin, nomination=False),
+        "rejection_cost": _cost_gate("cost_increase" if resource else "cost_excess", panel, tolerance, nomination=False)}
+    label, reason = classify(route, nominate_success=gates["nomination_success"].passes, nominate_cost=gates["nomination_cost"].passes,
+                             reject_success=gates["rejection_success"].passes, reject_cost=gates["rejection_cost"].passes)
+    return Decision(route, label, reason, margin, tolerance, panel.tasks, panel.repetitions,
+                    Fraction(sum(panel.success_changes), panel.pairs),
+                    (sum(panel.candidate_costs, Fraction(0)) - sum(panel.baseline_costs, Fraction(0))) / panel.pairs, gates)
 
 
 # The code that turns observations into a label. Its source is the rule's identity: editing any of it (a comment included) means
 # a new rule. The diagnostics, the per-task outcomes and the report views are outside it because nothing in `decide` reads them.
-DECISION_CODE = (pair_observations, PairedDifferences, paired_differences, receipt_amount, CostSupport, _panel, success_evidence,
-                 cost_scores, cost_evidence, reaches, _success_gate, _cost_gate, classify, decide)
+DECISION_CODE = (pair_observations, PairedDifferences, paired_differences, receipt_amount, _panel, cost_scores, stratified, clears,
+                 Gate, _gate, _success_gate, _cost_gate, classify, decide)
 
 
 def source_digest(code: Iterable[object]) -> str:
     return sha256_text("\n".join(textwrap.dedent(inspect.getsource(item)) for item in code))
 
 
-# What the rule is, for the policy record and every report: its code, thresholds, bets, scores and the contrasts each route reads.
+# What the rule is, for the policy record and every report: its code, thresholds, scores and the contrasts each route reads.
 RULE = {
-    "kind": "fixed_horizon_product_tests",
+    "kind": "fixed_horizon_stratified_tests",
     "decision_source_sha256": source_digest(DECISION_CODE),
-    "thresholds": {"nomination": NOMINATION_THRESHOLD, "rejection": REJECTION_THRESHOLD},
-    "success": {"counts": ["gain", "loss", "tie"], "bets": SUCCESS_BETS,
-                "grid": f"lambda_j = j / ({SUCCESS_BETS} * (1 + mu0)), j = 1..{SUCCESS_BETS}",
-                "evidence": f"arithmetic mean of the {SUCCESS_BETS} products of 1 + lambda_j * (X - mu0)"},
-    "cost": {"metric": CAPPED_DEVELOPMENT_UTILITY, "bet": 1, "evidence": "product of 1 + score",
-             "scores": {"cost_improvement": "(b - c) / B", "cost_tolerance": "((1 + tau) * b - c) / B",
-                        "cost_increase": "(c - b) / B", "cost_excess": "(c - (1 + tau) * b) / ((1 + tau) * B)"},
-             "capped": "b = min(baseline cost, B), c = min(candidate cost, B)"},
+    "standard_errors_required": {"nomination": str(NOMINATION_ERRORS), "rejection": str(REJECTION_ERRORS)},
+    "test": "mean > 0 and mean ** 2 >= errors ** 2 * squared_error, on the equal-task mean of the pair scores",
+    "squared_error": "sum over tasks of the sample variance of its scores / repetitions, over tasks ** 2; at zero a nomination does not pass",
+    "success": {"score": "X - mu0, X = candidate - baseline success, or its negative for a loss"},
+    "cost": {"metric": "usd_per_attempt",
+             "scores": {"cost_improvement": "b - c", "cost_tolerance": "(1 + tau) * b - c", "cost_increase": "c - b",
+                        "cost_excess": "c - (1 + tau) * b"}},
     "contrasts": {"resource": {"nomination": ["non_inferiority at mu0 = -margin", "cost_improvement"],
                                "rejection": ["success_loss at mu0 = +margin on -X", "cost_increase"]},
                   "correctness": {"nomination": ["superiority at mu0 = 0", "cost_tolerance"],
@@ -600,6 +497,17 @@ def _sample_variance(values: Sequence[float]) -> float | None:
 def _clustered_se(task_effects: Sequence[float]) -> float | None:
     variance = _sample_variance(task_effects)
     return None if variance is None else math.sqrt(variance / len(task_effects))
+
+
+def _over_error(mean: Fraction, squared_error: Fraction) -> float | None:
+    return float(mean) / math.sqrt(squared_error) if squared_error else None
+
+
+def _mean_over_error(values: Sequence[Fraction]) -> float | None:
+    """The mean over its standard error; None for fewer than two values or values that do not vary."""
+    if len(values) < 2:
+        return None
+    return _over_error(*stratified(values, len(values)))
 
 
 def _covariance_and_correlation(xs: Sequence[float], ys: Sequence[float]) -> tuple[float | None, float | None]:
@@ -639,8 +547,10 @@ def task_outcomes(by_task: Mapping[str, Sequence[Pair]]) -> list[dict[str, objec
 def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Sequence[int]]) -> dict[str, object]:
     """Descriptive information only. Nothing in `decide` reads this and a verdict never changes with it.
 
-    No interval, power or detectable-effect figure is given: the rule has no variance estimate to base one on. Every undefined
-    quantity is None and stays None. The task-clustered standard error treats the task effects as the sample, which the
+    No interval, power or detectable-effect figure is given. Every undefined quantity is None and stays None. The repetition
+    statistic divides the mean of the per-repetition candidate-minus-baseline differences by its own standard error. Compare its
+    size with a gate that tests the same difference against zero (a saving, a rise or a success gain): when it is much smaller,
+    whole repetitions moved one role and not the other, which the rule assumes does not happen. The task-clustered standard error treats the task effects as the sample, which the
     hand-selected tasks are not; a within-task correlation is over repetitions of one task, not pooled across tasks whose
     difficulty differs; a time block keeps whole pairs.
     """
@@ -655,6 +565,10 @@ def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Seque
             covariance, correlation = _covariance_and_correlation(baseline, candidate)
             entry[measure] = {"covariance": _finite_or_none(covariance), "correlation": _finite_or_none(correlation)}
         correlations[task] = entry
+    repetitions = sorted(set.intersection(*({pair.baseline.repetition for pair in found} for found in by_task.values())))
+    chosen = [[pair for found in by_task.values() for pair in found if pair.baseline.repetition == repetition] for repetition in repetitions]
+    rounds = {measure: [sum((receipt_amount(getattr(pair.candidate, measure) + 0) - receipt_amount(getattr(pair.baseline, measure) + 0)
+                             for pair in pairs), Fraction(0)) / len(pairs) for pairs in chosen] for measure in MEASURES}
     summaries = []
     for block in blocks:
         members = set(block)
@@ -668,6 +582,9 @@ def diagnostics(by_task: Mapping[str, Sequence[Pair]], *, blocks: Sequence[Seque
                                           "tasks": len(by_task),
                                           "success_difference": _clustered_se(list(per_task["success"].values())),
                                           "cost_difference": _clustered_se(list(per_task["cost"].values()))},
+        "repetition_statistic": {"label": "mean over standard error of the per-repetition equal-task differences",
+                                 "repetitions": len(repetitions),
+                                 **{f"{measure}_difference": _mean_over_error(rounds[measure]) for measure in MEASURES}},
         "pair_counts": {task: len(pairs) for task, pairs in by_task.items()},
         "within_task_arm_dependence": correlations,
         "time_blocks": summaries}

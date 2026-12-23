@@ -1602,7 +1602,7 @@ def test_a_batch_never_starts_more_attempts_than_the_grant_leaves(world: World, 
 
 def test_the_schedule_bounds_a_run_whatever_the_grant_says() -> None:
     """The grant's allowance is the bound below the schedule and the schedule above it (the two batches around this check both)."""
-    assert control.SCHEDULED_STARTS == 386 == len(research.DEVELOPMENT_CONDITIONS) * (1 + len(research.TASKS) * 8)
+    assert control.SCHEDULED_STARTS == 578 == len(research.DEVELOPMENT_CONDITIONS) * (1 + len(research.TASKS) * 12)
 
 
 def test_a_batch_ends_at_the_schedule_even_with_a_grant_that_allows_more(world: World, monkeypatch) -> None:

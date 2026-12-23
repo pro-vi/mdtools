@@ -89,14 +89,14 @@ class Rig:
             "qualification_probe": str(root / "probe" / "probe.txt"), "brief": str(self.brief_path), "brief_identity": self.brief.identity,
             "evidence_note": str(self.note), "run_name": "run-a", "study_id": "study-a", "envelope_id": "env-a", "slot": 1,
             "incumbent": self.incumbent, "authority_quote": OWNER_WORDS + " (authority)", "approval_quote": OWNER_WORDS + " (approval)",
-            "accepted_settlements_sha256": SETTLEMENT, "required_allocation_usd": "10",
+            "accepted_settlements_sha256": SETTLEMENT, "required_allocation_usd": "15",
             "pinned_files": {"watcher": {"path": str(self.watcher), "sha256": sha256_file(self.watcher)},
                              "envelope_policy": {"path": str(self.policy_file), "sha256": sha256_file(self.policy_file)}},
             "envelope_command": ["/bin/echo", "replay"], "interpreter": sys.executable, "claude_executable": str(self.claude),
             "claude_config_dir": str(root / "cc2"), "cargo": str(self.cargo), "codex": str(self.codex), "codex_home": str(root / "codex-home"),
             "account_id": "account-1", "window_minutes": 10080, "agent_environment": {"HOME": str(root / "home")}, "protected_paths": [],
             "pane_tab": "3"}
-        self.ledger = make_ledger()
+        self.ledger = make_ledger(next_run_max_usd=Decimal("15"))
         self.advanced: list[list[str]] = []
 
     def write_inputs(self, **changes) -> bytes:
@@ -147,7 +147,7 @@ def sources(*names: str) -> str:
 
 def test_the_inputs_decode_strictly_and_a_refusal_names_the_field_and_never_a_value(rig: Rig) -> None:
     inputs = rig.inputs
-    assert inputs.run_name == "run-a" and inputs.required_allocation_usd == Decimal("10") and inputs.pane_tab == "3"
+    assert inputs.run_name == "run-a" and inputs.required_allocation_usd == Decimal("15") and inputs.pane_tab == "3"
     for name in rig.raw:
         if name in ("schema", "record"):
             continue
@@ -199,18 +199,18 @@ def test_the_packet_builds_the_records_with_their_own_constructors_and_every_one
     binding, spec, grant, request = packet.binding, packet.spec, packet.grant, packet.request
     assert binding.policy_sha256 == research.POLICY_SHA256 == request.policy_sha256 and binding.vocabulary_sha256 == control.VOCABULARY_SHA256
     assert binding.slots == records.STUDY_SLOTS and binding.role == control.RoleBinding("run", "gpt-6.1-sol", "xhigh")
-    assert (binding.minimum_remaining_usd, binding.per_run_max_usd) == (Decimal("1.50"), Decimal("10"))
+    assert (binding.minimum_remaining_usd, binding.per_run_max_usd) == (Decimal("1.50"), Decimal("15"))
     assert spec.route == request.route == "resource" and spec.config.development_study and spec.config.task_ids == research.TASKS
-    assert (spec.config.repetitions, spec.config.retry_allowance, spec.config.guidance) == (8, 0, "reference")
+    assert (spec.config.repetitions, spec.config.retry_allowance, spec.config.guidance) == (12, 0, "reference")
     assert (spec.config.model, spec.config.effort, spec.config.thinking_policy) == ("claude-haiku-4-5-20251001", None, "disabled")
     assert (spec.config.timeout_seconds, spec.config.max_turns, spec.config.attempt_usd) == (180, 30, 0.1)
     assert Path(spec.config.output_root) == rig.root / "runs" / "run-a" and spec.config.pin_root == str(rig.root / "runs/run-a/pins")
     assert spec.config.claude_executable == str(rig.claude) and spec.config.endpoint is None
-    assert (grant.max_iterations, grant.max_attempts, grant.max_usd) == (1, 386, 10.0) and grant.research_id == spec.identity
+    assert (grant.max_iterations, grant.max_attempts, grant.max_usd) == (1, 578, 15.0) and grant.research_id == spec.identity
     assert request.authority == control.StartAuthority("explicit", OWNER_WORDS + " (authority)", "study-a", "env-a", None)
     assert request.brief_sha256 == rig.brief.identity != sha256_file(rig.brief_path) and request.slot == 1
     assert request.spec == json.loads(canonical_json(record_dict(spec))) and request.grant == json.loads(canonical_json(record_dict(grant)))
-    assert packet.allocation == Decimal("10") and packet.controller_source_commit == rig.incumbent == spec.initial_baseline
+    assert packet.allocation == Decimal("15") and packet.controller_source_commit == rig.incumbent == spec.initial_baseline
 
 
 def test_the_packet_record_names_the_programs_that_carry_out_the_run_and_with_them_the_reader_revision(rig: Rig) -> None:
@@ -255,7 +255,7 @@ def test_a_checkout_with_product_edits_is_refused_before_a_packet_is_made(rig: R
 
 
 def test_the_grant_allocates_the_smaller_of_the_cap_and_the_remainder_from_the_fresh_ledger(rig: Rig) -> None:
-    assert rig.packet().grant.max_usd == 10.0
+    assert rig.packet().grant.max_usd == 15.0
     rig.ledger = replace(rig.ledger, remaining_usd=Decimal("8.25"), next_run_max_usd=Decimal("8.25"))
     packet = rig.packet(required_allocation_usd="8")
     assert packet.allocation == Decimal("8.25") and packet.grant.max_usd == 8.25 == packet.spec.config.campaign_usd
@@ -291,7 +291,7 @@ def test_the_grant_allocates_the_smaller_of_the_cap_and_the_remainder_from_the_f
 def test_a_stale_or_unresolved_ledger_is_refused_with_the_controllers_own_reason(rig: Rig, change: dict, detail) -> None:
     rig.ledger = replace(rig.ledger, **change)
     if detail is None:  # nothing in the store yet, so a ledger without runs is fine
-        assert rig.packet().allocation == Decimal("10")
+        assert rig.packet().allocation == Decimal("15")
         return
     with pytest.raises(PacketRefused) as caught:
         rig.packet()
@@ -303,7 +303,7 @@ def test_a_settlement_is_accepted_only_when_the_inputs_say_so_and_never_read_fro
         rig.packet(accepted_settlements_sha256=None)
     assert caught.value.reason is PacketReason.ACCOUNTING and "settlement_unaccepted" in caught.value.detail
     rig.ledger = replace(rig.ledger, usage_known=True, settlements_sha256=None)
-    assert rig.packet(accepted_settlements_sha256=None).allocation == Decimal("10")  # known usage needs no settlement
+    assert rig.packet(accepted_settlements_sha256=None).allocation == Decimal("15")  # known usage needs no settlement
 
 
 def test_the_brief_must_be_the_one_the_inputs_name_by_identity(rig: Rig) -> None:
@@ -642,8 +642,8 @@ def test_the_packet_command_refreshes_the_envelope_once_and_prints_the_packet_an
     shown = qualify.packet_command(rig.inputs_path, envelope=lambda inputs: asked.append(inputs.envelope_command) or rig.ledger,
                                    clock=lambda: NOW, runtime=rig.runtime)
     assert asked == [("/bin/echo", "replay")] and shown["ledger"]["sha256"] == rig.ledger.ledger_sha256
-    assert shown["packet"]["inputs_sha256"] == records.bytes_digest(data) and shown["packet"]["allocation_usd"] == "10"
-    assert shown["packet"]["max_attempts"] == 386 and shown["packet"]["authority_kind"] == "explicit"
+    assert shown["packet"]["inputs_sha256"] == records.bytes_digest(data) and shown["packet"]["allocation_usd"] == "15"
+    assert shown["packet"]["max_attempts"] == 578 and shown["packet"]["authority_kind"] == "explicit"
     assert qualify.load_context(rig.inputs_path).packet == shown["packet"]
     stale = replace(rig.ledger, observed_at=NOW - 10_000)
     with pytest.raises(PacketRefused) as caught:
@@ -1582,9 +1582,9 @@ def rollout_with(path: Path, *, drop: bool = False) -> Path:
     return rollout.write(path)
 
 
-def test_a_completed_runs_summary_gives_attempts_spend_the_capped_metric_apart_and_manager_tokens(world) -> None:
-    capped = {"metric": "capped_development_utility", "cap_usd": "0.1", "arms": {"baseline": {"capped_mean_cost_usd": "0.05"}}}
-    context, run = world_run(world, adjust=lambda report: report.update(assessment={"route": "resource", "cost_report": capped, "per_task": {"T1": 1}}))
+def test_a_completed_runs_summary_gives_attempts_spend_the_cost_report_and_manager_tokens(world) -> None:
+    costs = {"arms": {"baseline": {"attempts": 288, "mean_cost_usd": "0.05", "max_cost_usd": "0.2"}}}
+    context, run = world_run(world, adjust=lambda report: report.update(assessment={"route": "resource", "cost_report": costs, "per_task": {"T1": 1}}))
     path = rollout_with(world.root / "rollout-thread-1.jsonl")
     summary = qualify.write_summary(context, run.id, ports=world.ports, rollouts=[path])
     assert summary["outcome"] == {"terminal": "completed", "invalid": False, "reason": None, "review_hold": False, "nomination_eligible": False,
@@ -1592,7 +1592,7 @@ def test_a_completed_runs_summary_gives_attempts_spend_the_capped_metric_apart_a
                                   "scientific": {"label": "inconclusive", "forecast": "inside", "falsifier": "false", "route": "resource"}}
     assert summary["attempts"]["started"] == summary["attempts"]["completed"] == 4 and summary["attempts"]["source"] == "report"
     assert records.load(run.dir / "advance" / "0003-result.json")["started_attempts"] == 3  # the report's count is the one believed
-    assert summary["spend"]["raw_charged_usd"] == "3.2" and summary["spend"]["basis"] == "report" and summary["spend"]["capped_metric"] == capped
+    assert summary["spend"]["raw_charged_usd"] == "3.2" and summary["spend"]["basis"] == "report" and summary["spend"]["cost_report"] == costs
     assert summary["spend"]["envelope_remaining_usd"] == "80" and summary["spend"]["usage_known"] is False
     assert "per_task" not in canonical_json(summary)  # no per-task result is carried into the summary
     manager = summary["manager_tokens"]

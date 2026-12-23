@@ -870,7 +870,7 @@ def test_the_schedule_size_and_the_latest_advance_each_have_one_definition(world
     import qualify
     import relay
     run = admitted(world)
-    assert control.SCHEDULED_STARTS == 386
+    assert control.SCHEDULED_STARTS == 578
     assert not hasattr(relay, "SCHEDULED_STARTS") and not hasattr(qualify, "SCHEDULE_ATTEMPTS")  # no other module names it again
     here = Path(control.__file__).resolve().parent
     for name in ("relay.py", "qualify.py"):

@@ -143,14 +143,14 @@ def candidate(case: dict, text: str, *, protected: bool = False) -> str:
 
 @pytest.fixture
 def research_case(tmp_path: Path) -> dict:
-    """The synthetic product under the real policy: every task, eight repetitions, one hypothesis."""
+    """The synthetic product under the real policy: every task, twelve repetitions, one hypothesis."""
     return build_case(tmp_path)
 
 
 def test_the_policy_is_one_hypothesis_over_every_task_with_a_complete_schedule() -> None:
     assert research.TASKS == CORE_TASK_IDS and len(research.TASKS) == 24
-    assert (research.POLICY["repetitions"], research.POLICY["maximum_iterations"]) == (8, 1)
-    assert attempts_in(1) == 386 == 2 * (1 + 24 * 8)
+    assert (research.POLICY["repetitions"], research.POLICY["maximum_iterations"]) == (12, 1)
+    assert attempts_in(1) == 578 == 2 * (1 + 24 * 12)
     assert research.POLICY["success_margin_points"] == {"resource": 10, "correctness": 5}
     assert research.policy_margin_and_tolerance("resource") == (Fraction(1, 10), Fraction(3, 16))
     assert research.policy_margin_and_tolerance("correctness") == (Fraction(1, 20), Fraction(3, 16))
@@ -162,26 +162,23 @@ def test_the_policy_is_one_hypothesis_over_every_task_with_a_complete_schedule()
     assert len(set(research.MEASUREMENT_KEYS)) == len(research.MEASUREMENT_KEYS) == 7
 
 
-def test_the_policy_binds_the_rule_the_cost_support_and_their_identities() -> None:
+def test_the_policy_binds_the_rule_the_margins_and_the_tolerance() -> None:
     assert research.POLICY["statistic"] == stats.RULE
-    assert research.POLICY["statistic"]["thresholds"] == {"nomination": 200, "rejection": 400}
-    assert research.POLICY["statistic"]["success"]["bets"] == 16 and research.POLICY["statistic"]["cost"]["bet"] == 1
-    assert research.POLICY["cost_support"] == {"metric": "capped_development_utility", "cap_usd": (1, 10),
-                                               "provenance": "approved_bounded_metric"}
-    support = research.policy_cost_support()
-    assert support == stats.CostSupport("capped_development_utility", Fraction(1, 10), "approved_bounded_metric") and support.approved
-    for name, value in (("cost_support", {**research.POLICY["cost_support"], "cap_usd": (1, 5)}),
-                        ("cost_tolerance", (1, 8)), ("success_margin_points", {"resource": 5, "correctness": 5}),
-                        ("statistic", {**stats.RULE, "thresholds": {"nomination": 199, "rejection": 400}})):
+    required = {"nomination": "27/10", "rejection": "3"}
+    assert stats.RULE["standard_errors_required"] == required and stats.RULE["cost"]["metric"] == "usd_per_attempt"
+    assert set(research.POLICY) == {"tasks", "roles", "repetitions", "maximum_iterations", "time_blocks", "success_margin_points",
+                                    "cost_tolerance", "statistic"}
+    for name, value in (("repetitions", 11), ("cost_tolerance", (1, 8)), ("success_margin_points", {"resource": 5, "correctness": 5}),
+                        ("statistic", {**stats.RULE, "standard_errors_required": {**required, "nomination": "13/5"}})):
         assert research.sha256_text(canonical_json({**research.POLICY, name: value})) != research.POLICY_SHA256
-    # No cap is inferred from an attempt allowance: the declared cap is a policy field, whatever a definition's attempt_usd is.
+    # What an attempt may spend is the definition's own limit and no part of the rule.
     assert "attempt_usd" not in canonical_json(research.POLICY)
 
 
 def test_a_definition_names_the_frozen_schedule_one_route_and_its_controller_commit(research_case: dict) -> None:
     spec = research_case["spec"]
     assert (spec.route, spec.controller_source_commit) == ("resource", spec.initial_baseline)
-    for changed in ({"repetitions": 4}, {"task_ids": spec.config.task_ids[:6]}, {"repetitions": 9}):
+    for changed in ({"repetitions": 4}, {"task_ids": spec.config.task_ids[:6]}, {"repetitions": 13}):
         with pytest.raises(RecordIntegrityError):
             replace(spec, config=replace(spec.config, **changed))
     for route in ("both", "", None, "Resource", "retained"):
@@ -373,11 +370,13 @@ def test_cost_per_success_is_undefined_for_an_arm_without_a_success(monkeypatch:
     assert research._arm_totals(small_rows(), unknown)["candidate"]["elapsed_seconds"] == 10.0
 
 
-def schedule_rows(*, fixed: tuple = (), fixed_by_candidate: tuple = (), broken: tuple = (), ratio: float = 1.0,
+def schedule_rows(*, fixed: tuple = (), broken: tuple = (), unsteady: tuple = (), ratio: float = 1.0,
                   constant: bool = False) -> list:
-    """A complete schedule at the real policy size: every task passes in both arms except the tasks the baseline fails in
-    every repetition (`fixed`: the candidate passes them), and the tasks the candidate fails in every repetition (`broken`).
-    Costs have a spread, and the candidate's are `ratio` times a differently jittered baseline-like cost."""
+    """A complete schedule at the real policy size: every task passes in both arms, except that the baseline fails the `fixed`
+    tasks and the candidate the `broken` ones in every repetition but the first, and the candidate fails the `unsteady` ones in
+    every other repetition. The rule measures its error from the spread within a task, so a gain that never varied would
+    nominate nothing. Costs have a spread, and the candidate's are `ratio` times a differently jittered baseline-like cost; `constant`
+    takes the spread of the costs away."""
     rows = []
     for index, task in enumerate(research.TASKS):
         for repetition in range(research.POLICY["repetitions"]):
@@ -388,7 +387,9 @@ def schedule_rows(*, fixed: tuple = (), fixed_by_candidate: tuple = (), broken: 
                     cost = 0.01 * (1 + 0.1 * ((repetition * 3 + index * 7) % 5))
                 else:
                     cost = ratio * 0.01 * (1 + 0.1 * ((repetition * 2 + index * 5 + 1) % 5))
-                success = not (role == "baseline" and task in fixed) and not (role == "candidate" and task in broken)
+                failing = fixed if role == "baseline" else broken
+                success = not (task in failing and repetition > 0) and not (
+                    role == "candidate" and task in unsteady and repetition % 2)
                 rows.append({"task": task, "role": role, "repetition": repetition, "success": success,
                              "resources": (round(cost * 10000), repetition % 3, Decimal(str(round(cost, 6))))})
     return rows
@@ -413,49 +414,64 @@ def test_the_prepared_schedule_is_the_complete_rectangle_and_the_grant_covers_ex
     assert prepared["hold"] == "operator_stop" and prepared["started_attempts"] == 0, prepared
     evidence = research._Evidence(case["root"], case["spec"], [item])
     canary, assessment = evidence.campaign(item, "canary").spec, evidence.campaign(item, "assessment").spec
-    assert len(canary.schedule) == 2 and len(assessment.schedule) == 384 and attempts_in(1) == len(canary.schedule) + 384
+    assert len(canary.schedule) == 2 and len(assessment.schedule) == 576 and attempts_in(1) == len(canary.schedule) + 576
     assert set(assessment.schedule) == {(task, role, repetition) for task in CORE_TASK_IDS
-                                        for role in research.DEVELOPMENT_CONDITIONS for repetition in range(8)}
+                                        for role in research.DEVELOPMENT_CONDITIONS for repetition in range(12)}
     assert all(len({entry[:1] + entry[2:] for entry in assessment.schedule[index:index + 2]}) == 1  # a pair stays together
-               for index in range(0, 384, 2))
+               for index in range(0, 576, 2))
     assert len({entry[1] for entry in assessment.schedule[0::2]}) == 2  # and the order inside pairs is randomized
     assert case["grant"].max_attempts == len(canary.schedule) + len(assessment.schedule)  # the grant covers exactly the schedule
     assert {entry[0] for entry in assessment.schedule} == set(CORE_TASK_IDS) and canary.schedule[0][0] == "cli-canary"
 
 
 def test_the_full_schedule_is_labelled_by_the_rule_and_the_route() -> None:
-    assert len(schedule_rows()) == 384
+    assert len(schedule_rows()) == 576
     fixed_one = score(schedule_rows(fixed=("T3",), ratio=0.5), "resource")
     assert (fixed_one.verdict, fixed_one.reason) == ("nominated", "resource_requirements_established"), fixed_one.detail["decision"]
     assert fixed_one.detail["effect_label"] == research.SELECTION_BIAS_STATEMENT
-    assert fixed_one.detail["decision"]["guarantee"] == "fixed_panel_guarantee_conditional"
+    assert fixed_one.detail["decision"]["guarantee"] == "approximate_error_by_simulation"
     fixed_four = schedule_rows(fixed=("T3", "T4", "T5", "T6"), ratio=0.8)
     assert score(fixed_four, "correctness").verdict == "nominated"
     unchanged_cost = schedule_rows(fixed=("T3", "T4", "T5", "T6"), ratio=1.0)
-    # an unchanged cost is within the tolerance, but at about a cent a pair against a ten-cent cap its evidence stays short of 200
-    assert score(unchanged_cost, "correctness").reason == "route_requirements_not_established"
-    assert score(unchanged_cost, "resource").verdict == "inconclusive"  # one route per run: a fix is not a saving
+    assert score(unchanged_cost, "correctness").verdict == "nominated"  # an unchanged cost is within the tolerance
+    same_cost = score(unchanged_cost, "resource")  # one route per run: a fix is not a saving
+    assert (same_cost.verdict, same_cost.reason) == ("inconclusive", "route_requirements_not_established")
+    assert "effect_label" not in same_cost.detail
     broken = score(schedule_rows(broken=("T1", "T2", "T3", "T4", "T5", "T6"), ratio=0.5), "resource")
     assert (broken.verdict, broken.reason) == ("rejected", "success_loss_beyond_margin")
     dearer = score(schedule_rows(ratio=2.0), "correctness")
     assert (dearer.verdict, dearer.reason) == ("rejected", "cost_beyond_tolerance")
-    rise = score(schedule_rows(ratio=1.3), "resource")  # the resource route rejects any supported cost rise, tolerance or not
+    slight = schedule_rows(fixed=("T3", "T4", "T5", "T6"), ratio=1.2)
+    rise = score(slight, "resource")  # the resource route rejects any established cost rise, tolerance or not
     assert (rise.verdict, rise.reason) == ("rejected", "cost_increase")
-    assert score(schedule_rows(ratio=1.3), "correctness").verdict == "inconclusive"  # 1.3 times is beyond the tolerance, unproven
-    same = score(schedule_rows(), "resource")
-    assert (same.verdict, same.reason) == ("inconclusive", "route_requirements_not_established")
-    assert "effect_label" not in same.detail and same.verdict != "nominated"
-    flat = score(schedule_rows(constant=True, ratio=0.5), "resource")  # a constant saving needs no estimate of any spread
-    assert (flat.verdict, flat.reason) == ("nominated", "resource_requirements_established")
+    beyond = score(slight, "correctness")  # 1.2 times is beyond the tolerance of 19/16, by less than the spread can establish
+    assert (beyond.verdict, beyond.reason) == ("inconclusive", "route_requirements_not_established")
+    assert beyond.detail["decision"]["gates"]["rejection_cost"]["mean_score"] > 0
+
+
+def test_scores_that_never_vary_nominate_nothing_and_still_reject() -> None:
+    flat_cost = score(schedule_rows(fixed=("T3",), constant=True, ratio=0.5), "resource")
+    assert (flat_cost.verdict, flat_cost.reason) == ("inconclusive", "route_requirements_not_established")
+    gates = flat_cost.detail["decision"]["gates"]
+    assert gates["nomination_success"]["passes"] and gates["nomination_cost"]["mean_score"] == pytest.approx(0.005)
+    assert gates["nomination_cost"]["statistic"] is None and not gates["nomination_cost"]["passes"]
+    flat_success = score(schedule_rows(ratio=0.5), "resource")
+    assert (flat_success.verdict, flat_success.reason) == ("inconclusive", "route_requirements_not_established")
+    gates = flat_success.detail["decision"]["gates"]
+    assert gates["nomination_cost"]["passes"] and gates["nomination_success"]["statistic"] is None
+    for route, reason in (("resource", "cost_increase"), ("correctness", "cost_beyond_tolerance")):
+        rise = score(schedule_rows(fixed=("T3",), constant=True, ratio=2.0), route)
+        assert (rise.verdict, rise.reason) == ("rejected", reason)
+        assert rise.detail["decision"]["gates"]["rejection_cost"]["statistic"] is None
 
 
 def test_the_report_keeps_every_task_the_limitation_and_the_diagnostics() -> None:
     found = score(schedule_rows(fixed=("T3",), ratio=0.5))
     detail = found.detail
     assert [row["task"] for row in detail["per_task"]] == list(research.TASKS)
-    assert next(row for row in detail["per_task"] if row["task"] == "T3")["candidate_only_successes"] == 8
+    assert next(row for row in detail["per_task"] if row["task"] == "T3")["candidate_only_successes"] == 11
     t3 = next(row for row in detail["per_task"] if row["task"] == "T3")
-    assert t3["baseline_mean_elapsed_seconds"] == "1" and t3["candidate_mean_bash_calls"] == "0.875" and Decimal(t3["baseline_mean_tokens"]) > 0
+    assert t3["baseline_mean_elapsed_seconds"] == "1" and t3["candidate_mean_bash_calls"] == "1" and Decimal(t3["baseline_mean_tokens"]) > 0
     unknown_time = {(row["task"], row["role"], row["repetition"]): (None if row["task"] == "T3" and row["role"] == "baseline" else 1.0)
                     for row in schedule_rows(fixed=("T3",), ratio=0.5)}
     unknown = research._score("resource", research.TASKS, "experiment", schedule_rows(fixed=("T3",), ratio=0.5), unknown_time, "d" * 64)
@@ -470,14 +486,13 @@ def test_the_report_keeps_every_task_the_limitation_and_the_diagnostics() -> Non
     decision = detail["decision"]
     assert decision["success_margin"] == "1/10" and decision["cost_tolerance"] == "3/16"
     assert score(schedule_rows(fixed=("T3",), ratio=0.5), "correctness").detail["decision"]["success_margin"] == "1/20"
-    assert decision["guarantee"] == "fixed_panel_guarantee_conditional"
-    assert decision["coverage"] == {"tasks": 24, "pairs_per_task": 8, "pairs": 192}
-    assert decision["cost_support"] == {"metric": "capped_development_utility", "cap_usd": "1/10", "provenance": "approved_bounded_metric"}
+    assert decision["guarantee"] == "approximate_error_by_simulation"
+    assert decision["coverage"] == {"tasks": 24, "pairs_per_task": 12, "pairs": 288}
     assert set(decision["gates"]) == {"nomination_success", "nomination_cost", "rejection_success", "rejection_cost"}
-    assert decision["gates"]["nomination_success"]["tested_mean"] == "-1/10" and decision["gates"]["nomination_cost"]["threshold"] == 200
-    assert decision["gates"]["rejection_cost"]["threshold"] == 400 and "critical_values" not in decision
-    assert detail["arms"]["baseline"]["attempts"] == 192 and detail["arms"]["baseline"]["successes"] == 184
-    assert [block["repetitions"] for block in detail["diagnostics"]["time_blocks"]] == [[0, 1], [2, 3], [4, 5], [6, 7]]
+    assert decision["gates"]["nomination_success"]["tested_mean"] == "-1/10" and decision["gates"]["nomination_cost"]["required"] == "27/10"
+    assert decision["gates"]["rejection_cost"]["required"] == "3" and "critical_values" not in decision
+    assert detail["arms"]["baseline"]["attempts"] == 288 and detail["arms"]["baseline"]["successes"] == 277
+    assert [block["repetitions"] for block in detail["diagnostics"]["time_blocks"]] == [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]]
     assert set(found.measurements) == set(research.MEASUREMENT_KEYS)
     assert json.loads(canonical_json(detail)) == json.loads(json.dumps(detail, allow_nan=False))
 
@@ -488,87 +503,67 @@ def test_the_report_words_are_the_ones_the_evidence_supports() -> None:
         "evidence, not independently validated general improvement. Its observed effect is subject to selection bias; the amount "
         "and sign of bias in an individual estimate are unknown.")
     assert research.GUARANTEE_STATEMENT == (
-        "For a frozen candidate on fresh, complete, independent paired repetitions, the specified endpoint tests are uniformly "
-        "level .005 for the fixed-panel mean targets under their stated support assumptions. Requiring both endpoints gives a "
-        "conditional false-nomination probability at most .005 for a proposal that fails at least one route requirement, "
-        "without endpoint independence. Across at most ten proposals, a union bound gives at most .05 if these conditional "
-        "assumptions hold at every slot. Adaptively choosing candidates from prior feedback does not remove the need for that "
-        "conditional validity. Neither this statement nor a simulator proves independence, cost support or unseen-task "
-        "generalization. Missing support prevents a valid cost gate.")
+        "The error rates are approximate and rest on simulation from recorded attempts, not on a theorem. For a frozen candidate "
+        "on fresh, complete, independent paired repetitions, a proposal that fails a route requirement is nominated about 1 time "
+        "in 200 when it changes costs evenly and 1 to 2 times in 100 when it has occasional expensive attempts. If whole "
+        "repetitions shift one role and not the other, the rate is higher; compare the repetition statistic in the diagnostics. "
+        "Neither this statement nor the simulation establishes independence or unseen-task generalization.")
     assert research.SELECTION_BIAS_STATEMENT in research.SCOPE_STATEMENT
-    assert stats.GUARANTEE == "fixed_panel_guarantee_conditional"
-    assert stats.EXPLORATORY == "exploratory mechanism diagnostic; not nomination-eligible"
+    assert stats.GUARANTEE == "approximate_error_by_simulation"
 
 
-def test_the_cost_report_keeps_the_raw_dollars_beside_the_capped_score(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_cost_report_gives_each_arms_mean_and_largest_cost_in_dollars() -> None:
     rows = schedule_rows(fixed=("T3",), ratio=0.5)
-    for index in (0, 1, 2):  # three baseline attempts cost more than the cap, one of them by a cent
-        baseline_rows = [row for row in rows if row["role"] == "baseline"]
-        baseline_rows[index]["resources"] = (baseline_rows[index]["resources"][0], baseline_rows[index]["resources"][1],
-                                             Decimal(("0.11", "0.25", "3")[index]))
+    for item, cost in zip([row for row in rows if row["role"] == "baseline"], ("0.11", "0.25", "3")):
+        item["resources"] = (*item["resources"][:2], Decimal(cost))
     found = score(rows)
-    report = found.detail["cost_report"]
-    assert report["metric"] == "capped_development_utility" and report["cap_usd"] == "0.1" and report["provenance"] == "approved_bounded_metric"
-    baseline, candidate = report["arms"]["baseline"], report["arms"]["candidate"]
-    assert (baseline["attempts"], baseline["cap_exceedances"], baseline["max_cost_usd"]) == (192, 3, "3")
-    assert (candidate["attempts"], candidate["cap_exceedances"]) == (192, 0)
-    assert Decimal(baseline["mean_cost_usd"]) > Decimal(baseline["capped_mean_cost_usd"]) and Decimal(candidate["mean_cost_usd"]) == Decimal(candidate["capped_mean_cost_usd"])
-    raw_total = sum(row["resources"][2] for row in rows if row["role"] == "baseline")
-    assert Decimal(found.detail["arms"]["baseline"]["cost_usd"]) == raw_total > Decimal("3.36")  # every raw dollar stays in the arm totals
-    assert Decimal(baseline["mean_cost_usd"]) == raw_total / 192
+    totals = {role: sum(row["resources"][2] for row in rows if row["role"] == role) for role in research.DEVELOPMENT_CONDITIONS}
+    assert set(found.detail["cost_report"]) == {"arms"}
+    arms = found.detail["cost_report"]["arms"]
+    assert set(arms) == set(research.DEVELOPMENT_CONDITIONS)
+    for role, arm in arms.items():
+        assert set(arm) == {"attempts", "mean_cost_usd", "max_cost_usd"} and arm["attempts"] == 288
+        assert float(arm["mean_cost_usd"]) == pytest.approx(float(totals[role] / 288), rel=1e-12)
+        assert Decimal(found.detail["arms"][role]["cost_usd"]) == totals[role]  # every dollar stays in the arm totals
+    assert arms["baseline"]["max_cost_usd"] == "3" and arms["candidate"]["max_cost_usd"] == "0.007"
     decision = found.detail["decision"]
+    assert decision["cost_difference"] == pytest.approx(float((totals["candidate"] - totals["baseline"]) / 288))
     assert decision["cost_difference"] == pytest.approx(float(Decimal(found.measurements["cost_difference:usd"])))
-    assert decision["capped_cost_difference"] != decision["cost_difference"]  # a named, separate field
-    assert float(found.measurements["cost_difference:usd"]) < decision["capped_cost_difference"]  # raw dollars keep the outliers
-    # An approval is for the capped metric only: without it the cost tests do not exist and nothing is nominated.
-    monkeypatch.setattr(research, "POLICY", {**research.POLICY, "cost_support": {**research.POLICY["cost_support"], "provenance": "unreviewed"}})
-    unapproved = score(schedule_rows(fixed=("T3",), ratio=0.5))
-    assert (unapproved.verdict, unapproved.reason) == ("inconclusive", "cost_support_not_established")
-    assert unapproved.detail["decision"]["guarantee"] == "exploratory mechanism diagnostic; not nomination-eligible"
-    assert unapproved.detail["decision"]["gates"]["nomination_cost"] is None and "effect_label" not in unapproved.detail
-    # The joint bound is claimed only beside a supported cost target; an exploratory report says it is exploratory instead.
-    assert research.GUARANTEE_STATEMENT in found.detail["limitations"] and stats.EXPLORATORY not in found.detail["limitations"]
-    assert research.GUARANTEE_STATEMENT not in unapproved.detail["limitations"] and stats.EXPLORATORY in unapproved.detail["limitations"]
-    assert not any("capped development utility" in line for line in unapproved.detail["limitations"])
+    assert any("dollars each attempt's receipt recorded" in line for line in found.detail["limitations"])
 
 
-def test_a_receipt_above_its_allowance_is_complete_evidence_the_score_caps_and_the_totals_keep() -> None:
-    # An attempt may cost more than the allowance a definition reserves (.11 against .10) and still be complete evidence.
-    # The label reads the capped score; the arm totals and the measurements read every raw dollar.
+def test_a_receipt_above_its_allowance_is_complete_evidence_read_in_full() -> None:
+    # An attempt may cost more than the allowance a definition reserves (.10) and still be complete evidence. The label, the
+    # arm totals and the measurements all read every dollar of it.
     rows = schedule_rows(fixed=("T3",), ratio=0.5)
-    over = [dict(row, resources=(row["resources"][0], row["resources"][1], Decimal("0.11"))) if row["role"] == "baseline" else row
-            for row in rows]
+    over = [dict(row, resources=(*row["resources"][:2], Decimal("0.11"))) if row["role"] == "baseline" else row for row in rows]
     found = score(over)
-    assert Decimal(found.detail["arms"]["baseline"]["cost_usd"]) == 192 * Decimal("0.11")
-    assert found.detail["cost_report"]["arms"]["baseline"]["cap_exceedances"] == 192
-    assert found.detail["cost_report"]["arms"]["baseline"]["capped_mean_cost_usd"] == "0.1"
-    assert found.detail["cost_report"]["arms"]["baseline"]["mean_cost_usd"] == "0.11"
-    assert Decimal(found.measurements["cost_difference:usd"]) < Decimal("-0.1")  # raw saving of about .105 per attempt
-    assert found.detail["decision"]["capped_cost_difference"] == pytest.approx(-0.0940, abs=2e-3)
+    assert Decimal(found.detail["arms"]["baseline"]["cost_usd"]) == 288 * Decimal("0.11")
+    assert found.detail["cost_report"]["arms"]["baseline"] == {"attempts": 288, "mean_cost_usd": "0.11", "max_cost_usd": "0.11"}
+    assert Decimal(found.measurements["cost_difference:usd"]) < Decimal("-0.1")  # a saving of about .104 per attempt
+    gate = found.detail["decision"]["gates"]["nomination_cost"]
+    assert gate["mean_score"] == pytest.approx(-float(found.measurements["cost_difference:usd"])) and gate["passes"]
 
 
-def test_the_horizon_and_the_cap_are_read_from_the_policy_not_fixed_in_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_horizon_is_read_from_the_policy_not_fixed_in_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
     scale_policy(monkeypatch, SMALL_TASKS, SMALL_REPETITIONS, SMALL_BLOCKS)  # two tasks of two repetitions: four pairs
     rows = schedule_rows(fixed=("T1",), ratio=0.5)
     assert len(rows) == 8
     decision = score(rows).detail["decision"]
     assert decision["coverage"] == {"tasks": 2, "pairs_per_task": 2, "pairs": 4}
-    monkeypatch.setattr(research, "POLICY", {**research.POLICY, "cost_support": {**research.POLICY["cost_support"], "cap_usd": (1, 5)}})
-    assert research.policy_cost_support().cap == Fraction(1, 5)
-    found = score(rows)
-    assert found.detail["decision"]["cost_support"]["cap_usd"] == "1/5" and found.detail["cost_report"]["cap_usd"] == "0.2"
 
 
 def test_the_label_reads_the_declared_policy_and_never_the_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 8 of 192 pairs lost (4.2 points): too many losses to establish non-inferiority at ten points, enough at twenty
-    lost_one = schedule_rows(broken=("T1",), ratio=0.5)
-    lost = score(lost_one, "resource")
+    # 24 of 288 pairs lost (8.3 points), spread over four tasks: too close to ten points for their spread, well inside twenty
+    some_lost = schedule_rows(unsteady=("T1", "T2", "T3", "T4"), ratio=0.5)
+    lost = score(some_lost, "resource")
     assert (lost.verdict, lost.reason) == ("inconclusive", "route_requirements_not_established")
+    assert lost.detail["decision"]["gates"]["nomination_success"]["mean_score"] > 0
     monkeypatch.setattr(research, "POLICY", {**research.POLICY, "success_margin_points": {"resource": 20, "correctness": 5}})
-    assert score(lost_one, "resource").verdict == "nominated"
-    assert score(lost_one, "resource").detail["decision"]["success_margin"] == "1/5"
+    assert score(some_lost, "resource").verdict == "nominated"
+    assert score(some_lost, "resource").detail["decision"]["success_margin"] == "1/5"
     monkeypatch.undo()
-    dearer = schedule_rows(ratio=2.0)
+    dearer = schedule_rows(fixed=("T3", "T4", "T5", "T6"), ratio=2.0)
     assert score(dearer, "correctness").reason == "cost_beyond_tolerance"
     monkeypatch.setattr(research, "POLICY", {**research.POLICY, "cost_tolerance": (1, 1)})  # a tolerance of 100% makes 2.0 the limit
     assert score(dearer, "correctness").verdict == "inconclusive"
@@ -652,7 +647,7 @@ def synthetic_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict
 
 @pytest.fixture
 def wide_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
-    """Six tasks and four repetitions (fifty attempts): enough pairs for the rule to be able to nominate."""
+    """Six tasks and four repetitions (fifty attempts): enough pairs, with a spread in each task, for the rule to be able to nominate."""
     scale_policy(monkeypatch, WIDE_TASKS, WIDE_REPETITIONS, WIDE_BLOCKS)
     return execution_double(build_case(tmp_path, route="correctness"), monkeypatch)
 
@@ -785,8 +780,7 @@ def test_unchanged_candidate_is_rejected_before_trials(research_case: dict) -> N
 
 
 def varied_costs(case: dict, ratio: float, level: float = 1.0) -> None:
-    """Costs with a spread: the candidate costs `ratio` times the baseline's, and `level` scales both. The rule reads the score
-    capped at ten cents, so a small panel carries evidence of 200 only when its costs are a good share of the cap."""
+    """Costs with a spread: the candidate costs `ratio` times the baseline's, and `level` scales both."""
     def cost(key, scale):
         return level * scale * (0.01 + 0.001 * ((key.repetition * 7 + sum(map(ord, key.task_id)) * 3) % 5))
     baseline = case["spec"].initial_baseline
@@ -859,9 +853,10 @@ def test_a_nominated_candidate_never_becomes_the_incumbent(wide_execution: dict)
     case=wide_execution
     research.initialize_research(case["spec"],case["grant"])
     changed=candidate(case,"cheaper and correct guide")
-    varied_costs(case,0.5,3.5)  # half the cost at a level where 24 pairs can carry evidence of 200
+    varied_costs(case,0.5)
     case["costs"][changed]=case["varied"](changed)
-    case["fails"]=lambda key: key.condition=="baseline"  # the baseline fails every task and the candidate passes every one
+    # The baseline fails every attempt; the candidate passes every task in all repetitions but one, so the gain varies in each task.
+    case["fails"]=lambda key: key.condition=="baseline" or key.repetition==0
     research.register_proposal(case["root"],{"baseline":case["spec"].initial_baseline,"candidate":changed,
         "hypothesis":"Fix every task and cost less."},grant=case["grant"])
     final=research.advance_research(case["root"],grant=case["grant"])
@@ -874,8 +869,8 @@ def test_a_nominated_candidate_never_becomes_the_incumbent(wide_execution: dict)
     assert assessment["effect_label"]==research.SELECTION_BIAS_STATEMENT and assessment["route"]=="correctness"
     assert any("4.1" in line or "weighs 1/6" in line for line in assessment["limitations"])
     assert [row["task"] for row in assessment["per_task"]]==list(WIDE_TASKS)
-    assert all(row["baseline_successes"]==0 and row["candidate_successes"]==4 for row in assessment["per_task"])
-    assert float(final["measurements"]["success_difference:points"])==100.0
+    assert all(row["baseline_successes"]==0 and row["candidate_successes"]==3 for row in assessment["per_task"])
+    assert float(final["measurements"]["success_difference:points"])==75.0
     assert float(final["measurements"]["cost_difference:percent"])==pytest.approx(-50.0)
     assert assessment["arms"]["baseline"]["successes"]==0 and assessment["arms"]["baseline"]["cost_per_success_usd"] is None
     assert assessment["arms"]["candidate"]["cost_per_success_usd"] is not None
@@ -1048,7 +1043,7 @@ def test_incomplete_initialization_and_symlinked_root_are_not_repaired(research_
         research.initialize_research(case["spec"],case["grant"])
 
 
-@pytest.mark.parametrize("changes", [{"max_iterations":2},{"max_attempts":387},{"max_usd":float("nan")},
+@pytest.mark.parametrize("changes", [{"max_iterations":2},{"max_attempts":579},{"max_usd":float("nan")},
     {"max_iterations":True},{"max_attempts":0},{"research_id":"not-a-digest"}])
 def test_research_grants_reject_unsafe_limits(research_case: dict, changes: dict) -> None:
     with pytest.raises(RecordIntegrityError):
@@ -1056,7 +1051,7 @@ def test_research_grants_reject_unsafe_limits(research_case: dict, changes: dict
 
 
 def local_test_research_cli_scripted_campaign_and_retention(research_case: dict, tmp_path: Path) -> None:
-    """Real preserved CLI, local response fixture, no application-layer mocks. The complete schedule is 386 native attempts, so
+    """Real preserved CLI, local response fixture, no application-layer mocks. The complete schedule is 578 native attempts, so
     this drives the first few through the real command line and checks that no label exists before the last one."""
     from bench.test_claude_containment import scripted_provider
     executable=os.environ.get("MDTOOLS_U5_RUNNER")

@@ -4,23 +4,24 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 import importlib.util
-from itertools import product
+from itertools import permutations, product
 import json
 import math
 from pathlib import Path
 import random
 import sys
-from typing import Sequence
+from typing import Container, Sequence
 
 import pytest
 
 from bench import stats
 from bench.manifest import canonical_json, sha256_text
-from bench.stats import (APPROVED_BOUNDED_METRIC, CAPPED_DEVELOPMENT_UTILITY, CorruptPairingError, CostSupport, DecisionFault, Gate,
-                         InsufficientPairsError, Observation, Pair, UnknownMeasurementError, classify, cost_evidence, cost_scores,
-                         decide, diagnostics, equal_task_mean, equal_task_mean_difference, evidence_text, hierarchical_bootstrap_ci,
-                         MismatchedTaskSetError, pair_observations, paired_differences, receipt_amount, success_evidence, task_outcomes)
+from bench.stats import (CorruptPairingError, DecisionFault, InsufficientPairsError, Observation, Pair, UnknownMeasurementError,
+                         classify, clears, cost_scores, decide, diagnostics, equal_task_mean, equal_task_mean_difference,
+                         hierarchical_bootstrap_ci, MismatchedTaskSetError, pair_observations, paired_differences, receipt_amount,
+                         stratified, task_outcomes)
 from bench.test_agg_util import views
 from bench.trial_records import CliCondition, RecordIntegrityError
 
@@ -206,13 +207,12 @@ def test_observation_refuses_corrupt_values(fields: dict) -> None:
 
 
 TASKS24 = tuple(f"T{n}" for n in range(1, 25))
+REPETITIONS = 12
 RESOURCE_MARGIN, CORRECTNESS_MARGIN, TOLERANCE = Fraction(1, 10), Fraction(1, 20), Fraction(3, 16)
-CAP = Fraction(1, 10)
-SUPPORT = CostSupport(CAPPED_DEVELOPMENT_UTILITY, CAP, APPROVED_BOUNDED_METRIC)
 MARGINS = {"resource": RESOURCE_MARGIN, "correctness": CORRECTNESS_MARGIN}
 
 
-def rectangle(pair_at, *, tasks: Sequence[str] = TASKS24, repetitions: int = 8, experiment: str = "experiment") -> dict:
+def rectangle(pair_at, *, tasks: Sequence[str] = TASKS24, repetitions: int = REPETITIONS, experiment: str = "experiment") -> dict:
     """A complete panel: pair number n (numbered across the tasks in order) is pair_at(n) = (baseline cost, candidate cost,
     baseline success, candidate success)."""
     by_task, index = {}, 0
@@ -227,86 +227,112 @@ def rectangle(pair_at, *, tasks: Sequence[str] = TASKS24, repetitions: int = 8, 
     return by_task
 
 
-def judge(by_task: dict, route: str = "resource", *, tasks: Sequence[str] = TASKS24, repetitions: int = 8,
-          margin: Fraction | None = None, tolerance: Fraction = TOLERANCE, support: CostSupport | None = SUPPORT):
-    return decide(by_task, route=route, tasks=tasks, repetitions=repetitions, margin=margin or MARGINS[route],
-                  tolerance=tolerance, cost_support=support)
+def judge(by_task: dict, route: str = "resource", *, tasks: Sequence[str] = TASKS24, repetitions: int = REPETITIONS,
+          margin: Fraction | None = None, tolerance: Fraction = TOLERANCE):
+    return decide(by_task, route=route, tasks=tasks, repetitions=repetitions, margin=margin or MARGINS[route], tolerance=tolerance)
 
 
 def ties(baseline_cost: float, candidate_cost: float, ok: bool = True):
-    """Every pair has the same success in both arms and the given costs."""
+    """Every pair has the same success in both arms and the given costs, so no score varies."""
     return lambda n: (baseline_cost, candidate_cost, ok, ok)
 
 
-def test_the_exact_mixture_equals_an_independent_reference_computation() -> None:
-    def reference(gains: int, losses: int, tie_count: int, mu0: Fraction) -> Fraction:
-        products = []
-        for j in range(1, 17):
-            bet = Fraction(j, 16) / (1 + mu0)
-            products.append((1 + bet * (1 - mu0)) ** gains * (1 + bet * (-1 - mu0)) ** losses * (1 + bet * (0 - mu0)) ** tie_count)
-        return sum(products) / 16
-    for mu0 in (Fraction(-1, 10), Fraction(-1, 20), Fraction(0), Fraction(1, 20), Fraction(1, 10), Fraction(-3, 7), Fraction(2, 3)):
-        for counts in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (5, 3, 7), (40, 20, 10), (0, 192, 0), (192, 0, 0), (0, 0, 192),
-                       (113, 79, 0), (30, 2, 160)):
-            assert success_evidence(*counts, mu0) == reference(*counts, mu0), (mu0, counts)
+def varied(baseline: int, candidate: int, *, gains: Container[int] = (0,), losses: Container[int] = (1,), wiggle: int = 5):
+    """Costs in hundredths of a cent whose candidate side alternates by `wiggle` around its mean, and the pair numbers that are
+    candidate-only and baseline-only successes. The defaults give one of each, so every score varies and no mean moves."""
+    return lambda n: (baseline / 10000, (candidate + (wiggle if n % 2 else -wiggle)) / 10000, n not in gains, n not in losses)
 
 
-def test_the_sixteen_bets_are_averaged_not_maximized() -> None:
-    def single(gains: int, losses: int, tie_count: int, mu0: Fraction, j: int) -> Fraction:
-        bet = Fraction(j, 16) / (1 + mu0)
-        return (1 + bet * (1 - mu0)) ** gains * (1 + bet * (-1 - mu0)) ** losses * (1 + bet * (0 - mu0)) ** tie_count
-    mu0 = Fraction(-1, 10)
-    singles = [single(40, 20, 10, mu0, j) for j in range(1, 17)]
-    assert len(set(singles)) == 16 and max(singles) > sum(singles) / 16  # the maximum is a different, larger number
-    assert success_evidence(40, 20, 10, mu0) == sum(singles) / 16 < max(singles)
+def swapped(by_task: dict) -> dict:
+    """The same measurements with the two roles exchanged."""
+    return {task: [Pair(replace(pair.candidate, role=BASELINE_ROLE), replace(pair.baseline, role=CANDIDATE_ROLE)) for pair in pairs]
+            for task, pairs in by_task.items()}
 
 
-def test_a_zero_factor_makes_its_product_zero_and_a_zero_count_makes_it_one() -> None:
-    # A loss under the last bet at mean zero has factor exactly zero; with no losses that factor is raised to the zeroth power.
-    assert success_evidence(0, 3, 0, Fraction(0)) == sum(Fraction(16 - j, 16) ** 3 for j in range(1, 16)) / 16
-    assert success_evidence(3, 0, 0, Fraction(0)) == sum(Fraction(16 + j, 16) ** 3 for j in range(1, 17)) / 16
-    assert success_evidence(0, 0, 0, Fraction(0)) == 1
-    assert 0 < success_evidence(0, 192, 0, Fraction(0)) < Fraction(1, 10**5)
-    assert cost_evidence([Fraction(-1)] + [Fraction(1)] * 191) == 0  # one zero factor, however large the rest: never an epsilon
-    assert cost_evidence([Fraction(-1)] * 192) == 0 and cost_evidence([Fraction(0)] * 192) == 1
+def exact(*values: int | str | Fraction) -> list[Fraction]:
+    return [Fraction(value) for value in values]
 
 
-@pytest.mark.parametrize("bad", [(-1, 0, 0), (0, True, 0), (0, 0, 1.0), (0, 0, "1")])
-def test_the_counts_must_be_nonnegative_integers(bad: tuple) -> None:
-    with pytest.raises(ValueError, match="counts"):
-        success_evidence(*bad, Fraction(0))
+def verdict(decision) -> tuple[str, str]:
+    return decision.label, decision.reason
 
 
-@pytest.mark.parametrize("mean", [-1, 1, Fraction(-1), Fraction(1), Fraction(3, 2), Fraction(-2), 0.0, -0.1, "0", None, True])
-def test_the_tested_mean_is_an_exact_fraction_strictly_inside_the_range(mean: object) -> None:
-    with pytest.raises(ValueError, match="tested mean"):
-        success_evidence(1, 1, 1, mean)
+def passed(decision) -> dict[str, bool]:
+    return {name: gate.passes for name, gate in decision.gates.items()}
 
 
-def test_an_evidence_value_exactly_at_the_threshold_passes_and_one_hair_below_does_not() -> None:
-    assert Gate("test", Fraction(200), 200, {}).passes and not Gate("test", Fraction(200) - Fraction(1, 10**40), 200, {}).passes
-    assert Gate("test", Fraction(400), 400, {}).passes and not Gate("test", Fraction(399), 400, {}).passes
-    # A real panel whose cost evidence is exactly 200: seven pairs of the largest saving (factor 2) and one factor 25/16. The
-    # comparison is on exact fractions, so neither rounding nor an epsilon can move it across.
-    def panel(candidate: float):
-        return rectangle(lambda n: (0.1, candidate if n == 7 else 0.0, True, True), tasks=("A", "B"), repetitions=4)
-    exact = judge(panel(0.04375), tasks=("A", "B"), repetitions=4)
-    assert exact.gates["nomination_cost"].evidence == 200 and exact.gates["nomination_cost"].passes
-    below = judge(panel(0.043751), tasks=("A", "B"), repetitions=4)
-    assert below.gates["nomination_cost"].evidence < 200 and not below.gates["nomination_cost"].passes
-    above = judge(panel(0.043749), tasks=("A", "B"), repetitions=4)
-    assert above.gates["nomination_cost"].evidence > 200 and above.gates["nomination_cost"].passes
+def test_the_mean_and_squared_error_of_a_panel_computed_by_hand() -> None:
+    # Task means 3 and 1; squared deviations 4 + 1 + 9 = 14 and 1 + 1 + 4 = 6, so sample variances 7 and 3.
+    # Mean (3 + 1) / 2 = 2. Squared error (7 / 3 + 3 / 3) / 2 ** 2 = 5 / 6.
+    assert stratified(exact(1, 2, 6, 0, 0, 3), 3) == (2, Fraction(5, 6))
+    # The same six scores as three tasks of two: means 3/2, 3, 3/2, sample variances 1/2, 18, 9/2.
+    assert stratified(exact(1, 2, 6, 0, 0, 3), 2) == (2, Fraction(23, 18))
 
 
-def test_cost_evidence_is_the_product_of_the_factors_not_a_power_of_their_mean() -> None:
-    scores = [Fraction(1, 2)] * 4 + [Fraction(-1, 2)] * 4  # mean zero
-    assert cost_evidence(scores) == Fraction(81, 256) and (1 + sum(scores) / 8) ** 8 == 1
-    mixed = [Fraction(1, 10), Fraction(-1, 5), Fraction(3, 10), Fraction(0), Fraction(-9, 10)]
-    assert cost_evidence(mixed) == math.prod(1 + score for score in mixed) < (1 + sum(mixed) / 5) ** 5
-    assert cost_evidence([Fraction(1)] * 8) == 256 and cost_evidence([Fraction(1, 10)] * 3) == Fraction(11, 10) ** 3
-    for bad in ([], [0.5], [Fraction(-11, 10)], [Fraction(1, 2), 1]):
-        with pytest.raises(ValueError, match="cost scores"):
-            cost_evidence(bad)
+def test_a_constant_offset_in_one_task_moves_the_mean_and_not_the_squared_error() -> None:
+    first, second = exact(1, 2, 6), exact(0, 0, 3)
+    mean, squared_error = stratified(first + second, 3)
+    for offset in exact(-50, "1/7", 1000):
+        assert stratified([score + offset for score in first] + second, 3) == (mean + offset / 2, squared_error)
+        assert stratified(first + [score + offset for score in second], 3) == (mean + offset / 2, squared_error)
+
+
+def test_every_task_weighs_the_same_whatever_its_place() -> None:
+    strata = [exact(1, 2, 6), exact(0, 0, 3), exact(-9, 4, 5), exact(20, 21, 25)]
+    results = {stratified([score for stratum in order for score in stratum], 3) for order in permutations(strata)}
+    assert results == {(Fraction(13, 2), Fraction(7 + 3 + 61 + 7, 3 * 16))}
+    quiet = exact(0, 0, 0)
+    for place in range(4):  # one task's mean of 1 is a quarter of the panel's, wherever it stands
+        scores = [quiet] * place + [exact(0, 1, 2)] + [quiet] * (3 - place)
+        assert stratified([score for stratum in scores for score in stratum], 3) == (Fraction(1, 4), Fraction(1, 48))
+
+
+@pytest.mark.parametrize("scores,repetitions", [
+    ([], 2), (exact(1, 2, 3), 2), (exact(1, 2), 1), (exact(1, 2), 0), (exact(1, 2), 2.0), (exact(1), True), ([0.5, 1.5], 2), ([1, 2], 2)])
+def test_a_spread_needs_exact_scores_and_two_or_more_repetitions_of_every_task(scores: list, repetitions: object) -> None:
+    with pytest.raises(ValueError):
+        stratified(scores, repetitions)
+
+
+def test_the_required_numbers_of_standard_errors() -> None:
+    assert (stats.NOMINATION_ERRORS, stats.REJECTION_ERRORS) == (Fraction(27, 10), 3)
+
+
+@pytest.mark.parametrize("errors", [Fraction(27, 10), Fraction(3)])
+def test_a_mean_exactly_at_the_threshold_clears_it_and_one_hair_below_does_not(errors: Fraction) -> None:
+    hair = Fraction(1, 10**40)
+    for root in exact(1, "1/3", "7/1000"):  # the squared error is root ** 2, so the threshold is the exact fraction errors * root
+        for needs_spread in (True, False):
+            passes = partial(clears, errors=errors, needs_spread=needs_spread)
+            assert passes(errors * root, root**2)
+            assert not passes(errors * root - hair, root**2)
+            assert not passes(errors * root, root**2 + hair)
+            assert not passes(-errors * root, root**2) and not passes(-100 * root, root**2)
+            assert not passes(Fraction(0), Fraction(1)) and not passes(Fraction(0), Fraction(0))
+    assert clears(hair, Fraction(0), errors, needs_spread=False) and not clears(Fraction(1), Fraction(0), errors, needs_spread=True)
+
+
+def two_task_costs(mean: Fraction, *, rise: bool = False) -> dict:
+    """Two tasks of two pairs whose savings (rises when `rise`) are mean +- .003 and mean +- .004 dollars. The variances .000018 and
+    .000032 give a squared error of (.000009 + .000016) / 4, whose root is exactly .0025."""
+    def pair_at(n: int):
+        change = mean + Fraction((3, -3, 4, -4)[n], 1000)
+        costs = (0.1, float(Fraction(1, 10) + change)) if rise else (float(Fraction(1, 10) + change), 0.1)
+        return (*costs, True, True)
+    return rectangle(pair_at, tasks=("A", "B"), repetitions=2)
+
+
+def test_a_panel_exactly_at_a_threshold_passes_it_through_the_whole_decision() -> None:
+    small, hair = {"tasks": ("A", "B"), "repetitions": 2}, Fraction(1, 10**9)
+    # 2.7 * .0025 = .00675 nominates and 3 * .0025 = .0075 rejects.
+    at = judge(two_task_costs(Fraction(675, 10**5)), **small).gates["nomination_cost"]
+    assert (at.mean, at.squared_error, at.passes) == (Fraction(675, 10**5), Fraction(1, 400) ** 2, True)
+    assert not judge(two_task_costs(Fraction(675, 10**5) - hair), **small).gates["nomination_cost"].passes
+    rise = judge(two_task_costs(Fraction(75, 10**4), rise=True), **small)
+    assert rise.gates["rejection_cost"].passes and verdict(rise) == ("rejected", stats.COST_INCREASE)
+    below = judge(two_task_costs(Fraction(75, 10**4) - hair, rise=True), **small)
+    assert below.gates["rejection_cost"].mean == Fraction(75, 10**4) - hair and not below.gates["rejection_cost"].passes
+    assert verdict(below) == ("inconclusive", stats.NOT_ESTABLISHED)
 
 
 def test_receipt_amounts_are_the_decimals_written_not_the_binary_float() -> None:
@@ -319,336 +345,180 @@ def test_receipt_amounts_are_the_decimals_written_not_the_binary_float() -> None
             receipt_amount(bad)
 
 
-def test_cost_scores_have_the_signs_and_denominators_the_four_tests_name() -> None:
-    cap, baseline, candidate = Fraction(1, 10), [Fraction(4, 100)], [Fraction(3, 100)]
-    assert cost_scores("cost_improvement", baseline, candidate, cap=cap, tolerance=TOLERANCE) == [Fraction(1, 10)]
-    assert cost_scores("cost_increase", baseline, candidate, cap=cap, tolerance=TOLERANCE) == [Fraction(-1, 10)]
-    assert cost_scores("cost_improvement", candidate, baseline, cap=cap, tolerance=TOLERANCE) == [Fraction(-1, 10)]  # arms swapped
-    exactly_at_tolerance = [Fraction(4, 100) * Fraction(19, 16)]
-    assert cost_scores("cost_tolerance", baseline, exactly_at_tolerance, cap=cap, tolerance=TOLERANCE) == [0]
-    assert cost_scores("cost_excess", baseline, exactly_at_tolerance, cap=cap, tolerance=TOLERANCE) == [0]
-    assert cost_scores("cost_tolerance", baseline, baseline, cap=cap, tolerance=TOLERANCE) == [Fraction(4, 100) * Fraction(3, 16) / cap]
-    assert cost_scores("cost_excess", baseline, [Fraction(5, 100)], cap=cap, tolerance=TOLERANCE) == [
-        (Fraction(5, 100) - Fraction(19, 16) * Fraction(4, 100)) / (Fraction(19, 16) * cap)]
+def test_the_four_cost_scores_have_their_sign_and_tolerance_in_plain_dollars() -> None:
+    baseline, candidate = exact("16/100", "32/100"), exact("10/100", "50/100")
+    scores = {kind: cost_scores(kind, baseline, candidate, tolerance=TOLERANCE) for kind in stats.COST_SCORES}
+    assert scores == {"cost_improvement": exact("6/100", "-18/100"),  # b - c
+                      "cost_increase": exact("-6/100", "18/100"),  # c - b
+                      "cost_tolerance": exact("9/100", "-12/100"),  # 19/16 b - c, with 19/16 b = .19 and .38
+                      "cost_excess": exact("-9/100", "12/100")}  # c - 19/16 b
+    assert cost_scores("cost_improvement", exact(500), exact(1), tolerance=TOLERANCE) == [499]  # no ceiling on a cost
     with pytest.raises(ValueError, match="cost score"):
-        cost_scores("cost_mean", baseline, candidate, cap=cap, tolerance=TOLERANCE)
+        cost_scores("cost_mean", baseline, candidate, tolerance=TOLERANCE)
 
 
-def test_every_score_is_at_least_minus_one_once_costs_are_capped() -> None:
-    amounts = [Fraction(0), Fraction(1, 100), Fraction(1, 10), Fraction(11, 100), Fraction(3, 10), Fraction(50), Fraction(10**6)]
-    for kind in stats.COST_SCORES:
-        scores = cost_scores(kind, [b for b in amounts for _ in amounts], [c for _ in amounts for c in amounts], cap=CAP, tolerance=TOLERANCE)
-        assert min(scores) >= -1 and max(scores) <= 2
-        assert cost_evidence(scores[:1]) >= 0
+def test_each_gate_reads_the_score_its_route_names() -> None:
+    # 28 gains and 10 losses in 288 pairs: mean X = 18/288 = 1/16. Baseline cost .0160, candidate mean .0180.
+    by_task = rectangle(varied(160, 180, gains=range(0, 280, 10), losses=range(5, 105, 10)))
+    means = {route: {name: gate.mean for name, gate in judge(by_task, route).gates.items()} for route in stats.ROUTES}
+    assert means == {
+        "resource": {"nomination_success": Fraction(1, 16) + Fraction(1, 10), "nomination_cost": Fraction(-20, 10**4),
+                     "rejection_success": Fraction(-1, 16) - Fraction(1, 10), "rejection_cost": Fraction(20, 10**4)},
+        "correctness": {"nomination_success": Fraction(1, 16), "nomination_cost": Fraction(10, 10**4),
+                        "rejection_success": Fraction(-1, 16) - Fraction(1, 20), "rejection_cost": Fraction(-10, 10**4)}}
+    for route in stats.ROUTES:
+        decision = judge(by_task, route)
+        assert {name: gate.errors for name, gate in decision.gates.items()} == {
+            "nomination_success": Fraction(27, 10), "nomination_cost": Fraction(27, 10), "rejection_success": 3, "rejection_cost": 3}
+        # Alternating by .0005 within a task of twelve: variance 12/11 * .0005 ** 2, over 12 repetitions and 24 tasks.
+        assert decision.gates["nomination_cost"].squared_error == Fraction(5, 10**4) ** 2 / (11 * 24)
+        assert (decision.success_difference, decision.cost_difference) == (Fraction(1, 16), Fraction(20, 10**4))
 
 
-def test_a_cost_above_the_cap_counts_as_the_cap_and_changes_no_raw_total() -> None:
-    # An attempt may cost more than its allowance (a receipt of .11 under a .10 allowance is complete evidence): the raw
-    # difference keeps every cent, the capped score the tests read does not.
-    by_task = rectangle(ties(0.12, 0.11))
-    decision = judge(by_task)
-    assert decision.cost_difference == Fraction(-1, 100) and decision.capped_cost_difference == 0
-    assert decision.gates["nomination_cost"].evidence == 1 and decision.gates["rejection_cost"].evidence == 1
-    report = decision.as_dict()
-    assert report["cost_difference"] == -0.01 and report["capped_cost_difference"] == 0.0
-    cheaper = judge(rectangle(ties(0.12, 0.09)))  # below the cap the saving is counted: .12 is capped to .10, .09 stays
-    assert cheaper.cost_difference == Fraction(-3, 100) and cheaper.capped_cost_difference == Fraction(-1, 100)
+def test_the_resource_route_nominates_a_saving_with_success_unchanged() -> None:
+    decision = judge(rectangle(varied(200, 180)))
+    assert verdict(decision) == ("nominated", stats.RESOURCE_ESTABLISHED)
+    assert passed(decision) == {"nomination_success": True, "nomination_cost": True, "rejection_success": False, "rejection_cost": False}
+    assert (decision.success_difference, decision.cost_difference) == (0, Fraction(-20, 10**4))
+    few_lost = judge(rectangle(varied(200, 180, losses=range(0, 288, 24), gains=())))  # 12 of 288 lost, inside ten points
+    assert verdict(few_lost) == ("nominated", stats.RESOURCE_ESTABLISHED)
 
 
-# Two null panels on which a rule built on an estimated mean, an estimated variance and a normal limit nominates too often:
-# about .67% of the time (more than .005) on the first, and on the second whenever its rare expensive attempt is not observed.
-def test_every_pair_discordant_at_the_boundary_has_null_nomination_probability_below_alpha() -> None:
-    rng = random.Random(7)
-    costs = [(0.01, 0.005 + rng.uniform(-1e-5, 1e-5)) for _ in range(192)]  # the cost endpoint is strongly favourable
-    def panel(gains: int) -> dict:
-        outcomes = [(False, True)] * gains + [(True, False)] * (192 - gains)
-        return rectangle(lambda n: (*costs[n], *outcomes[n]))
-    nominated = [gains for gains in range(193) if judge(panel(gains)).label == "nominated"]
-    # True mean difference is exactly -0.10: P(candidate-only success) = .45 and P(baseline-only success) = .55 in every pair.
-    probability = sum(Fraction(math.comb(192, k) * 9**k * 11 ** (192 - k), 20**192) for k in nominated)
-    assert probability < Fraction(1, 200)
-    assert nominated == list(range(113, 193))
-    assert float(probability) == pytest.approx(0.0000797031917896, rel=1e-12)
-    for gains in (0, 100, 192):  # the success test alone decided each of these, not the cost test
-        assert judge(panel(gains)).gates["nomination_cost"].passes and judge(panel(gains)).cost_difference < 0
+def test_the_correctness_route_nominates_a_gain_at_a_cost_within_the_tolerance() -> None:
+    gain = range(0, 288, 12)  # one gain in every task: 24 of 288
+    decision = judge(rectangle(varied(160, 180, gains=gain)), "correctness")  # dearer by 1/8, less than 3/16
+    assert verdict(decision) == ("nominated", stats.CORRECTNESS_ESTABLISHED)
+    assert passed(decision) == {"nomination_success": True, "nomination_cost": True, "rejection_success": False, "rejection_cost": False}
+    assert judge(rectangle(varied(160, 180, gains=gain)), "resource").reason == stats.COST_INCREASE  # there a rise is a rejection
 
 
-def test_a_zero_saving_candidate_is_not_nominated_when_its_rare_expensive_run_goes_unobserved() -> None:
-    rng = random.Random(7)
-    for _ in range(192):  # skip the first panel's draws, so this panel's noise does not repeat it
-        rng.uniform(-1e-5, 1e-5)
-    # Baseline .01; candidate .0098 plus noise, with a rare run at .0298 that raises its true mean to the baseline's. With
-    # probability .99 ** 192 = .145 no rare run is observed, and a normal limit on the sample trusts the thin tail.
-    costs = [(0.01, 0.0098 + rng.uniform(-1e-5, 1e-5)) for _ in range(192)]
-    decision = judge(rectangle(lambda n: (*costs[n], True, True)))
-    assert decision.label != "nominated" and (decision.label, decision.reason) == ("inconclusive", stats.NOT_ESTABLISHED)
-    evidence = decision.gates["nomination_cost"].evidence
-    assert 1.4 < evidence < 1.5 and not decision.gates["nomination_cost"].passes  # nowhere near 200
-    favourable = judge(rectangle(ties(0.01, 0.0098 - 1e-5))).gates["nomination_cost"].evidence  # the most favourable noise there is
-    assert float(favourable) == pytest.approx(1.495973599153734, rel=1e-12) and favourable < 1.5
-    rare = [(0.01, 0.0298) if n == 17 else costs[n] for n in range(192)]  # observing the rare run only lowers the evidence
-    assert judge(rectangle(lambda n: (*rare[n], True, True))).gates["nomination_cost"].evidence < evidence
+def test_the_correctness_route_needs_superiority_and_not_a_loss_inside_its_margin() -> None:
+    for gains, losses in (((0,), (1,)), ((), (1,)), ((0, 20), (1,))):  # no change, one lost, one net gain
+        decision = judge(rectangle(varied(160, 160, gains=gains, losses=losses)), "correctness")
+        assert decision.gates["nomination_cost"].passes and not decision.gates["nomination_success"].passes
+        assert verdict(decision) == ("inconclusive", stats.NOT_ESTABLISHED)
 
 
-def test_the_all_ties_panel_and_the_loss_budget_of_each_margin() -> None:
-    def passes(gains: int, losses: int, mean: Fraction) -> bool:
-        return success_evidence(gains, losses, 192 - gains - losses, mean) >= 200
-    assert passes(0, 0, Fraction(-1, 10)) and passes(0, 0, Fraction(-1, 20)) and not passes(0, 0, Fraction(0))
-    assert not passes(0, 1, Fraction(-1, 20)) and passes(1, 1, Fraction(-1, 20))
-    assert max(losses for losses in range(193) if passes(0, losses, Fraction(-1, 10))) == 6
-    assert min(gains for gains in range(193) if passes(gains, 0, Fraction(0))) == 10
-    for mean in (Fraction(-1, 10), Fraction(-1, 20), Fraction(0)):  # more gains never hurt and more losses never help
-        for losses in range(0, 40, 3):
-            row = [passes(gains, losses, mean) for gains in range(193 - losses)]
-            assert row == sorted(row)
+def test_a_cost_rise_rejects_the_resource_route_and_a_cost_beyond_the_tolerance_the_correctness_route() -> None:
+    assert verdict(judge(rectangle(varied(160, 180)))) == ("rejected", stats.COST_INCREASE)
+    assert judge(rectangle(varied(160, 180)), "correctness").label == "inconclusive"  # within its tolerance
+    assert verdict(judge(rectangle(varied(160, 200)), "correctness")) == ("rejected", stats.COST_BEYOND_TOLERANCE)
+    at = judge(rectangle(varied(160, 190)), "correctness")  # exactly 19/16 of the baseline: both cost means are zero
+    assert at.gates["nomination_cost"].mean == at.gates["rejection_cost"].mean == 0
+    assert verdict(at) == ("inconclusive", stats.NOT_ESTABLISHED)
 
 
-def test_a_deterministic_panel_whose_mean_is_at_the_null_never_reaches_even_one() -> None:
-    # By the arithmetic-geometric mean inequality every single bet is at most one when the sample mean is at most mu0.
-    for mean in (Fraction(-1, 10), Fraction(-1, 20), Fraction(0), Fraction(1, 20), Fraction(1, 10)):
-        for gains in range(193):
-            for losses in range(193 - gains):
-                if Fraction(gains - losses, 192) <= mean:
-                    assert success_evidence(gains, losses, 192 - gains - losses, mean) <= 1
+@pytest.mark.parametrize("route", stats.ROUTES)
+def test_a_success_loss_beyond_the_margin_rejects_and_takes_precedence_over_cost(route: str) -> None:
+    lost = range(0, 288, 3)  # a third of the pairs
+    cheaper = judge(rectangle(varied(200, 100, gains=(), losses=lost)), route)  # half the cost cannot buy the loss back
+    assert verdict(cheaper) == ("rejected", stats.SUCCESS_LOSS)
+    assert cheaper.gates["nomination_cost"].passes and not cheaper.gates["rejection_cost"].passes
+    dearer = judge(rectangle(varied(200, 400, gains=(), losses=lost)), route)
+    assert verdict(dearer) == ("rejected", stats.SUCCESS_LOSS)
+    assert dearer.gates["rejection_success"].passes and dearer.gates["rejection_cost"].passes  # both stay in the report
+    assert dearer.gates["rejection_success"].detail == {"tested_mean": str(MARGINS[route]), "variable": "baseline_minus_candidate",
+                                                        "gain_pairs": 96, "loss_pairs": 0, "tie_pairs": 192}
 
 
-def outcome_distribution(laws: Sequence[tuple[Fraction, Fraction]]) -> dict:
-    """The exact distribution of (gains, losses) of independent pairs with these (P(gain), P(loss)); a tie takes the rest."""
-    distribution = {(0, 0): Fraction(1)}
-    for gain, loss in laws:
-        step: dict = {}
-        for (gains, losses), probability in distribution.items():
-            for key, weight in (((gains + 1, losses), gain), ((gains, losses + 1), loss), ((gains, losses), 1 - gain - loss)):
-                step[key] = step.get(key, 0) + probability * weight
-        distribution = step
-    return distribution
+def test_each_route_rejects_a_loss_at_its_own_margin() -> None:
+    by_task = rectangle(varied(200, 200, gains=(), losses=range(0, 288, 8)))  # 36 of 288: 12.5 points
+    assert verdict(judge(by_task, "correctness")) == ("rejected", stats.SUCCESS_LOSS)  # 7.5 points beyond five
+    resource = judge(by_task, "resource")  # 2.5 points beyond ten, not enough of its standard error
+    assert resource.gates["rejection_success"].mean == Fraction(1, 40) and resource.label == "inconclusive"
+    inside = judge(rectangle(varied(200, 200, gains=(), losses=(0, 30, 60))), "correctness")
+    assert inside.gates["rejection_success"].mean < 0 and inside.label == "inconclusive"
 
 
-def null_laws(mean: Fraction) -> dict[str, list]:
-    """Independent but different pair laws, as (P(gain), P(loss)), whose expected X averages exactly `mean`: the boundary of the
-    null, in four shapes. Two of them put opposite means on different tasks, and one is deterministic with many ties."""
-    deterministic = {Fraction(-1, 10): (3, 5, 12), Fraction(-1, 20): (4, 5, 11), Fraction(0): (5, 5, 10)}[mean]
-    one, zero = Fraction(1), Fraction(0)
-    return {
-        "identical pairs": [(mean + Fraction(1, 5), Fraction(1, 5))] * 12,
-        "opposite means": [(Fraction(1, 2), zero)] * 6 + [(zero, Fraction(1, 2) - 2 * mean)] * 6,
-        "strongly different means": [(Fraction(9, 10), zero)] * 4 + [(zero, (Fraction(18, 5) - 12 * mean) / 8)] * 8,
-        "deterministic with ties": [(one, zero)] * deterministic[0] + [(zero, one)] * deterministic[1] + [(zero, zero)] * deterministic[2]}
+def test_a_gain_in_one_endpoint_alone_is_inconclusive() -> None:
+    cost_only = judge(rectangle(varied(200, 100, gains=(), losses=range(0, 288, 10))))  # 29 of 288 lost, on the ten-point margin
+    assert cost_only.gates["nomination_cost"].passes and not cost_only.gates["nomination_success"].passes
+    success_only = judge(rectangle(varied(200, 200)))
+    assert success_only.gates["nomination_success"].passes and not success_only.gates["nomination_cost"].passes
+    cost_only_correctness = judge(rectangle(varied(200, 100)), "correctness")
+    assert cost_only_correctness.gates["nomination_cost"].passes and not cost_only_correctness.gates["nomination_success"].passes
+    gain_only = judge(rectangle(varied(160, 190, gains=range(0, 288, 4))), "correctness")
+    assert gain_only.gates["nomination_success"].passes and not gain_only.gates["nomination_cost"].passes
+    for decision in (cost_only, success_only, cost_only_correctness, gain_only):
+        assert verdict(decision) == ("inconclusive", stats.NOT_ESTABLISHED)
 
 
-def test_enumerated_heterogeneous_nulls_never_have_expected_evidence_above_one() -> None:
-    checked = 0
-    tests = {"resource non-inferiority": (Fraction(-1, 10), lambda g, l, t: success_evidence(g, l, t, Fraction(-1, 10))),
-             "five-point non-inferiority": (Fraction(-1, 20), lambda g, l, t: success_evidence(g, l, t, Fraction(-1, 20))),
-             "superiority": (Fraction(0), lambda g, l, t: success_evidence(g, l, t, Fraction(0))),
-             "resource rejection": (Fraction(-1, 10), lambda g, l, t: success_evidence(l, g, t, Fraction(1, 10))),
-             "correctness rejection": (Fraction(-1, 20), lambda g, l, t: success_evidence(l, g, t, Fraction(1, 20)))}
-    for name, (mean, evidence) in tests.items():
-        for shape, laws in null_laws(mean).items():
-            assert sum(gain - loss for gain, loss in laws) / len(laws) == mean, (name, shape)
-            distribution = outcome_distribution(laws)
-            assert sum(distribution.values()) == 1 and all(p >= 0 for p in distribution.values())
-            expected = sum(p * evidence(g, l, len(laws) - g - l) for (g, l), p in distribution.items())
-            assert expected <= 1, (name, shape, float(expected))
-            if shape == "identical pairs":
-                assert expected == 1  # independent identical pairs on the boundary make the bound tight, not merely true
-            for threshold in (2, 4, 8, 16):  # Markov's inequality, read off the exact distribution
-                reaching = sum(p for (g, l), p in distribution.items() if evidence(g, l, len(laws) - g - l) >= threshold)
-                assert reaching <= Fraction(1, threshold), (name, shape, threshold)
-            checked += 1
-    assert checked == 20
+def test_swapping_the_roles_turns_a_clear_nomination_into_a_rejection() -> None:
+    saving = rectangle(varied(200, 180))
+    assert verdict(judge(saving)) == ("nominated", stats.RESOURCE_ESTABLISHED)
+    assert verdict(judge(swapped(saving))) == ("rejected", stats.COST_INCREASE)
+    forward, backward = judge(saving).gates, judge(swapped(saving)).gates
+    assert (forward["nomination_cost"].mean, forward["nomination_cost"].squared_error) == (
+        backward["rejection_cost"].mean, backward["rejection_cost"].squared_error)
+    gain = rectangle(varied(200, 200, gains=range(0, 288, 4)))  # 25 points, far beyond the five a rejection must exceed
+    assert verdict(judge(gain, "correctness")) == ("nominated", stats.CORRECTNESS_ESTABLISHED)
+    assert verdict(judge(swapped(gain), "correctness")) == ("rejected", stats.SUCCESS_LOSS)
 
 
-def test_a_true_effect_inside_the_alternative_has_expected_evidence_above_one() -> None:
-    laws = [(Fraction(4, 10), Fraction(1, 10))] * 12  # mean +0.3, far from the boundary -1/10
-    distribution = outcome_distribution(laws)
-    expected = sum(probability * success_evidence(g, l, 12 - g - l, Fraction(-1, 10)) for (g, l), probability in distribution.items())
-    assert expected > 10
+def test_a_nomination_that_clears_less_than_a_rejection_needs_swaps_to_inconclusive() -> None:
+    by_task = rectangle(varied(200, 199, wiggle=5.7))  # 1 / (5.7 / sqrt(264)) = 2.85 standard errors
+    assert 2.7 < judge(by_task).gates["nomination_cost"].statistic < 3
+    assert judge(by_task).label == "nominated" and judge(swapped(by_task)).label == "inconclusive"
+    small_gain = rectangle(varied(200, 200, gains=range(0, 288, 24)))  # superior, but its reverse is a loss inside five points
+    assert judge(small_gain, "correctness").label == "nominated" and judge(swapped(small_gain), "correctness").label == "inconclusive"
 
 
-def pair_laws(*groups: tuple[int, list]) -> list:
-    """Per-pair laws as lists of (value, probability): `groups` repeat a law count times."""
-    return [law for count, law in groups for _ in range(count)]
+def test_scores_that_never_vary_nominate_nothing() -> None:
+    saving = judge(rectangle(ties(0.02, 0.01)))  # every pair ties on success and saves the same cent
+    assert saving.gates["nomination_success"].mean == Fraction(1, 10) and saving.gates["nomination_cost"].mean == Fraction(1, 100)
+    assert not any(passed(saving).values()) and verdict(saving) == ("inconclusive", stats.NOT_ESTABLISHED)
+    assert all(gate.statistic is None and gate.squared_error == 0 for gate in saving.gates.values())
+    no_flip = judge(rectangle(varied(200, 180, gains=(), losses=())))  # the cost varies and success does not: still no nomination
+    assert no_flip.gates["nomination_cost"].passes and not no_flip.gates["nomination_success"].passes
+    assert no_flip.label == "inconclusive"
+    gained = judge(rectangle(lambda n: (0.02, 0.02, False, True)), "correctness")  # every pair is a gain
+    assert not any(passed(gained).values()) and gained.label == "inconclusive"
 
 
-def enumerate_expectation(laws: Sequence[Sequence[tuple[Fraction, Fraction]]], evidence) -> tuple[Fraction, dict]:
-    """E[evidence] and the exact distribution of evidence values over independent pairs with these (score, probability) laws."""
-    expected, values = Fraction(0), {}
-    for combination in product(*laws):
-        probability = math.prod(weight for _, weight in combination)
-        value = evidence([score for score, _ in combination])
-        expected += probability * value
-        values[value] = values.get(value, 0) + probability
-    return expected, values
+def test_a_loss_or_a_rise_that_never_varies_is_rejected() -> None:
+    for route in stats.ROUTES:
+        worse = judge(rectangle(lambda n: (0.02, 0.05, True, False)), route)  # every pair is lost and costs two and a half times more
+        assert worse.gates["rejection_success"].mean > 0 and worse.gates["rejection_cost"].mean > 0
+        assert worse.gates["rejection_success"].squared_error == worse.gates["rejection_cost"].squared_error == 0
+        assert passed(worse) == {"nomination_success": False, "nomination_cost": False, "rejection_success": True, "rejection_cost": True}
+        assert verdict(worse) == ("rejected", stats.SUCCESS_LOSS)
+        dearer = judge(rectangle(ties(0.02, 0.05)), route)
+        assert verdict(dearer) == ("rejected", stats.COST_INCREASE if route == "resource" else stats.COST_BEYOND_TOLERANCE)
+        assert judge(rectangle(ties(0.02, 0.02)), route).label == "inconclusive"
+        broken_tasks = judge(rectangle(lambda n: (0.02, 0.02, True, n >= 144)), route)  # twelve tasks always lost, twelve never
+        assert broken_tasks.success_difference == Fraction(-1, 2) and verdict(broken_tasks) == ("rejected", stats.SUCCESS_LOSS)
+        one_kept = judge(rectangle(lambda n: (0.02, 0.02, True, n >= 144 or n == 0)), route)  # one pair of them varies
+        assert verdict(one_kept) == ("rejected", stats.SUCCESS_LOSS)
 
 
-def test_enumerated_cost_nulls_with_opposite_task_means_stay_at_or_below_one() -> None:
-    gamble = [(Fraction(1), Fraction(1, 4)), (Fraction(-1, 3), Fraction(3, 4))]  # mean 0
-    reverse = [(Fraction(-1), Fraction(1, 10)), (Fraction(1, 9), Fraction(9, 10))]  # mean 0
-    rich, poor = [(Fraction(1, 2), Fraction(1))], [(Fraction(-1), Fraction(1, 2)), (Fraction(0), Fraction(1, 2))]  # mean +1/2, -1/2
-    wild = [(Fraction(-1), Fraction(1, 2)), (Fraction(1, 5), Fraction(1, 2))]  # mean -2/5
-    cases = {"mean zero gambles": pair_laws((4, gamble), (4, reverse)),
-             "opposite means with a zero factor": pair_laws((4, rich), (4, poor)),
-             "ties and opposite means": pair_laws((3, rich), (2, [(Fraction(0), Fraction(1))]), (3, poor)),
-             "one favourable pair among unfavourable": pair_laws((1, [(Fraction(1), Fraction(1))]), (7, [(Fraction(-1, 7), Fraction(1))])),
-             "unfavourable on the whole": pair_laws((4, wild), (4, [(Fraction(0), Fraction(1))]))}
-    for name, laws in cases.items():
-        mean = sum(sum(score * weight for score, weight in law) for law in laws) / len(laws)
-        assert mean <= 0, name
-        expected, values = enumerate_expectation(laws, cost_evidence)
-        assert expected <= 1, (name, float(expected))
-        for threshold in (2, 4, 8, 16):
-            assert sum(p for value, p in values.items() if value >= threshold) <= Fraction(1, threshold), (name, threshold)
+def test_a_task_that_does_not_vary_still_counts_in_the_mean() -> None:
+    assert stratified(exact(5, 5, 0, 2), 2) == (3, Fraction(1, 4))
 
 
-def test_strong_dependence_between_success_and_cost_cannot_raise_the_joint_pass_probability() -> None:
-    # In every pair a candidate-only success comes with a saving and a baseline-only success with a cost rise, so the two
-    # endpoints are as dependent as they can be. The endpoint whose null holds passes with probability at most 1/threshold
-    # however the other behaves, and passing both is no more likely than passing it.
-    def joint(gain: Fraction, loss: Fraction) -> list:
-        return [((1, Fraction(1, 2)), gain), ((-1, Fraction(-1, 2)), loss), ((0, Fraction(0)), 1 - gain - loss)]
-    # success on its boundary (mean X = -1/10); the cost endpoint is then unfavourable on average
-    on_success_boundary = [joint(Fraction(1, 10), Fraction(1, 5)), joint(Fraction(1, 5), Fraction(3, 10)), joint(Fraction(0), Fraction(1, 10))] * 3
-    # cost on its boundary (mean saving 0, hence mean X = 0); success is then comfortably above -1/10
-    on_cost_boundary = [joint(Fraction(1, 5), Fraction(1, 5)), joint(Fraction(1, 10), Fraction(1, 10)), joint(Fraction(3, 10), Fraction(3, 10))] * 3
-    for laws, null_mean_x, at_null in ((on_success_boundary, Fraction(-1, 10), 1), (on_cost_boundary, Fraction(0), 2)):
-        assert sum(sum(outcome[0] * weight for outcome, weight in law) for law in laws) / len(laws) == null_mean_x
-        reached = {2: [Fraction(0)] * 3, 4: [Fraction(0)] * 3, 8: [Fraction(0)] * 3}  # threshold -> (both, success, cost)
-        for combination in product(*laws):
-            probability = math.prod(weight for _, weight in combination)
-            gains = sum(outcome[0] == 1 for outcome, _ in combination)
-            losses = sum(outcome[0] == -1 for outcome, _ in combination)
-            success = success_evidence(gains, losses, len(laws) - gains - losses, Fraction(-1, 10))
-            cost = cost_evidence([Fraction(outcome[1]) for outcome, _ in combination])
-            for threshold, found in reached.items():
-                found[0] += probability * (success >= threshold and cost >= threshold)
-                found[1] += probability * (success >= threshold)
-                found[2] += probability * (cost >= threshold)
-        for threshold, found in reached.items():
-            assert found[at_null] <= Fraction(1, threshold), threshold
-            assert found[0] <= found[at_null]
+def test_the_order_of_the_input_does_not_matter() -> None:
+    by_task = rectangle(varied(200, 195, gains=(0, 40, 80), losses=(1, 100), wiggle=30))
+    observations = [role for pairs in by_task.values() for pair in pairs for role in (pair.baseline, pair.candidate)]
+    for route in stats.ROUTES:
+        expected = judge(by_task, route)
+        for seed in range(3):
+            rng = random.Random(seed)
+            mixed_observations, mixed_tasks = rng.sample(observations, len(observations)), rng.sample(TASKS24, len(TASKS24))
+            assert judge(pair_observations(mixed_observations, mixed_tasks), route, tasks=rng.sample(TASKS24, 24)) == expected
+            assert judge({task: rng.sample(by_task[task], REPETITIONS) for task in mixed_tasks}, route) == expected
 
 
-def test_the_resource_route_nominates_a_clear_saving_with_success_unchanged() -> None:
-    decision = judge(rectangle(ties(0.02, 0.01)))  # a halved cost, capped score +0.1 per pair: evidence 1.1 ** 192
-    assert (decision.label, decision.reason) == ("nominated", stats.RESOURCE_ESTABLISHED)
-    assert decision.guarantee == stats.GUARANTEE
-    assert decision.gates["nomination_success"].kind == "non_inferiority" and decision.gates["nomination_success"].passes
-    assert decision.gates["nomination_cost"].evidence == Fraction(11, 10) ** 192 and decision.gates["nomination_cost"].passes
-    assert not decision.gates["rejection_success"].passes and not decision.gates["rejection_cost"].passes
-    assert (decision.success_difference, decision.cost_difference, decision.capped_cost_difference) == (0, Fraction(-1, 100), Fraction(-1, 100))
-    other = judge(rectangle(ties(0.02, 0.01)), "correctness")  # success unchanged is not a gain; the saving is within the tolerance
-    assert (other.label, other.reason) == ("inconclusive", stats.NOT_ESTABLISHED)
-    assert other.gates["nomination_success"].kind == "superiority" and not other.gates["nomination_success"].passes
-    assert other.gates["nomination_cost"].kind == "cost_tolerance" and other.gates["nomination_cost"].passes
-
-
-def test_the_correctness_route_nominates_a_gain_at_a_cost_inside_the_tolerance() -> None:
-    gain = lambda n: (0.02, 0.02, n % 4 != 0, True)  # one pair in four is a candidate-only success: 48 gains, 144 ties
-    decision = judge(rectangle(gain), "correctness")
-    assert (decision.label, decision.reason) == ("nominated", stats.CORRECTNESS_ESTABLISHED)
-    assert decision.gates["nomination_cost"].evidence == (1 + Fraction(3, 16) * Fraction(1, 5)) ** 192  # b = c = .02: score .0375
-    dearer = judge(rectangle(lambda n: (0.02, 0.025, n % 4 != 0, True)), "correctness")  # c = 1.25 b: beyond 1.1875 b
-    assert dearer.label != "nominated" and dearer.gates["nomination_success"].passes and not dearer.gates["nomination_cost"].passes
-
-
-def test_a_supported_cost_increase_rejects_the_resource_route_and_a_small_unsupported_one_does_not() -> None:
-    assert (judge(rectangle(ties(0.02, 0.03))).label, judge(rectangle(ties(0.02, 0.03))).reason) == ("rejected", stats.COST_INCREASE)
-    twenty = judge(rectangle(ties(0.02, 0.024)))  # +20%: score +.04, evidence 1.04 ** 192 is about 1860
-    assert twenty.gates["rejection_cost"].passes and twenty.reason == stats.COST_INCREASE
-    ten = judge(rectangle(ties(0.02, 0.022)))  # +10%: score +.02, evidence 1.02 ** 192 is about 45: a rise, not a supported one
-    assert not ten.gates["rejection_cost"].passes and (ten.label, ten.reason) == ("inconclusive", stats.NOT_ESTABLISHED)
-    same = judge(rectangle(ties(0.02, 0.02)))
-    assert same.gates["rejection_cost"].evidence == 1 and same.gates["nomination_cost"].evidence == 1 and same.label == "inconclusive"
-    for route in stats.ROUTES:  # a saving never rejects, and the rejection component is a different test from the nomination
-        saving = judge(rectangle(ties(0.02, 0.01)), route)
-        assert not saving.gates["rejection_cost"].passes and saving.label != "rejected"
-        assert saving.gates["rejection_cost"].kind == ("cost_increase" if route == "resource" else "cost_excess")
-
-
-def test_a_cost_beyond_the_tolerance_rejects_the_correctness_route_and_a_cost_at_the_tolerance_does_not() -> None:
-    beyond = judge(rectangle(ties(0.02, 0.03)), "correctness")
-    assert (beyond.label, beyond.reason) == ("rejected", stats.COST_BEYOND_TOLERANCE) and beyond.gates["rejection_cost"].passes
-    at = judge(rectangle(ties(0.02, 0.02375)), "correctness")  # exactly 1.1875 * baseline: both scores are zero
-    assert at.gates["nomination_cost"].evidence == 1 and at.gates["rejection_cost"].evidence == 1
-    assert (at.label, at.reason) == ("inconclusive", stats.NOT_ESTABLISHED)
-    inside = judge(rectangle(ties(0.02, 0.02)), "correctness")  # a cost inside the tolerance nominates nothing without a gain
-    assert inside.gates["nomination_cost"].passes and inside.label == "inconclusive" and not inside.gates["rejection_cost"].passes
-    just = judge(rectangle(ties(0.02, 0.024)), "correctness")  # 1.2 * baseline is beyond the tolerance but too little evidence
-    assert just.gates["rejection_cost"].evidence > 1 and not just.gates["rejection_cost"].passes and just.label == "inconclusive"
-    assert stats.COST_BEYOND_TOLERANCE != stats.COST_INCREASE
-
-
-def broken(tasks: int):
-    """The candidate fails every repetition of the first `tasks` tasks that the baseline passes; the rest are ties."""
-    return lambda n: (0.02, 0.01, True, n >= tasks * 8)
-
-
-@pytest.mark.parametrize("route,margin", [("resource", RESOURCE_MARGIN), ("correctness", CORRECTNESS_MARGIN)])
-def test_a_supported_success_loss_beyond_the_margin_rejects_whatever_the_cost_does(route: str, margin: Fraction) -> None:
-    decision = judge(rectangle(broken(6)), route)  # 48 of 192 pairs lost: mean -0.25, and the cost is halved
-    assert (decision.label, decision.reason) == ("rejected", stats.SUCCESS_LOSS)
-    assert decision.gates["rejection_success"].passes and decision.gates["nomination_cost"].passes
-    assert decision.gates["rejection_success"].detail["tested_mean"] == str(margin)
-    assert decision.gates["rejection_success"].detail["variable"] == "baseline_minus_candidate"
-    assert decision.gates["rejection_success"].detail["gain_pairs"] == 48 and decision.gates["rejection_success"].detail["loss_pairs"] == 0
-    both = judge(rectangle(lambda n: (0.02, 0.04, True, n >= 48)), route)  # a loss and a cost rise: success takes precedence
-    assert (both.label, both.reason) == ("rejected", stats.SUCCESS_LOSS)
-    assert both.gates["rejection_success"].passes and both.gates["rejection_cost"].passes  # and both outcomes stay visible
-
-
-def test_a_loss_inside_the_margin_is_not_rejected_and_each_route_reads_its_own_margin() -> None:
-    small = judge(rectangle(broken(1)), "correctness")  # 8 of 192 lost: mean -4.2 points, inside both margins
-    assert small.gates["rejection_success"].evidence < 400 and small.label != "rejected"
-    four = rectangle(broken(4))  # 32 of 192 lost: mean -16.7 points
-    five, ten = judge(four, "correctness"), judge(four, "resource")
-    assert (five.label, five.reason) == ("rejected", stats.SUCCESS_LOSS)  # the five-point margin has 57421 against 400
-    assert ten.gates["rejection_success"].evidence < five.gates["rejection_success"].evidence
-    assert not ten.gates["rejection_success"].passes and ten.label != "rejected"  # the ten-point margin has about 33 against 400
-    assert judge(rectangle(broken(5)), "resource").label == "rejected"  # 40 lost: about 3090
-    only_five = judge(rectangle(broken(3)), "correctness")  # 24 lost: evidence about 380, one step short of 400
-    assert 300 < only_five.gates["rejection_success"].evidence < 400 and only_five.label != "rejected"
-
-
-def test_a_missing_or_unapproved_cost_support_never_nominates() -> None:
-    clear = rectangle(ties(0.02, 0.01))
-    assert judge(clear).label == "nominated"
-    for support in (None, CostSupport(CAPPED_DEVELOPMENT_UTILITY, CAP, "unreviewed")):
-        for route in stats.ROUTES:
-            decision = judge(clear, route, support=support)
-            assert (decision.label, decision.reason) == ("inconclusive", stats.COST_SUPPORT_NOT_ESTABLISHED)
-            assert decision.gates["nomination_cost"] is None and decision.gates["rejection_cost"] is None
-            assert decision.capped_cost_difference is None and decision.guarantee == stats.EXPLORATORY
-            assert decision.gates["nomination_success"] is not None and decision.cost_difference == Fraction(-1, 100)
-    lost = judge(rectangle(broken(6)), support=None)  # a supported success loss is still a rejection without cost support
-    assert (lost.label, lost.reason) == ("rejected", stats.SUCCESS_LOSS)
-    report = judge(clear, support=None).as_dict()
-    assert report["guarantee"] == "exploratory mechanism diagnostic; not nomination-eligible" and report["cost_support"] is None
-    assert report["gates"]["nomination_cost"] is None and report["capped_cost_difference"] is None
-    assert report["assumptions"] == {"complete_horizon": "verified", "pair_independence": "assumed",
-                                     "bounded_cost_support": "not_established"}
-    assert judge(clear).as_dict()["assumptions"]["bounded_cost_support"] == "approved"
-
-
-def test_the_cost_support_is_checked_and_never_inferred() -> None:
-    assert SUPPORT.approved and not CostSupport(CAPPED_DEVELOPMENT_UTILITY, CAP, "unreviewed").approved
-    assert SUPPORT.as_dict() == {"metric": "capped_development_utility", "cap_usd": "1/10", "provenance": "approved_bounded_metric"}
-    for bad in (dict(metric="raw_mean_dollars"), dict(cap=0.1), dict(cap=Fraction(0)), dict(cap=Fraction(-1, 10)), dict(cap=1)):
-        with pytest.raises(ValueError):
-            CostSupport(**{"metric": CAPPED_DEVELOPMENT_UTILITY, "cap": CAP, "provenance": APPROVED_BOUNDED_METRIC, **bad})
-    with pytest.raises(RecordIntegrityError):
-        CostSupport(CAPPED_DEVELOPMENT_UTILITY, CAP, "")
-    with pytest.raises(TypeError):  # there is no default cap: not from an attempt allowance, not from the largest cost seen
-        decide(rectangle(ties(0.02, 0.01)), route="resource", tasks=TASKS24, repetitions=8, margin=RESOURCE_MARGIN, tolerance=TOLERANCE)
-    with pytest.raises(ValueError, match="cost support"):
-        judge(rectangle(ties(0.02, 0.01)), support=0.1)
-
-
-def test_swapping_the_arms_swaps_the_direction_of_every_cost_test() -> None:
-    cheaper, dearer = rectangle(ties(0.02, 0.01)), rectangle(ties(0.01, 0.02))
-    assert judge(cheaper).label == "nominated" and (judge(dearer).label, judge(dearer).reason) == ("rejected", stats.COST_INCREASE)
-    assert judge(cheaper).gates["nomination_cost"].evidence == judge(dearer).gates["rejection_cost"].evidence == Fraction(11, 10) ** 192
-    assert judge(dearer).gates["nomination_cost"].evidence == judge(cheaper).gates["rejection_cost"].evidence == Fraction(9, 10) ** 192
+def test_a_test_at_the_boundary_is_wrong_about_one_time_in_two_hundred() -> None:
+    # Three equally noisy tasks stand for the few that carry most of the cost variance. Their true mean score is zero, on the boundary
+    # of the null, although the tasks themselves differ by many times the noise. The sum of three equal sample variances has
+    # 3 * 11 = 33 degrees of freedom, so with normal scores the exact rate at 2.7 is the upper tail of Student's t, .0054.
+    # The scores are symmetric, so each draw gives two disjoint tests, of the mean and of its negative: 4000 tests from 2000 draws.
+    # The Monte Carlo standard error is at most sqrt(.0054 * .9946 / 4000) = .00116, and the tolerance is three of them.
+    rng, draws, wrong = random.Random(1729), 2000, 0
+    for _ in range(draws):
+        scores = [Fraction(offset + round(rng.gauss(0, 1000))) for offset in (30000, -10000, -20000) for _ in range(REPETITIONS)]
+        mean, squared_error = stratified(scores, REPETITIONS)
+        wrong += sum(clears(signed, squared_error, stats.NOMINATION_ERRORS, needs_spread=True) for signed in (mean, -mean))
+    assert wrong / (2 * draws) == pytest.approx(0.0054, abs=0.0035)
 
 
 CLASSIFY_TABLE = [
@@ -662,14 +532,11 @@ CLASSIFY_TABLE = [
     (False, False, True, True, "correctness", ("rejected", "success_loss_beyond_margin")),  # success takes precedence
     (True, False, False, True, "resource", ("rejected", "cost_increase")),
     (False, False, False, True, "correctness", ("rejected", "cost_beyond_tolerance")),
-    (True, None, False, None, "resource", ("inconclusive", "cost_support_not_established")),
-    (False, None, False, None, "correctness", ("inconclusive", "cost_support_not_established")),
-    (False, None, True, None, "resource", ("rejected", "success_loss_beyond_margin")),
 ]
 
 
 @pytest.mark.parametrize("nominate_success,nominate_cost,reject_success,reject_cost,route,expected", CLASSIFY_TABLE)
-def test_classification_table(nominate_success: bool, nominate_cost: bool | None, reject_success: bool, reject_cost: bool | None,
+def test_classification_table(nominate_success: bool, nominate_cost: bool, reject_success: bool, reject_cost: bool,
                               route: str, expected: tuple) -> None:
     assert classify(route, nominate_success=nominate_success, nominate_cost=nominate_cost, reject_success=reject_success,
                     reject_cost=reject_cost) == expected
@@ -678,9 +545,8 @@ def test_classification_table(nominate_success: bool, nominate_cost: bool | None
 
 def test_every_reason_and_label_is_in_the_one_vocabulary() -> None:
     given = {classify(route, nominate_success=a, nominate_cost=b, reject_success=c, reject_cost=d)[1]
-             for route in stats.ROUTES for a in (True, False) for b in (True, False, None) for c in (True, False)
-             for d in ((True, False) if b is not None else (None,)) if not (a and c) and not (b and d)}
-    assert given == set(stats.REASONS) and len(set(stats.REASONS)) == len(stats.REASONS) == 7
+             for route in stats.ROUTES for a, b, c, d in product((True, False), repeat=4) if not (a and c) and not (b and d)}
+    assert given == set(stats.REASONS) and len(set(stats.REASONS)) == len(stats.REASONS) == 6
     assert stats.ROUTES == ("resource", "correctness") and stats.LABELS == ("nominated", "rejected", "inconclusive")
 
 
@@ -691,50 +557,25 @@ def test_a_nomination_and_a_rejection_of_one_quantity_is_a_fault_not_an_ordering
         for route in stats.ROUTES:
             with pytest.raises(DecisionFault):
                 classify(route, **arguments)
-    with pytest.raises(ValueError, match="both given or both missing"):
-        classify("resource", nominate_success=True, nominate_cost=True, reject_success=False, reject_cost=None)
     with pytest.raises(ValueError, match="route"):
         classify("both", nominate_success=True, nominate_cost=True, reject_success=False, reject_cost=False)
 
 
 def test_decide_raises_when_its_own_tests_contradict_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(stats, "success_evidence", lambda *args: Fraction(10**9))  # a broken test that passes in both directions
+    monkeypatch.setattr(stats, "clears", lambda *args, **kwargs: True)  # a broken comparison that passes in both directions
     with pytest.raises(DecisionFault):
-        judge(rectangle(ties(0.02, 0.01)))
-
-
-def test_success_nomination_and_rejection_are_never_both_true_for_any_counts_of_the_real_panel() -> None:
-    for route, nominate_mean, reject_mean in (("resource", Fraction(-1, 10), Fraction(1, 10)),
-                                              ("correctness", Fraction(0), Fraction(1, 20))):
-        both = 0
-        for gains in range(193):
-            for losses in range(193 - gains):
-                ties_ = 192 - gains - losses
-                both += (success_evidence(gains, losses, ties_, nominate_mean) >= 200 and
-                         success_evidence(losses, gains, ties_, reject_mean) >= 400)
-        assert both == 0, route
-
-
-def test_cost_nomination_and_rejection_evidence_multiply_to_at_most_a_small_constant() -> None:
-    rng = random.Random(11)
-    for _ in range(60):
-        baseline = [Fraction(rng.randint(0, 150), 1000) for _ in range(192)]
-        candidate = [Fraction(rng.randint(0, 150), 1000) for _ in range(192)]
-        for nominate, reject, bound in (("cost_improvement", "cost_increase", 1), ("cost_tolerance", "cost_excess", 5)):
-            product_ = (cost_evidence(cost_scores(nominate, baseline, candidate, cap=CAP, tolerance=TOLERANCE)) *
-                        cost_evidence(cost_scores(reject, baseline, candidate, cap=CAP, tolerance=TOLERANCE)))
-            assert product_ <= bound < 200 * 400
+        judge(rectangle(varied(200, 180)))
 
 
 def test_a_partial_horizon_cannot_pass() -> None:
-    clear = rectangle(ties(0.02, 0.01))
-    with pytest.raises(CorruptPairingError, match="frozen 8 repetitions"):  # seven of eight repetitions of one task
-        judge({**clear, "T5": clear["T5"][:7]})
-    with pytest.raises(CorruptPairingError, match="frozen 8 repetitions"):  # the schedule stopped early: every task has four
-        judge({task: pairs[:4] for task, pairs in clear.items()})
-    with pytest.raises(CorruptPairingError, match="frozen 8 repetitions"):  # more than the horizon is no better
+    clear = rectangle(varied(200, 180))
+    with pytest.raises(CorruptPairingError, match="frozen 12 repetitions"):  # eleven of twelve repetitions of one task
+        judge({**clear, "T5": clear["T5"][:11]})
+    with pytest.raises(CorruptPairingError, match="frozen 12 repetitions"):  # the schedule stopped early: every task has eight
+        judge({task: pairs[:8] for task, pairs in clear.items()})
+    with pytest.raises(CorruptPairingError, match="frozen 12 repetitions"):  # more than the horizon is no better
         judge({**clear, "T5": clear["T5"] + clear["T6"][:1]})
-    with pytest.raises(CorruptPairingError, match="frozen 8 repetitions"):  # right count, wrong repetitions
+    with pytest.raises(CorruptPairingError, match="frozen 12 repetitions"):  # right count, wrong repetitions
         judge({**clear, "T5": [Pair(replace(p.baseline, repetition=n + 1), replace(p.candidate, repetition=n + 1))
                               for n, p in enumerate(clear["T5"])]})
     with pytest.raises(CorruptPairingError, match="frozen tasks"):  # a dropped task
@@ -743,7 +584,7 @@ def test_a_partial_horizon_cannot_pass() -> None:
         judge({**clear, "T25": [Pair(replace(p.baseline, task="T25"), replace(p.candidate, task="T25")) for p in clear["T1"]]})
     with pytest.raises(CorruptPairingError, match="another task"):
         judge({**clear, "T5": [clear["T6"][0], *clear["T5"][1:]]})
-    for bad in (0, -1, True, 8.0, "8"):
+    for bad in (0, 1, -1, True, 12.0, "12"):
         with pytest.raises(ValueError, match="repetitions"):
             judge(clear, repetitions=bad)
     for tasks_ in ((), ("T1", "T1")):
@@ -761,10 +602,10 @@ def test_pairs_of_two_experiments_are_not_pooled() -> None:
 
 
 def test_an_unknown_cost_or_success_is_refused_never_filled_or_left_out() -> None:
-    clear = rectangle(ties(0.02, 0.01))
+    clear = rectangle(varied(200, 180))
     for field_ in ("cost", "success"):
         broken_pair = Pair(replace(clear["T3"][0].baseline, **{field_: None}), clear["T3"][0].candidate)
-        with pytest.raises(UnknownMeasurementError, match=f"1 of 8 pairs have an unknown {field_}"):
+        with pytest.raises(UnknownMeasurementError, match=f"1 of 12 pairs have an unknown {field_}"):
             judge({**clear, "T3": [broken_pair, *clear["T3"][1:]]})
         candidate_missing = Pair(clear["T3"][0].baseline, replace(clear["T3"][0].candidate, **{field_: None}))
         with pytest.raises(UnknownMeasurementError):
@@ -779,22 +620,14 @@ def test_an_unknown_cost_or_success_is_refused_never_filled_or_left_out() -> Non
 def test_decide_refuses_a_bad_route_margin_or_tolerance(change: dict, message: str) -> None:
     arguments = {"route": "resource", "margin": RESOURCE_MARGIN, "tolerance": TOLERANCE, **change}
     with pytest.raises(ValueError, match=message):
-        decide(rectangle(ties(0.02, 0.01)), tasks=TASKS24, repetitions=8, cost_support=SUPPORT, **arguments)
+        decide(rectangle(varied(200, 180)), tasks=TASKS24, repetitions=REPETITIONS, **arguments)
 
 
 def test_a_zero_tolerance_and_a_tolerance_above_one_are_allowed() -> None:
-    clear = rectangle(ties(0.02, 0.01))
-    assert judge(clear, "correctness", tolerance=Fraction(0)).gates["nomination_cost"].detail["tolerance"] == "0"
-    assert judge(clear, "correctness", tolerance=Fraction(3, 2)).gates["nomination_cost"].passes
-
-
-def test_a_nomination_needs_both_endpoints_and_neither_alone_is_enough() -> None:
-    success_only = judge(rectangle(ties(0.02, 0.02)))
-    assert success_only.gates["nomination_success"].passes and not success_only.gates["nomination_cost"].passes
-    assert success_only.label == "inconclusive"
-    cost_only = judge(rectangle(lambda n: (0.02, 0.01, True, n >= 40)))  # 40 of 192 pairs lose: the saving cannot buy it back
-    assert cost_only.gates["nomination_cost"].passes and not cost_only.gates["nomination_success"].passes
-    assert cost_only.label != "nominated"
+    by_task = rectangle(varied(160, 180))
+    zero, wide = (judge(by_task, "correctness", tolerance=tolerance).gates["nomination_cost"] for tolerance in exact(0, "3/2"))
+    assert (zero.detail["tolerance"], zero.mean, zero.passes) == ("0", Fraction(-20, 10**4), False)
+    assert (wide.detail["tolerance"], wide.mean, wide.passes) == ("3/2", Fraction(220, 10**4), True)
 
 
 def study(seed: int, *, tasks: int = 6, repetitions: int = 8, success: float = 0.8, candidate_success: float = 0.8,
@@ -814,51 +647,39 @@ def study(seed: int, *, tasks: int = 6, repetitions: int = 8, success: float = 0
 
 
 def test_the_label_is_the_classification_of_the_gates_on_random_studies() -> None:
-    rng = random.Random(5)
+    rng, labels = random.Random(5), set()
     for seed in range(80):
         by_task = study(seed, tasks=4, repetitions=6, success=rng.random(), candidate_success=rng.random(),
                         ratio=rng.choice([0.2, 0.7, 1.0, 1.1875, 1.5, 3.0]), spread=rng.choice([0.05, 0.4, 1.0]))
         for route in stats.ROUTES:
             decision = judge(by_task, route, tasks=list(by_task), repetitions=6)  # never raises DecisionFault
-            passed = {name: gate.passes for name, gate in decision.gates.items()}
-            assert classify(route, nominate_success=passed["nomination_success"], nominate_cost=passed["nomination_cost"],
-                            reject_success=passed["rejection_success"], reject_cost=passed["rejection_cost"]) == (
-                decision.label, decision.reason)
+            gates = {name: clears(gate.mean, gate.squared_error, gate.errors, needs_spread=name.startswith("nomination")) for name, gate in decision.gates.items()}
+            assert classify(route, nominate_success=gates["nomination_success"], nominate_cost=gates["nomination_cost"],
+                            reject_success=gates["rejection_success"], reject_cost=gates["rejection_cost"]) == verdict(decision)
+            labels.add((route, decision.label))
+    assert labels == set(product(stats.ROUTES, stats.LABELS))
 
 
-def test_a_study_with_no_effect_is_inconclusive_not_equal() -> None:
-    same = study(6, tasks=24, repetitions=8)
-    for route in stats.ROUTES:
-        assert judge(same, route, tasks=list(same)).label == "inconclusive"
-
-
-def test_a_decision_reports_the_target_the_tests_and_the_status_as_json_safe_values() -> None:
-    decision = judge(rectangle(ties(0.02, 0.01)))
-    reported = decision.as_dict()
+def test_a_decision_reports_its_tests_and_their_status_as_json_safe_values() -> None:
+    reported = judge(rectangle(varied(200, 180))).as_dict()
     assert json.loads(json.dumps(reported, allow_nan=False)) == reported
-    assert reported["route"] == "resource" and reported["label"] == "nominated" and reported["guarantee"] == "fixed_panel_guarantee_conditional"
-    assert reported["coverage"] == {"tasks": 24, "pairs_per_task": 8, "pairs": 192}
+    assert reported["route"] == "resource" and reported["label"] == "nominated"
+    assert reported["guarantee"] == "approximate_error_by_simulation"
+    assert reported["assumptions"] == {"complete_horizon": "verified", "pair_independence": "assumed", "error_rates": "simulated"}
+    assert reported["coverage"] == {"tasks": 24, "pairs_per_task": 12, "pairs": 288}
     assert reported["success_margin"] == "1/10" and reported["cost_tolerance"] == "3/16"
-    assert reported["cost_support"] == SUPPORT.as_dict()
-    assert reported["success_difference"] == 0.0 and reported["cost_difference"] == -0.01
-    assert reported["capped_cost_difference"] == -0.01
+    assert reported["success_difference"] == 0.0 and reported["cost_difference"] == -0.002
     assert set(reported["gates"]) == {"nomination_success", "nomination_cost", "rejection_success", "rejection_cost"}
-    nomination = reported["gates"]["nomination_cost"]
-    assert nomination["threshold"] == 200 and nomination["passes"] is True and nomination["kind"] == "cost_improvement"
-    assert nomination["metric"] == "capped_development_utility" and nomination["cap_usd"] == "1/10" and nomination["bet"] == 1
-    assert reported["gates"]["rejection_cost"]["threshold"] == 400 and reported["gates"]["rejection_success"]["threshold"] == 400
-    assert reported["gates"]["nomination_success"]["tested_mean"] == "-1/10" and reported["gates"]["nomination_success"]["bets"] == 16
-    assert nomination["evidence"] == "8.85922130095752E+7" == evidence_text(Fraction(11, 10) ** 192)
-    for forbidden in ("critical_values", "standard_error", "low", "high", "cost_tolerance_contrast"):
-        assert forbidden not in json.dumps(reported)
-
-
-def test_evidence_text_is_scientific_with_fifteen_digits_and_zero_is_plain() -> None:
-    assert evidence_text(Fraction(0)) == "0"
-    assert evidence_text(Fraction(3, 2)) == "1.50000000000000E+0"
-    assert evidence_text(Fraction(10**30)) == "1.00000000000000E+30"
-    assert evidence_text(Fraction(1, 3)) == "3.33333333333333E-1"
-    assert evidence_text(Fraction(1, 10**60)) == "1.00000000000000E-60"
+    nomination, rejection = reported["gates"]["nomination_cost"], reported["gates"]["rejection_cost"]
+    assert (nomination["kind"], nomination["required"], nomination["passes"]) == ("cost_improvement", "27/10", True)
+    assert (rejection["kind"], rejection["required"], rejection["passes"]) == ("cost_increase", "3", False)
+    assert nomination["metric"] == "usd_per_attempt" and nomination["mean_score"] == 0.002
+    assert nomination["standard_error"] == pytest.approx(0.0005 / math.sqrt(264), rel=1e-12)
+    assert nomination["statistic"] == pytest.approx(4 * math.sqrt(264), rel=1e-12) == -rejection["statistic"]
+    assert reported["gates"]["nomination_success"]["tested_mean"] == "-1/10"
+    constant = judge(rectangle(ties(0.02, 0.01))).as_dict()
+    assert json.loads(json.dumps(constant, allow_nan=False)) == constant
+    assert constant["gates"]["nomination_cost"]["statistic"] is None and constant["gates"]["nomination_cost"]["standard_error"] == 0.0
 
 
 def stats_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str):
@@ -876,57 +697,58 @@ def stats_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new
 
 def test_the_rule_identity_binds_the_decision_source_and_every_constant() -> None:
     assert stats.RULE_SHA256 == sha256_text(canonical_json(stats.RULE))
-    assert set(stats.RULE) == {"kind", "decision_source_sha256", "thresholds", "success", "cost", "contrasts"}
     assert stats.RULE["decision_source_sha256"] == stats.source_digest(stats.DECISION_CODE)
-    assert {item.__name__ for item in stats.DECISION_CODE} == {
-        "pair_observations", "PairedDifferences", "paired_differences", "receipt_amount", "CostSupport", "_panel", "success_evidence",
-        "cost_scores", "cost_evidence", "reaches", "_success_gate", "_cost_gate", "classify", "decide"}
-    assert stats.RULE["thresholds"] == {"nomination": 200, "rejection": 400} and stats.RULE["success"]["bets"] == 16
-    assert stats.RULE["cost"]["metric"] == "capped_development_utility" and stats.RULE["cost"]["bet"] == 1
-    assert (stats.NOMINATION_THRESHOLD, stats.REJECTION_THRESHOLD, stats.SUCCESS_BETS) == (200, 400, 16)
+    assert stats.RULE["standard_errors_required"] == {"nomination": "27/10", "rejection": "3"}
+    assert stats.RULE["cost"]["metric"] == "usd_per_attempt" and set(stats.RULE["cost"]["scores"]) == set(stats.COST_SCORES)
+    assert set(stats.RULE["contrasts"]) == set(stats.ROUTES)
     for name in stats.RULE:
         assert sha256_text(canonical_json({**stats.RULE, name: "changed"})) != stats.RULE_SHA256
 
 
 @pytest.mark.parametrize("old,new", [
-    ("NOMINATION_THRESHOLD = 200", "NOMINATION_THRESHOLD = 199"), ("REJECTION_THRESHOLD = 400", "REJECTION_THRESHOLD = 399"),
-    ("SUCCESS_BETS = 16", "SUCCESS_BETS = 17"), ("return evidence >= threshold", "return evidence > threshold"),
-    ("math.prod(score.numerator", "max(score.numerator"), ("scores.append((b - c) / cap)", "scores.append((c - b) / cap)"),
-    ("scores.append((scale * b - c) / cap)", "scores.append((b - c) / cap)"),
+    ("NOMINATION_ERRORS = Fraction(27, 10)", "NOMINATION_ERRORS = Fraction(26, 10)"),
+    ("REJECTION_ERRORS = Fraction(3)", "REJECTION_ERRORS = Fraction(2)"),
+    ("mean * mean >= errors * errors * squared_error", "mean * mean > errors * errors * squared_error"),
+    ("spread / ((repetitions - 1) * repetitions", "spread / (repetitions * repetitions"),
+    ("scale = 1 + tolerance if", "scale = 1 if"),
+    ("sign = 1 if kind in", "sign = -1 if kind in"),
+    ("[sign * change - tested_mean for", "[sign * change + tested_mean for"),
+    ("cost_scores(kind, panel.baseline_costs, panel.candidate_costs", "cost_scores(kind, panel.candidate_costs, panel.baseline_costs"),
     ("if reject_success:\n        return \"rejected\", SUCCESS_LOSS", "if reject_cost:\n        return \"rejected\", SUCCESS_LOSS"),
-    ("b, c = min(raw_baseline, cap), min(raw_candidate, cap)", "b, c = raw_baseline, raw_candidate"),
     ("return Fraction(repr(value))", "return Fraction(value)"),
-    ("if set(by_task) != set(tasks):", "if False:"), ("for j in range(1, SUCCESS_BETS + 1))", "for j in range(1, SUCCESS_BETS))")])
+    ("if set(by_task) != set(tasks):", "if False:"),
+    ("(squared_error > 0 or not needs_spread)", "squared_error > 0"),
+    ("-margin if resource else Fraction(0), nomination=True", "-margin, nomination=True"),
+    ("needs_spread=nomination), detail)", "needs_spread=False), detail)"),
+    ("errors = NOMINATION_ERRORS if nomination else REJECTION_ERRORS", "errors = REJECTION_ERRORS")])
 def test_an_edit_to_the_decision_code_or_its_constants_is_another_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                                        old: str, new: str) -> None:
     assert stats_variant(tmp_path, monkeypatch, old, new).RULE_SHA256 != stats.RULE_SHA256
     assert stats_variant(tmp_path, monkeypatch, old, old).RULE_SHA256 == stats.RULE_SHA256  # the copy itself hashes the same
 
 
-def test_the_diagnostics_and_report_views_are_outside_the_rule_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_diagnostics_and_task_outcomes_are_outside_the_rule_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for old, new in (('"label": "over the task effects; the tasks are not a random sample"', '"label": "changed"'),
-                     ('"baseline_mean_cost": statistics.mean(baseline_cost)', '"baseline_mean_cost": 0'),
-                     ("_EVIDENCE_DIGITS = decimal.Context(prec=15)", "_EVIDENCE_DIGITS = decimal.Context(prec=12)"),
-                     ('"passes": self.passes, **self.detail}', '"passes": self.passes}')):
+                     ("return float(mean) / math.sqrt(squared_error) if squared_error else None", "return None"),
+                     ('"baseline_mean_cost": statistics.mean(baseline_cost)', '"baseline_mean_cost": 0')):
         assert stats_variant(tmp_path, monkeypatch, old, new).RULE_SHA256 == stats.RULE_SHA256
 
 
-def test_the_label_never_reads_a_view_outside_the_rule_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Gate.passes is a report view, outside the identity, so an edit to it must not be able to change a label.
-    panels = (rectangle(ties(0.02, 0.01)), rectangle(ties(0.01, 0.02)), rectangle(ties(0.01, 0.01)))
-    labels = [judge(panel).label for panel in panels]
-    assert labels == ["nominated", "rejected", "inconclusive"]
-    for forced in (True, False):
-        monkeypatch.setattr(stats.Gate, "passes", property(lambda self, forced=forced: forced))
-        assert [judge(panel).label for panel in panels] == labels
+def test_an_edit_to_a_gate_that_changes_a_label_is_another_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    panel = rectangle(varied(200, 200))  # no saving, so the cost test does not pass
+    variant = stats_variant(tmp_path, monkeypatch, "clears(mean, squared_error, errors, needs_spread=nomination)",
+                            "mean >= 0 and errors < 3")
+    arguments = dict(route="resource", tasks=TASKS24, repetitions=REPETITIONS, margin=RESOURCE_MARGIN, tolerance=TOLERANCE)
+    assert variant.decide(panel, **arguments).label != decide(panel, **arguments).label
+    assert variant.RULE_SHA256 != stats.RULE_SHA256
 
 
 def test_decide_does_not_call_the_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*args, **kwargs):
         raise AssertionError("the rule read a diagnostic")
-    for name in ("diagnostics", "task_outcomes", "_clustered_se", "_covariance_and_correlation"):
+    for name in ("diagnostics", "task_outcomes", "_clustered_se", "_mean_over_error", "_covariance_and_correlation"):
         monkeypatch.setattr(stats, name, forbidden)
-    assert judge(rectangle(ties(0.02, 0.01))).label == "nominated"
+    assert judge(rectangle(varied(200, 180))).label == "nominated"
 
 
 def test_task_outcomes_keep_every_task_and_the_direction_of_each_difference() -> None:
@@ -945,13 +767,14 @@ BLOCKS = ((0, 1), (2, 3), (4, 5), (6, 7))
 
 def test_diagnostics_report_what_the_data_say_and_label_what_they_are() -> None:
     report = diagnostics(study(9, tasks=6), blocks=BLOCKS)
-    assert set(report) == {"task_clustered_standard_error", "pair_counts", "within_task_arm_dependence", "time_blocks"}
+    assert set(report) == {"task_clustered_standard_error", "repetition_statistic", "pair_counts", "within_task_arm_dependence",
+                           "time_blocks"}
     assert report["pair_counts"] == {f"T{task}": 8 for task in range(6)}
     assert "random sample" in report["task_clustered_standard_error"]["label"]
     assert [block["repetitions"] for block in report["time_blocks"]] == [[0, 1], [2, 3], [4, 5], [6, 7]]
     assert all(block["pairs"] == 12 for block in report["time_blocks"])
     assert set(report["within_task_arm_dependence"]["T0"]) == {"cost", "success"}
-    assert report["task_clustered_standard_error"]["tasks"] == 6
+    assert report["task_clustered_standard_error"]["tasks"] == 6 and report["repetition_statistic"]["repetitions"] == 8
     assert "critical" not in json.dumps(report) and "minimum_detectable" not in json.dumps(report)
 
 
@@ -967,3 +790,42 @@ def test_undefined_diagnostics_stay_undefined() -> None:
     shorter = diagnostics({"A": pairs_of("A", [{"cost": (1.0, 2.0), "success": (True, False)}] * 2),
                            "B": pairs_of("B", [{"cost": (1.0, 2.0), "success": (True, False)}] * 2)}, blocks=((0, 1),))
     assert shorter["within_task_arm_dependence"]["A"]["cost"]["correlation"] is None
+
+
+def cost_changes(**changes: Sequence[float]) -> dict:
+    """Tasks whose pairs have these candidate-minus-baseline costs, repetition by repetition, and equal success."""
+    return {task: pairs_of(task, [{"cost": (10.0, 10.0 + change)} for change in row]) for task, row in changes.items()}
+
+
+def test_the_repetition_statistic_is_the_mean_of_the_repetition_differences_over_their_standard_error() -> None:
+    # Per repetition over the two tasks: 1, 3, 3. Mean 7/3, sample variance 4/3, standard error sqrt(4/3 / 3) = 2/3, ratio 7/2.
+    by_task = cost_changes(A=(1, 2, 3), B=(1, 4, 3))
+    found = diagnostics(by_task, blocks=())["repetition_statistic"]
+    assert (found["repetitions"], found["cost_difference"]) == (3, pytest.approx(3.5, rel=1e-12))
+    assert found["success_difference"] is None  # success never differs, so it has no spread
+    assert diagnostics(swapped(by_task), blocks=())["repetition_statistic"]["cost_difference"] == pytest.approx(-3.5, rel=1e-12)
+    reordered = {task: pairs[::-1] for task, pairs in reversed(by_task.items())}
+    assert diagnostics(reordered, blocks=())["repetition_statistic"] == found
+
+
+def test_a_shift_of_whole_repetitions_shows_in_the_repetition_statistic() -> None:
+    # Every task moves together, so the 24 tasks carry the information of one: the rule's statistic is sqrt(24) times too large.
+    by_task = rectangle(lambda n: (0.02, (180 + 5 * (n % 12)) / 10000, True, True))
+    rule = judge(by_task).gates["nomination_cost"].statistic
+    assert judge(by_task).gates["rejection_cost"].statistic == -rule
+    repetition = diagnostics(by_task, blocks=())["repetition_statistic"]["cost_difference"]
+    assert abs(rule) == pytest.approx(math.sqrt(24) * abs(repetition), rel=1e-9)
+
+
+def test_repetition_differences_equal_as_decimals_have_no_spread() -> None:
+    by_task = {"A": pairs_of("A", [{"cost": (0.1, 0.3), "success": (True, True)}, {"cost": (0.0, 0.2), "success": (True, True)}])}
+    assert diagnostics(by_task, blocks=())["repetition_statistic"]["cost_difference"] is None  # in binary the two differ
+
+
+@pytest.mark.parametrize("changes", [
+    {"A": (1,), "B": (3,)},  # one repetition has no spread
+    {"A": (2, 2, 2), "B": (-7, -7, -7)},  # nothing varies between repetitions
+    {"A": (1, 2, 3), "B": (3, 2, 1)}])  # the tasks vary, and their mean per repetition does not
+def test_the_repetition_statistic_is_undefined_without_a_spread_between_repetitions(changes: dict) -> None:
+    found = diagnostics(cost_changes(**changes), blocks=())["repetition_statistic"]
+    assert found["cost_difference"] is None and found["success_difference"] is None and found["repetitions"] == len(changes["A"])
