@@ -28,12 +28,7 @@ fn main() -> ExitCode {
                     .and_then(|m| m.subcommand_name())
                 {
                     e.hint = Some(if matches!(e.code, errors::DiagnosticCode::Conflict) {
-                        let several = if action == "set-task-status" {
-                            "if several tasks need the same status, pass their new refs together after one --target; "
-                        } else {
-                            ""
-                        };
-                        format!("repeat the original read with --refs and inspect the current content before using its new reference; {several}snapshot-file callers can repeat --save-snapshot with a new path")
+                        "repeat the original read with --refs and inspect the current content before using its new reference; snapshot-file callers can repeat --save-snapshot with a new path".into()
                     } else {
                         format!("md patch FILE {action} --help")
                     });

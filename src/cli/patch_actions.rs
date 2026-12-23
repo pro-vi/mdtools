@@ -290,10 +290,13 @@ fn target_patch(
     })
 }
 
-/// Say which of several targets an error is about. A lone target needs no name.
-fn name_target(mut error: CommandError, target: &Path, targets: &[PathBuf]) -> CommandError {
+/// Say which of several targets an error is about, and that stale ones can be retried together.
+fn task_target_error(mut error: CommandError, target: &Path, targets: &[PathBuf]) -> CommandError {
     if targets.len() > 1 {
         error.message = format!("{}: {}", target.display(), error.message);
+    }
+    if matches!(error.code, DiagnosticCode::Conflict) {
+        return error.with_hint("repeat the original read with --refs and inspect the current content before using its new reference; if several tasks need the same status, pass their new refs together after one --target; snapshot-file callers can repeat --save-snapshot with a new path");
     }
     error
 }
@@ -307,7 +310,7 @@ fn task_status_patch(
     let mut observations: Vec<TargetSnapshot> = Vec::with_capacity(targets.len());
     let mut operations = Vec::with_capacity(targets.len());
     for path in targets {
-        let named = |error| name_target(error, path, targets);
+        let named = |error| task_target_error(error, path, targets);
         let observed = snapshot(path, document).map_err(named)?;
         if observed.revision != *document.revision() {
             let stale = mdtools::core_error::CoreError::DocumentRevisionMismatch {
@@ -474,7 +477,7 @@ impl PatchAction {
                         .parse::<mdtools::target_reference::TargetReference>()
                         .map_err(|error| match self {
                             Self::SetTaskStatus { targets, .. } => {
-                                name_target(error.into(), path, targets)
+                                task_target_error(error.into(), path, targets)
                             }
                             _ => error.into(),
                         })?;
