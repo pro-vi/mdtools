@@ -43,25 +43,6 @@ pub fn option_aliases() -> BTreeMap<String, String> {
     aliases
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reflected_short_options_are_complete_and_unambiguous() {
-        Cli::command().debug_assert();
-        let aliases = option_aliases();
-        assert_eq!(aliases.len(), 28);
-        assert_eq!(
-            aliases
-                .values()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            aliases.len()
-        );
-    }
-}
-
 #[derive(Subcommand)]
 pub enum Command {
     #[command(about = mdtools::protocol::TASKS_SUMMARY)]
@@ -84,4 +65,23 @@ pub enum Command {
     Patch(ApplyPatchArgs),
     #[command(about = mdtools::protocol::SCHEMA_SUMMARY)]
     Schema,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflected_short_options_are_complete_and_unambiguous() {
+        Cli::command().debug_assert();
+        let aliases = option_aliases();
+        assert_eq!(aliases.len(), 28);
+        assert_eq!(
+            aliases
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            aliases.len()
+        );
+    }
 }
