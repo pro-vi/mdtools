@@ -419,9 +419,9 @@ python -I bench/harness.py --report-bundle /absolute/private/synthetic-campaign
 
 This command constructs disposable synthetic fixtures and never reads the task
 registry. Resume reconstructs identical bytes; it does not reset prior records.
-The macOS `cli-evaluation-offline` job selects root Python tests explicitly,
-installs hash-locked dependencies and builds the exact producer pins in the
-candidate sandbox. It runs no model, receives no model credentials and uploads no
+The macOS `cli-evaluation-offline` job selects root Python tests explicitly and
+divides them over four machines. Each installs hash-locked dependencies and
+builds the exact producer pins in the candidate sandbox. The job runs no model, receives no model credentials and uploads no
 raw traces. Contract tests inspect committed core fixtures. Actual local CLI
 fixture checks remain a separate evidence duty.
 
