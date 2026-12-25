@@ -1,0 +1,426 @@
+{
+  "canary_report": {
+    "schema": "mdtools.cli-eval/1",
+    "record": "campaign_report",
+    "experiment_id": "b8c4108c8f739a0d91e266db49263801539869cff1c0981aa73b2ba08e83daab",
+    "complete": true,
+    "exit_code": 0,
+    "comparative_performance_eligible": true,
+    "core_study_complete": false,
+    "faults": [],
+    "missing_or_unresolved_trials": [],
+    "cells": {
+      "long-flags": {
+        "requested_trials": 1,
+        "successes": 1,
+        "dispositions": {
+          "succeeded": 1
+        },
+        "pass_at_1_mean": 1,
+        "graded_trials": 1,
+        "semantic_pass_rate": 1,
+        "coverage": {
+          "input_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 7,
+            "total": 7
+          },
+          "output_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 128,
+            "total": 128
+          },
+          "cache_read_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 13997,
+            "total": 13997
+          },
+          "cache_creation_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 1891,
+            "total": 1891
+          },
+          "estimated_usd": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 0.0058287,
+            "total": 0.0058287
+          },
+          "elapsed_seconds": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 2.824888917,
+            "total": 2.824888917
+          },
+          "tool_output_bytes": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 31,
+            "total": 31
+          },
+          "budget": {
+            "known_estimated_usd": 0.0058287,
+            "unresolved_attempts": 0,
+            "unresolved_reservation_usd": 0,
+            "conservative_exposure_usd": 0.0058287
+          }
+        },
+        "total_tokens": 16023,
+        "producer_identities": [
+          {
+            "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+            "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+          }
+        ]
+      },
+      "short-flags": {
+        "requested_trials": 1,
+        "successes": 1,
+        "dispositions": {
+          "succeeded": 1
+        },
+        "pass_at_1_mean": 1,
+        "graded_trials": 1,
+        "semantic_pass_rate": 1,
+        "coverage": {
+          "input_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 7,
+            "total": 7
+          },
+          "output_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 124,
+            "total": 124
+          },
+          "cache_read_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 7839,
+            "total": 7839
+          },
+          "cache_creation_tokens": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 8032,
+            "total": 8032
+          },
+          "estimated_usd": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 0.0174749,
+            "total": 0.0174749
+          },
+          "elapsed_seconds": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 3.004151834,
+            "total": 3.004151834
+          },
+          "tool_output_bytes": {
+            "known_attempts": 1,
+            "attempts": 1,
+            "known_total": 31,
+            "total": 31
+          },
+          "budget": {
+            "known_estimated_usd": 0.0174749,
+            "unresolved_attempts": 0,
+            "unresolved_reservation_usd": 0,
+            "conservative_exposure_usd": 0.0174749
+          }
+        },
+        "total_tokens": 16002,
+        "producer_identities": [
+          {
+            "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+            "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+          }
+        ]
+      }
+    },
+    "execution_counts": {
+      "completed": 2
+    },
+    "grade_counts": {
+      "pass": 2
+    },
+    "coverage": {
+      "input_tokens": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 14,
+        "total": 14
+      },
+      "output_tokens": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 252,
+        "total": 252
+      },
+      "cache_read_tokens": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 21836,
+        "total": 21836
+      },
+      "cache_creation_tokens": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 9923,
+        "total": 9923
+      },
+      "estimated_usd": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 0.0233036,
+        "total": 0.0233036
+      },
+      "elapsed_seconds": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 5.829040751,
+        "total": 5.829040751
+      },
+      "tool_output_bytes": {
+        "known_attempts": 2,
+        "attempts": 2,
+        "known_total": 62,
+        "total": 62
+      },
+      "budget": {
+        "known_estimated_usd": 0.0233036,
+        "unresolved_attempts": 0,
+        "unresolved_reservation_usd": 0,
+        "conservative_exposure_usd": 0.0233036
+      }
+    },
+    "comparisons": [
+      {
+        "condition_a": "short-flags",
+        "condition_b": "long-flags",
+        "workflow_success_difference": {
+          "estimate": 0,
+          "low": 0,
+          "high": 0,
+          "reps": 10000,
+          "seed": 1729
+        },
+        "successful_intersection_cost": {
+          "condition_a": "short-flags",
+          "condition_b": "long-flags",
+          "measurement": "estimated_usd",
+          "shared_successful_trials": 1,
+          "measured_pairs": 1,
+          "median_a": 0.0174749,
+          "median_b": 0.0058287,
+          "delta": 0.011646200000000002
+        },
+        "successful_intersection_measurements": {
+          "input_tokens": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "input_tokens",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 7,
+            "median_b": 7,
+            "delta": 0
+          },
+          "output_tokens": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "output_tokens",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 124,
+            "median_b": 128,
+            "delta": -4
+          },
+          "cache_read_tokens": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "cache_read_tokens",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 7839,
+            "median_b": 13997,
+            "delta": -6158
+          },
+          "cache_creation_tokens": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "cache_creation_tokens",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 8032,
+            "median_b": 1891,
+            "delta": 6141
+          },
+          "estimated_usd": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 0.0174749,
+            "median_b": 0.0058287,
+            "delta": 0.011646200000000002
+          },
+          "elapsed_seconds": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "elapsed_seconds",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 3.004151834,
+            "median_b": 2.824888917,
+            "delta": 0.17926291699999997
+          },
+          "tool_output_bytes": {
+            "condition_a": "short-flags",
+            "condition_b": "long-flags",
+            "measurement": "tool_output_bytes",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 31,
+            "median_b": 31,
+            "delta": 0
+          }
+        }
+      }
+    ],
+    "failures": [],
+    "trials": [
+      {
+        "trial": [
+          "cli-canary",
+          "short-flags",
+          0
+        ],
+        "disposition": {
+          "kind": "succeeded",
+          "selected": {
+            "experiment_id": "b8c4108c8f739a0d91e266db49263801539869cff1c0981aa73b2ba08e83daab",
+            "task_id": "cli-canary",
+            "condition": "short-flags",
+            "repetition": 0,
+            "ordinal": 0
+          },
+          "next_ordinal": null,
+          "reason": "file_match"
+        }
+      },
+      {
+        "trial": [
+          "cli-canary",
+          "long-flags",
+          0
+        ],
+        "disposition": {
+          "kind": "succeeded",
+          "selected": {
+            "experiment_id": "b8c4108c8f739a0d91e266db49263801539869cff1c0981aa73b2ba08e83daab",
+            "task_id": "cli-canary",
+            "condition": "long-flags",
+            "repetition": 0,
+            "ordinal": 0
+          },
+          "next_ordinal": null,
+          "reason": "file_match"
+        }
+      }
+    ],
+    "limits": [
+      "Provider-reported estimated USD is not an invoice.",
+      "Synthetic reports do not establish live study or native containment evidence.",
+      "Successful-intersection costs exclude failed trials; total coverage retains every attempt."
+    ],
+    "backend": "claude_cli",
+    "requested_model": "claude-haiku-4-5-20251001",
+    "effort": null,
+    "thinking_policy": "disabled",
+    "live_phase": "canary",
+    "explicit_max_attempts": 2,
+    "authorization_evidence_is_launch_authority": false,
+    "source_mismatches": {},
+    "submission_formats": {
+      "long-flags": {
+        "file_contents": {
+          "pass": 1
+        }
+      },
+      "short-flags": {
+        "file_contents": {
+          "pass": 1
+        }
+      }
+    }
+  },
+  "canary_measurements": [
+    {
+      "task_id": "cli-canary",
+      "condition": "short-flags",
+      "repetition": 0,
+      "execution": {
+        "kind": "completed",
+        "reason": null
+      },
+      "grade": {
+        "kind": "pass",
+        "reason": "file_match"
+      },
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 124,
+        "cache_read_tokens": 7839,
+        "cache_creation_tokens": 8032,
+        "estimated_usd": 0.0174749,
+        "elapsed_seconds": 3.004151834,
+        "tool_output_bytes": 31,
+        "source": "claude_terminal",
+        "completeness": "complete"
+      },
+      "evidence_complete": true,
+      "artifact_manifest_sha256": "ff8d2b6afd167bb750450cb6c4b675d160608fcd1600b0d63c633d3783d444c7",
+      "bash_calls": 1,
+      "bash_error_results": 0,
+      "bash_calls_after_first_error": 0
+    },
+    {
+      "task_id": "cli-canary",
+      "condition": "long-flags",
+      "repetition": 0,
+      "execution": {
+        "kind": "completed",
+        "reason": null
+      },
+      "grade": {
+        "kind": "pass",
+        "reason": "file_match"
+      },
+      "usage": {
+        "input_tokens": 7,
+        "output_tokens": 128,
+        "cache_read_tokens": 13997,
+        "cache_creation_tokens": 1891,
+        "estimated_usd": 0.0058287,
+        "elapsed_seconds": 2.824888917,
+        "tool_output_bytes": 31,
+        "source": "claude_terminal",
+        "completeness": "complete"
+      },
+      "evidence_complete": true,
+      "artifact_manifest_sha256": "93db83759e3d56fd19e2e6e39369bd737a6be41c807bec2911270d560accf0a6",
+      "bash_calls": 1,
+      "bash_error_results": 0,
+      "bash_calls_after_first_error": 0
+    }
+  ]
+}

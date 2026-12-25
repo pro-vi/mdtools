@@ -64,6 +64,200 @@ fn insert_section(
     .apply(document)
 }
 
+fn insert_sibling(
+    document: &Document,
+    anchor: &str,
+    position: &str,
+    fragment: SectionFragment,
+) -> Result<mdtools::patch::PatchOutcome, CoreError> {
+    let target = HeadingPatchTarget::try_from(&section(document, anchor)).unwrap();
+    let patch: Patch = serde_json::from_value(serde_json::json!({
+        "base_revision": document.revision(),
+        "operations": [{"op": "insert_section_sibling", "anchor": target, "position": position, "fragment": fragment}]
+    })).expect("sibling insertion is a canonical patch operation");
+    patch.apply(document)
+}
+
+#[test]
+fn section_insert_sibling_preserves_parent_and_order() {
+    for (source, anchor, level) in [
+        (
+            "# Old\n\nbody\n\n## Descendant\n\nchild\n\n# Last\n",
+            "Old",
+            1,
+        ),
+        (
+            "# Parent\n\n### Old\n\nbody\n\n#### Descendant\n\nchild\n\n### Last\n",
+            "Old",
+            3,
+        ),
+        ("Old\n===\n\nbody", "Old", 1),
+        (
+            "# Parent\r\n\r\n## Old\r\n\r\nbody\r\n\r\n## Last\r\n",
+            "Old",
+            2,
+        ),
+    ] {
+        let document = Document::parse(source).unwrap();
+        let observed = section(&document, anchor);
+        let TargetAddress::Section { path: old_path } = &observed.address else {
+            panic!()
+        };
+        for position in ["before", "after"] {
+            let outcome =
+                insert_sibling(&document, anchor, position, semantic("# New\n\nnew body")).unwrap();
+            let created = section(&outcome.document, "New");
+            let TargetAddress::Section { path } = &created.address else {
+                panic!()
+            };
+            assert_eq!(&path[..path.len() - 1], &old_path[..old_path.len() - 1]);
+            let read = outcome
+                .document
+                .resolve(&created.address)
+                .unwrap()
+                .read_section(&outcome.document)
+                .unwrap();
+            assert_eq!(read.level, level);
+            let old = section(&outcome.document, anchor);
+            let new_span = created.selection_span.unwrap();
+            let old_span = old.selection_span.unwrap();
+            if position == "before" {
+                assert!(new_span.byte_end <= old_span.byte_start);
+            } else {
+                assert!(new_span.byte_start >= old_span.byte_end);
+            }
+            let original_span = observed.selection_span.unwrap();
+            let offset = if position == "before" {
+                original_span.byte_start
+            } else {
+                original_span.byte_end
+            } as usize;
+            assert!(outcome.document.source().starts_with(&source[..offset]));
+            assert!(outcome.document.source().ends_with(&source[offset..]));
+            assert_eq!(
+                outcome.receipts[0].disposition(),
+                MutationDisposition::Inserted
+            );
+        }
+    }
+}
+
+#[test]
+fn section_insert_child_is_not_after_sibling() {
+    let document = Document::parse("# Parent\n\n## Old\n\nbody\n\n# Last\n").unwrap();
+    let sibling = insert_sibling(&document, "Old", "after", semantic("# New")).unwrap();
+    let child = insert_section(&document, "Old", semantic("# New")).unwrap();
+    assert!(sibling.document.source().contains("\n## New"));
+    assert!(child.document.source().contains("\n### New"));
+}
+
+#[test]
+fn section_insert_sibling_literal_requires_same_level_and_valid_closure() {
+    let document = Document::parse("# Parent\n\n## Old\n\nbody\n").unwrap();
+    assert!(insert_sibling(
+        &document,
+        "Old",
+        "before",
+        SectionFragment::Literal {
+            markdown: "### Wrong\n\n".into()
+        }
+    )
+    .is_err());
+    let valid = "## New\n\nliteral body\n\n";
+    let outcome = insert_sibling(
+        &document,
+        "Old",
+        "before",
+        SectionFragment::Literal {
+            markdown: valid.into(),
+        },
+    )
+    .unwrap();
+    assert!(outcome.document.source().contains(valid));
+    assert!(insert_sibling(
+        &document,
+        "Old",
+        "before",
+        SectionFragment::Literal {
+            markdown: "## New\n\n```\n".into()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn section_insert_sibling_handles_duplicates_and_batch_conflicts() {
+    use mdtools::patch::RelativePosition;
+    let document = Document::parse("# Same\n\nfirst\n\n# Same\n\nsecond\n\n- [ ] Ship\n").unwrap();
+    let anchors: Vec<_> = document
+        .map()
+        .unwrap()
+        .into_iter()
+        .filter(|snapshot| snapshot.kind == TargetKind::Section)
+        .collect();
+    let anchor = HeadingPatchTarget::try_from(&anchors[1]).unwrap();
+    let operation = PatchOp::InsertSectionSibling {
+        anchor: anchor.clone(),
+        position: RelativePosition::Before,
+        fragment: semantic("# Same\n\nnew"),
+    };
+    let patch = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![operation.clone()],
+    };
+    let outcome = patch.apply(&document).unwrap();
+    assert_eq!(
+        outcome
+            .document
+            .map()
+            .unwrap()
+            .iter()
+            .filter(|snapshot| snapshot.kind == TargetKind::Section)
+            .count(),
+        3
+    );
+    assert!(outcome
+        .document
+        .source()
+        .contains("first\n\n# Same\n\nnew\n\n# Same\n\nsecond"));
+    let collision = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![operation.clone(), operation.clone()],
+    };
+    assert!(
+        matches!(collision.apply(&document), Err(CoreError::PatchInvariant(message)) if message.contains("overlap"))
+    );
+    let independent = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![
+            operation,
+            PatchOp::SetTaskStatus {
+                target: TaskPatchTarget::try_from(&task(&document)).unwrap(),
+                status: TaskStatus::Done,
+            },
+        ],
+    };
+    assert!(independent
+        .apply(&document)
+        .unwrap()
+        .document
+        .source()
+        .contains("- [x] Ship"));
+    let deep = Document::parse("###### Deep\n").unwrap();
+    assert!(insert_sibling(&deep, "Deep", "after", semantic("# New\n\n## Child")).is_err());
+    let mut forged = patch.clone();
+    if let PatchOp::InsertSectionSibling { anchor, .. } = &mut forged.operations[0] {
+        anchor.guard.span.byte_end -= 1;
+    }
+    assert!(matches!(
+        forged.apply(&document),
+        Err(CoreError::TargetAuthorityMismatch { .. })
+    ));
+    assert!(patch
+        .apply(&Document::parse(format!("{}\nchanged", document.source())).unwrap())
+        .is_err());
+}
+
 #[test]
 fn semantic_read_is_one_relative_atx_subtree() {
     let source = "### Root\n\nbody\n\n##### Child\n\n```md\n# fenced\n```\n\n> # quoted\n\n- # listed\n\n<div>\n# html\n</div>\n\n[^1]:\n    # footnote\n";

@@ -4,6 +4,7 @@ use crate::edit::{normalize_line_endings, SourceEdit};
 use crate::fingerprint::TargetEtag;
 use crate::model::{FrontmatterFormat, LineEndingStyle, MutationDisposition, SourceSpan};
 use crate::parser::strip_frontmatter_delimiters;
+use serde::Serialize;
 
 #[derive(Clone, Debug)]
 pub(crate) struct FrontmatterRecord {
@@ -133,7 +134,7 @@ pub(crate) fn plan_path_batch(
                 "leading frontmatter delimiter is not a valid mutable frontmatter block".into(),
             ));
         }
-        if let Some(raw) = state.raw {
+        if let Some(raw) = state.raw.filter(|_| format == FrontmatterFormat::Yaml) {
             let round_trip = normalize_line_endings(
                 &serialize(&original_data, format)?,
                 document.line_ending_style(),
@@ -146,8 +147,12 @@ pub(crate) fn plan_path_batch(
         }
     }
     let edit = if has_changes {
-        let block =
-            normalize_line_endings(&serialize(&data, format)?, document.line_ending_style());
+        let block = match (format, state.raw) {
+            (FrontmatterFormat::Toml, Some(raw)) => {
+                edit_toml_source(raw, mutations, &dispositions, document.line_ending_style())?
+            }
+            _ => normalize_line_endings(&serialize(&data, format)?, document.line_ending_style()),
+        };
         Some(match state.span {
             Some(span) => SourceEdit {
                 start: span.byte_start as usize,
@@ -176,6 +181,159 @@ fn insertion_line_ending(document: &Document) -> &'static str {
         LineEndingStyle::Crlf => "\r\n",
         LineEndingStyle::Lf | LineEndingStyle::Mixed => "\n",
     }
+}
+
+fn edit_toml_source(
+    raw: &str,
+    mutations: &[FrontmatterPathMutation],
+    dispositions: &[MutationDisposition],
+    line_endings: LineEndingStyle,
+) -> Result<String, CoreError> {
+    let content_start = raw.find('\n').map(|index| index + 1).ok_or_else(|| {
+        CoreError::FrontmatterParseFailed("TOML opening delimiter has no line ending".into())
+    })?;
+    let content_end = raw
+        .rfind("\n+++")
+        .map(|index| index + 1)
+        .filter(|end| *end >= content_start && raw[*end..].trim() == "+++")
+        .ok_or_else(|| {
+            CoreError::FrontmatterParseFailed("TOML closing delimiter is missing".into())
+        })?;
+    let content = &raw[content_start..content_end];
+    let parsed = toml_edit::ImDocument::parse(content).map_err(|error| {
+        CoreError::FrontmatterParseFailed(format!("invalid editable TOML: {error}"))
+    })?;
+    if let Some(mut edits) =
+        toml_value_replacements(&parsed, mutations, dispositions, line_endings)?
+    {
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.start));
+        let mut replacement = content.to_owned();
+        for edit in edits {
+            replacement.replace_range(edit.start..edit.end, &edit.replacement);
+        }
+        return Ok(format!(
+            "{}{replacement}{}",
+            &raw[..content_start],
+            &raw[content_end..]
+        ));
+    }
+    let mut document = parsed.into_mut();
+    if normalize_line_endings(&document.to_string(), line_endings) != content {
+        return Err(CoreError::InvalidPatch(
+            "TOML source cannot be preserved by the field editor".into(),
+        ));
+    }
+    for (mutation, disposition) in mutations.iter().zip(dispositions) {
+        if *disposition == MutationDisposition::NoChange {
+            continue;
+        }
+        edit_toml_path(document.as_table_mut(), &mutation.path, &mutation.action)?;
+    }
+    let content = normalize_line_endings(&document.to_string(), line_endings);
+    Ok(format!(
+        "{}{content}{}",
+        &raw[..content_start],
+        &raw[content_end..]
+    ))
+}
+
+fn toml_value_replacements(
+    document: &toml_edit::ImDocument<&str>,
+    mutations: &[FrontmatterPathMutation],
+    dispositions: &[MutationDisposition],
+    line_endings: LineEndingStyle,
+) -> Result<Option<Vec<SourceEdit>>, CoreError> {
+    let mut edits = Vec::new();
+    for (mutation, disposition) in mutations.iter().zip(dispositions) {
+        if *disposition == MutationDisposition::NoChange {
+            continue;
+        }
+        let FrontmatterAction::Set(value) = &mutation.action else {
+            return Ok(None);
+        };
+        let selected = mutation
+            .path
+            .iter()
+            .try_fold(document.as_item(), |item, key| item.get(key.as_str()));
+        let Some(span) = selected
+            .and_then(toml_edit::Item::as_value)
+            .and_then(toml_edit::Value::span)
+        else {
+            return Ok(None);
+        };
+        // Parsed value spans avoid reserializing unrelated keys, decor or line endings.
+        if document.raw().get(span.clone()).is_none() {
+            return Err(CoreError::PatchInvariant(
+                "TOML value span is outside its source".into(),
+            ));
+        }
+        let replacement = value
+            .serialize(toml_edit::ser::ValueSerializer::new())
+            .map_err(|error| {
+                CoreError::FrontmatterParseFailed(format!(
+                    "value cannot be represented in TOML: {error}"
+                ))
+            })?;
+        edits.push(SourceEdit {
+            start: span.start,
+            end: span.end,
+            replacement: normalize_line_endings(&replacement.to_string(), line_endings),
+        });
+    }
+    Ok(Some(edits))
+}
+
+fn edit_toml_path(
+    table: &mut dyn toml_edit::TableLike,
+    path: &[String],
+    action: &FrontmatterAction,
+) -> Result<(), CoreError> {
+    let (key, rest) = path
+        .split_first()
+        .ok_or_else(|| CoreError::InvalidKeyPath {
+            path: String::new(),
+            reason: "key path cannot be empty",
+        })?;
+    if !rest.is_empty() {
+        if !table.contains_key(key) {
+            if matches!(action, FrontmatterAction::Delete) {
+                return Ok(());
+            }
+            table.insert(key, toml_edit::Item::Table(toml_edit::Table::new()));
+        }
+        let child = table
+            .get_mut(key)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| CoreError::FrontmatterFieldConflict {
+                path: serde_json::to_string(path).expect("string path serializes"),
+                prefix: key.clone(),
+            })?;
+        return edit_toml_path(child, rest, action);
+    }
+    match action {
+        FrontmatterAction::Set(value) => {
+            let mut replacement = value
+                .serialize(toml_edit::ser::ValueSerializer::new())
+                .map_err(|error| {
+                    CoreError::FrontmatterParseFailed(format!(
+                        "value cannot be represented in TOML: {error}"
+                    ))
+                })?;
+            if let Some(existing) = table.get_mut(key) {
+                if let Some(value) = existing.as_value() {
+                    *replacement.decor_mut() = value.decor().clone();
+                }
+                // Assign through the item to preserve the existing key's spelling and decor.
+                *existing = toml_edit::Item::Value(replacement);
+            } else {
+                table.insert(key, toml_edit::Item::Value(replacement));
+            }
+        }
+        FrontmatterAction::Delete => {
+            table.remove(key);
+        }
+    }
+    Ok(())
 }
 
 fn set_path(
@@ -257,38 +415,16 @@ fn serialize(data: &serde_json::Value, format: FrontmatterFormat) -> Result<Stri
             Ok(format!("---\n{content}---\n"))
         }
         FrontmatterFormat::Toml => {
-            let value = json_to_toml(data)?;
+            let value = toml::Value::try_from(data).map_err(|error| {
+                CoreError::FrontmatterParseFailed(format!(
+                    "value cannot be represented in TOML: {error}"
+                ))
+            })?;
             let content = toml::to_string_pretty(&value).map_err(|error| {
                 CoreError::FrontmatterParseFailed(format!("failed to serialize TOML: {error}"))
             })?;
             Ok(format!("+++\n{content}+++\n"))
         }
-    }
-}
-
-fn json_to_toml(value: &serde_json::Value) -> Result<toml::Value, CoreError> {
-    match value {
-        serde_json::Value::Null => Err(CoreError::FrontmatterParseFailed(
-            "TOML does not support null values".into(),
-        )),
-        serde_json::Value::Bool(value) => Ok(toml::Value::Boolean(*value)),
-        serde_json::Value::Number(value) => value
-            .as_i64()
-            .map(toml::Value::Integer)
-            .or_else(|| value.as_f64().map(toml::Value::Float))
-            .or_else(|| Some(toml::Value::String(value.to_string())))
-            .ok_or_else(|| CoreError::FrontmatterParseFailed("invalid JSON number".into())),
-        serde_json::Value::String(value) => Ok(toml::Value::String(value.clone())),
-        serde_json::Value::Array(values) => values
-            .iter()
-            .map(json_to_toml)
-            .collect::<Result<Vec<_>, _>>()
-            .map(toml::Value::Array),
-        serde_json::Value::Object(values) => values
-            .iter()
-            .map(|(key, value)| Ok((key.clone(), json_to_toml(value)?)))
-            .collect::<Result<toml::map::Map<_, _>, _>>()
-            .map(toml::Value::Table),
     }
 }
 

@@ -1,0 +1,13 @@
+{
+  "type": "response_item",
+  "payload": {
+    "type": "custom_tool_call_output",
+    "call_id": "captured-execution",
+    "output": [
+      {
+        "type": "input_text",
+        "text": "{\"exit_code\":0,\"output\":\"{\\\"iteration_id\\\": \\\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\\\", \\\"number\\\": 2, \\\"provider_calls\\\": 0, \\\"next_action\\\": \\\"advance with the same supplied grant\\\"}\\n\",\"wall_time_seconds\":0.000007667,\"original_token_count\":44,\"chunk_id\":\"af29db\"}"
+      }
+    ]
+  }
+}

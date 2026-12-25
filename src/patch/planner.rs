@@ -253,6 +253,10 @@ enum ReceiptDraft {
     InsertSection {
         parent_before: HeadingSectionIdentity,
     },
+    InsertSectionSibling {
+        anchor_before: HeadingSectionIdentity,
+        position: RelativePosition,
+    },
     ReplacePreamble {
         before: PreambleIdentity,
         disposition: MutationDisposition,
@@ -482,6 +486,11 @@ fn plan_operation(
         PatchOp::InsertSection { target, fragment } => {
             plan_insert_section(document, operation_index, target, fragment)
         }
+        PatchOp::InsertSectionSibling {
+            anchor,
+            position,
+            fragment,
+        } => plan_insert_section_sibling(document, operation_index, anchor, *position, fragment),
         PatchOp::ReplacePreamble { target, markdown } => {
             plan_replace_preamble(document, operation_index, target, markdown)
         }
@@ -880,24 +889,8 @@ fn plan_insert_section(
             "literal insertion root must be deeper than its structural parent".into(),
         ));
     }
-    let content = prepared.render(parent_level, document.line_ending_style())?;
     let insert_byte = target.parent.guard.span.byte_end as usize;
-    let mut replacement = content;
-    if prepared.is_semantic() {
-        let before = &document.source()[..insert_byte];
-        let after = &document.source()[insert_byte..];
-        let line_ending = newline(document.line_ending_style());
-        let leading_present = trailing_line_breaks(before) + leading_line_breaks(&replacement);
-        let trailing_present = trailing_line_breaks(&replacement) + leading_line_breaks(after);
-        let mut bounded = String::new();
-        bounded.push_str(&line_ending.repeat(2usize.saturating_sub(leading_present)));
-        bounded.push_str(&replacement);
-        bounded.push_str(
-            &line_ending
-                .repeat((usize::from(!after.is_empty()) * 2).saturating_sub(trailing_present)),
-        );
-        replacement = bounded;
-    }
+    let replacement = render_section_insertion(document, insert_byte, parent_level, &prepared)?;
     let len = replacement.len();
     Ok(atomic_plan(
         operation,
@@ -916,6 +909,76 @@ fn plan_insert_section(
             canonical: prepared.canonical().to_string(),
         }),
         ReceiptDraft::InsertSection { parent_before },
+    ))
+}
+
+fn render_section_insertion(
+    document: &Document,
+    insert_byte: usize,
+    render_parent_level: u8,
+    prepared: &crate::fragment::PreparedSectionFragment,
+) -> Result<String, CoreError> {
+    let replacement = prepared.render(render_parent_level, document.line_ending_style())?;
+    if !prepared.is_semantic() {
+        return Ok(replacement);
+    }
+    let before = &document.source()[..insert_byte];
+    let after = &document.source()[insert_byte..];
+    let line_ending = newline(document.line_ending_style());
+    let leading_present = trailing_line_breaks(before) + leading_line_breaks(&replacement);
+    let trailing_present = trailing_line_breaks(&replacement) + leading_line_breaks(after);
+    Ok(format!(
+        "{}{}{}",
+        line_ending.repeat(2usize.saturating_sub(leading_present)),
+        replacement,
+        line_ending.repeat((usize::from(!after.is_empty()) * 2).saturating_sub(trailing_present)),
+    ))
+}
+
+fn plan_insert_section_sibling(
+    document: &Document,
+    operation: usize,
+    anchor: &HeadingPatchTarget,
+    position: RelativePosition,
+    fragment: &crate::fragment::SectionFragment,
+) -> Result<PlannedMutation, CoreError> {
+    let current = document.resolve(&TargetAddress::Section {
+        path: anchor.path.clone(),
+    })?;
+    let anchor_before = HeadingSectionIdentity::try_from(current.snapshot())?;
+    let level = heading_level_for_path(document, &anchor.path)?;
+    let prepared = fragment.prepare()?;
+    if prepared.rendered_root_level(level - 1)? != level {
+        return Err(CoreError::InvalidPatch(
+            "literal sibling insertion must match the anchor heading level".into(),
+        ));
+    }
+    let insert_byte = match position {
+        RelativePosition::Before => anchor.guard.span.byte_start,
+        RelativePosition::After => anchor.guard.span.byte_end,
+    } as usize;
+    let replacement = render_section_insertion(document, insert_byte, level - 1, &prepared)?;
+    let len = replacement.len();
+    Ok(atomic_plan(
+        operation,
+        vec![ConflictRegion::point(insert_byte)],
+        vec![ByteEdit {
+            start: insert_byte,
+            end: insert_byte,
+            replacement,
+        }],
+        ResultExpectation::Section(SectionResultExpectation {
+            location: ResultLocation::Edit {
+                edit: 0,
+                range: 0..len,
+            },
+            parent_path: anchor.path[..anchor.path.len() - 1].to_vec(),
+            canonical: prepared.canonical().to_string(),
+        }),
+        ReceiptDraft::InsertSectionSibling {
+            anchor_before,
+            position,
+        },
     ))
 }
 
@@ -2071,6 +2134,16 @@ impl ReceiptDraft {
                     after: HeadingSectionIdentity::try_from(&target(result)?)?,
                 },
             },
+            Self::InsertSectionSibling {
+                anchor_before,
+                position,
+            } => PatchReceipt::InsertSectionSibling {
+                outcome: InsertSectionSiblingOutcome::Inserted {
+                    anchor_before,
+                    position,
+                    after: HeadingSectionIdentity::try_from(&target(result)?)?,
+                },
+            },
             Self::ReplacePreamble {
                 before,
                 disposition,
@@ -2440,6 +2513,7 @@ mod tests {
             ReceiptDraft::MoveBlock { .. } => "move_block",
             ReceiptDraft::ReplaceSection { .. } => "replace_section",
             ReceiptDraft::InsertSection { .. } => "insert_section",
+            ReceiptDraft::InsertSectionSibling { .. } => "insert_section_sibling",
             ReceiptDraft::ReplacePreamble { .. } => "replace_preamble",
             ReceiptDraft::DeleteSection { .. } => "delete_section",
             ReceiptDraft::MoveSection { .. } => "move_section",

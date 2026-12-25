@@ -1,0 +1,1013 @@
+{
+  "authorization_evidence_is_launch_authority": false,
+  "backend": "claude_cli",
+  "cells": {
+    "keyword": {
+      "coverage": {
+        "budget": {
+          "conservative_exposure_usd": 0.2719109,
+          "known_estimated_usd": 0.2719109,
+          "unresolved_attempts": 0,
+          "unresolved_reservation_usd": 0
+        },
+        "cache_creation_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 54529,
+          "total": 54529
+        },
+        "cache_read_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 1014609,
+          "total": 1014609
+        },
+        "elapsed_seconds": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 202.369890708,
+          "total": 202.369890708
+        },
+        "estimated_usd": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 0.2719109,
+          "total": 0.2719109
+        },
+        "input_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 557,
+          "total": 557
+        },
+        "output_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 12167,
+          "total": 12167
+        },
+        "tool_output_bytes": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 46959,
+          "total": 46959
+        }
+      },
+      "dispositions": {
+        "succeeded": 9,
+        "task_failed": 3
+      },
+      "graded_trials": 12,
+      "pass_at_1_mean": 0.75,
+      "producer_identities": [
+        {
+          "binary_sha256": "00e9fcad6dfd91923e5b12b89d4e78ac1d1eb12f1e552fe58301b994f1cddf90",
+          "source_commit": "179bfd8753b2919e28379d81eba5a1661d185a49"
+        }
+      ],
+      "requested_trials": 12,
+      "semantic_pass_rate": 0.75,
+      "successes": 9,
+      "total_tokens": 1081862
+    },
+    "redesigned": {
+      "coverage": {
+        "budget": {
+          "conservative_exposure_usd": 0.1683964,
+          "known_estimated_usd": 0.1683964,
+          "unresolved_attempts": 0,
+          "unresolved_reservation_usd": 0
+        },
+        "cache_creation_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 37944,
+          "total": 37944
+        },
+        "cache_read_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 556644,
+          "total": 556644
+        },
+        "elapsed_seconds": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 131.81849816800005,
+          "total": 131.81849816800005
+        },
+        "estimated_usd": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 0.1683964,
+          "total": 0.1683964
+        },
+        "input_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 314,
+          "total": 314
+        },
+        "output_tokens": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 7306,
+          "total": 7306
+        },
+        "tool_output_bytes": {
+          "attempts": 12,
+          "known_attempts": 12,
+          "known_total": 16543,
+          "total": 16543
+        }
+      },
+      "dispositions": {
+        "succeeded": 10,
+        "task_failed": 2
+      },
+      "graded_trials": 12,
+      "pass_at_1_mean": 0.8333333333333334,
+      "producer_identities": [
+        {
+          "binary_sha256": "4fd0db63d2917c37940692225df9a1ef988c1d2a07df4be6a743c078493d7697",
+          "source_commit": "df2a14ec51e36b295c8fc600e6152724b0327061"
+        }
+      ],
+      "requested_trials": 12,
+      "semantic_pass_rate": 0.8333333333333334,
+      "successes": 10,
+      "total_tokens": 602208
+    }
+  },
+  "comparative_performance_eligible": true,
+  "comparisons": [
+    {
+      "condition_a": "keyword",
+      "condition_b": "redesigned",
+      "successful_intersection_cost": {
+        "condition_a": "keyword",
+        "condition_b": "redesigned",
+        "delta": 0.010651599999999999,
+        "measured_pairs": 9,
+        "measurement": "estimated_usd",
+        "median_a": 0.0250171,
+        "median_b": 0.014365500000000002,
+        "shared_successful_trials": 9
+      },
+      "successful_intersection_measurements": {
+        "cache_creation_tokens": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 1431,
+          "measured_pairs": 9,
+          "measurement": "cache_creation_tokens",
+          "median_a": 4705,
+          "median_b": 3274,
+          "shared_successful_trials": 9
+        },
+        "cache_read_tokens": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 57392,
+          "measured_pairs": 9,
+          "measurement": "cache_read_tokens",
+          "median_a": 97317,
+          "median_b": 39925,
+          "shared_successful_trials": 9
+        },
+        "elapsed_seconds": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 4.961257748999998,
+          "measured_pairs": 9,
+          "measurement": "elapsed_seconds",
+          "median_a": 17.005113082999998,
+          "median_b": 12.043855334,
+          "shared_successful_trials": 9
+        },
+        "estimated_usd": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 0.010651599999999999,
+          "measured_pairs": 9,
+          "measurement": "estimated_usd",
+          "median_a": 0.0250171,
+          "median_b": 0.014365500000000002,
+          "shared_successful_trials": 9
+        },
+        "input_tokens": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 32,
+          "measured_pairs": 9,
+          "measurement": "input_tokens",
+          "median_a": 56,
+          "median_b": 24,
+          "shared_successful_trials": 9
+        },
+        "output_tokens": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 318,
+          "measured_pairs": 9,
+          "measurement": "output_tokens",
+          "median_a": 1020,
+          "median_b": 702,
+          "shared_successful_trials": 9
+        },
+        "tool_output_bytes": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 2221,
+          "measured_pairs": 9,
+          "measurement": "tool_output_bytes",
+          "median_a": 4139,
+          "median_b": 1918,
+          "shared_successful_trials": 9
+        }
+      },
+      "workflow_success_difference": {
+        "estimate": -0.08333333333333333,
+        "high": 0,
+        "low": -0.3333333333333333,
+        "reps": 10000,
+        "seed": 1729
+      }
+    }
+  ],
+  "complete": true,
+  "core_study_complete": false,
+  "coverage": {
+    "budget": {
+      "conservative_exposure_usd": 0.4403073,
+      "known_estimated_usd": 0.4403073,
+      "unresolved_attempts": 0,
+      "unresolved_reservation_usd": 0
+    },
+    "cache_creation_tokens": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 92473,
+      "total": 92473
+    },
+    "cache_read_tokens": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 1571253,
+      "total": 1571253
+    },
+    "elapsed_seconds": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 334.1883888760001,
+      "total": 334.1883888760001
+    },
+    "estimated_usd": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 0.4403073,
+      "total": 0.4403073
+    },
+    "input_tokens": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 871,
+      "total": 871
+    },
+    "output_tokens": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 19473,
+      "total": 19473
+    },
+    "tool_output_bytes": {
+      "attempts": 24,
+      "known_attempts": 24,
+      "known_total": 63502,
+      "total": 63502
+    }
+  },
+  "effort": null,
+  "execution_counts": {
+    "completed": 24
+  },
+  "exit_code": 0,
+  "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+  "explicit_max_attempts": 24,
+  "failures": [
+    {
+      "attempts": [
+        {
+          "execution": {
+            "kind": "completed",
+            "reason": null
+          },
+          "grade": {
+            "kind": "fail",
+            "reason": "invalid_submission:invalid_json"
+          },
+          "ordinal": 0
+        }
+      ],
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "execution": {
+            "kind": "completed",
+            "reason": null
+          },
+          "grade": {
+            "kind": "fail",
+            "reason": "invalid_submission:invalid_json"
+          },
+          "ordinal": 0
+        }
+      ],
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "execution": {
+            "kind": "completed",
+            "reason": null
+          },
+          "grade": {
+            "kind": "fail",
+            "reason": "stdout_mismatch"
+          },
+          "ordinal": 0
+        }
+      ],
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "stdout_mismatch",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-section"
+        }
+      },
+      "trial": [
+        "grammar-section",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "execution": {
+            "kind": "completed",
+            "reason": null
+          },
+          "grade": {
+            "kind": "fail",
+            "reason": "invalid_submission:invalid_json"
+          },
+          "ordinal": 0
+        }
+      ],
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "execution": {
+            "kind": "completed",
+            "reason": null
+          },
+          "grade": {
+            "kind": "fail",
+            "reason": "invalid_submission:invalid_json"
+          },
+          "ordinal": 0
+        }
+      ],
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "keyword",
+        1
+      ]
+    }
+  ],
+  "faults": [],
+  "grade_counts": {
+    "fail": 5,
+    "pass": 19
+  },
+  "limits": [
+    "Provider-reported estimated USD is not an invoice.",
+    "Synthetic reports do not establish live study or native containment evidence.",
+    "Successful-intersection costs exclude failed trials; total coverage retains every attempt."
+  ],
+  "live_phase": "keyword_diagnostic",
+  "missing_or_unresolved_trials": [],
+  "prerequisite_evidence": {
+    "budget_pooled_with_current_campaign": false,
+    "coverage": {
+      "budget": {
+        "conservative_exposure_usd": 0.0232444,
+        "known_estimated_usd": 0.0232444,
+        "unresolved_attempts": 0,
+        "unresolved_reservation_usd": 0
+      },
+      "cache_creation_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 9885,
+        "total": 9885
+      },
+      "cache_read_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 21804,
+        "total": 21804
+      },
+      "elapsed_seconds": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 5.865549708,
+        "total": 5.865549708
+      },
+      "estimated_usd": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 0.0232444,
+        "total": 0.0232444
+      },
+      "input_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 14,
+        "total": 14
+      },
+      "output_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 256,
+        "total": 256
+      },
+      "tool_output_bytes": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 62,
+        "total": 62
+      }
+    },
+    "experiment_id": "8bd6c5cd78fa855c30fc30c93766b9f35615a477055adc111dad3fefc1444f0f"
+  },
+  "record": "campaign_report",
+  "requested_model": "claude-haiku-4-5-20251001",
+  "schema": "mdtools.cli-eval/1",
+  "source_mismatches": {},
+  "submission_formats": {
+    "keyword": {
+      "file_contents": {
+        "pass": 8
+      },
+      "json_envelope": {
+        "invalid:fail": 2
+      },
+      "stdout_text": {
+        "fail": 1,
+        "pass": 1
+      }
+    },
+    "redesigned": {
+      "file_contents": {
+        "pass": 8
+      },
+      "json_envelope": {
+        "invalid:fail": 2
+      },
+      "stdout_text": {
+        "pass": 2
+      }
+    }
+  },
+  "thinking_policy": "disabled",
+  "trials": [
+    {
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "stdout_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-section"
+        }
+      },
+      "trial": [
+        "grammar-section",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "stdout_mismatch",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-section"
+        }
+      },
+      "trial": [
+        "grammar-section",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-checkbox"
+        }
+      },
+      "trial": [
+        "grammar-checkbox",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-checkbox"
+        }
+      },
+      "trial": [
+        "grammar-checkbox",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-replace"
+        }
+      },
+      "trial": [
+        "grammar-replace",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-replace"
+        }
+      },
+      "trial": [
+        "grammar-replace",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "frontmatter_and_body_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-frontmatter"
+        }
+      },
+      "trial": [
+        "grammar-frontmatter",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "frontmatter_and_body_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-frontmatter"
+        }
+      },
+      "trial": [
+        "grammar-frontmatter",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-table-row"
+        }
+      },
+      "trial": [
+        "grammar-table-row",
+        "keyword",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 0,
+          "task_id": "grammar-table-row"
+        }
+      },
+      "trial": [
+        "grammar-table-row",
+        "redesigned",
+        0
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "task_failed",
+        "next_ordinal": null,
+        "reason": "invalid_submission:invalid_json",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-filters"
+        }
+      },
+      "trial": [
+        "grammar-filters",
+        "keyword",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "stdout_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-section"
+        }
+      },
+      "trial": [
+        "grammar-section",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "stdout_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-section"
+        }
+      },
+      "trial": [
+        "grammar-section",
+        "keyword",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-checkbox"
+        }
+      },
+      "trial": [
+        "grammar-checkbox",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-checkbox"
+        }
+      },
+      "trial": [
+        "grammar-checkbox",
+        "keyword",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-replace"
+        }
+      },
+      "trial": [
+        "grammar-replace",
+        "keyword",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-replace"
+        }
+      },
+      "trial": [
+        "grammar-replace",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "frontmatter_and_body_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-frontmatter"
+        }
+      },
+      "trial": [
+        "grammar-frontmatter",
+        "keyword",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "frontmatter_and_body_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-frontmatter"
+        }
+      },
+      "trial": [
+        "grammar-frontmatter",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "redesigned",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-table-row"
+        }
+      },
+      "trial": [
+        "grammar-table-row",
+        "redesigned",
+        1
+      ]
+    },
+    {
+      "disposition": {
+        "kind": "succeeded",
+        "next_ordinal": null,
+        "reason": "file_match",
+        "selected": {
+          "condition": "keyword",
+          "experiment_id": "df95d650f5433074e9e20216af60d98f556a24dcc05c72b53094afdfec44059a",
+          "ordinal": 0,
+          "repetition": 1,
+          "task_id": "grammar-table-row"
+        }
+      },
+      "trial": [
+        "grammar-table-row",
+        "keyword",
+        1
+      ]
+    }
+  ]
+}

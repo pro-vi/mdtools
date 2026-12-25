@@ -1,0 +1,132 @@
+[
+  {
+    "id": "grammar-filters",
+    "description": "Within the section headed status, including its child sections, extract pending task items whose own text contains the literal lowercase substring ship. Return a JSON array of objects with text, in source order. Only text is compared. Exclude done tasks and matching tasks in other sections.",
+    "input_files": [
+      "bench/grammar/inputs/task board.md"
+    ],
+    "expected_output": "bench/grammar/expected/filters.json",
+    "expected_artifact": "json_envelope",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "structural",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": false,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false,
+      "json_canonical": true,
+      "json_required_keys": [
+        "text"
+      ]
+    }
+  },
+  {
+    "id": "grammar-section",
+    "description": "Return the original Markdown for the section headed help, including its heading, child section and internal spacing. Exclude Runtime, Other and the blank separator before Other. Return only that Markdown, with no surrounding explanation or added code fence.",
+    "input_files": [
+      "bench/grammar/inputs/sections.md"
+    ],
+    "expected_output": "bench/grammar/expected/section.md",
+    "expected_artifact": "stdout_text",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "raw_bytes",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": false,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false
+    }
+  },
+  {
+    "id": "grammar-checkbox",
+    "description": "Mark only ship help in the Details subsection beneath status as done. Keep the same task in Elsewhere pending. Preserve all other bytes.",
+    "input_files": [
+      "bench/grammar/inputs/task board.md"
+    ],
+    "expected_output": "bench/grammar/expected/checkbox.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "raw_bytes",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": false,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false
+    }
+  },
+  {
+    "id": "grammar-replace",
+    "description": "Replace the entire write section, including its heading and separator before Next, with the support file's exact bytes. Do not add a blank line after the payload. Preserve the Operations heading, Next section, quotes, dollar sign and backslashes literally.",
+    "input_files": [
+      "bench/grammar/inputs/release notes.md"
+    ],
+    "support_files": [
+      "bench/grammar/inputs/replacement.md"
+    ],
+    "expected_output": "bench/grammar/expected/release.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "raw_bytes",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": false,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false
+    }
+  },
+  {
+    "id": "grammar-frontmatter",
+    "description": "Set the literal top-level TOML key literal.key to the string write. The dot is part of this key's name: do not change the separate nested literal.key field in the literal table. Preserve all other parsed values and the Markdown body. Frontmatter formatting and key order are not graded.",
+    "input_files": [
+      "bench/grammar/inputs/config.md"
+    ],
+    "expected_output": "bench/grammar/expected/config.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "structural",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": true,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false
+    }
+  },
+  {
+    "id": "grammar-table-row",
+    "description": "In the table under Settings, replace only the row whose Name is status with the support file's row. Keep the table header, help row, Other table and every other byte unchanged.",
+    "input_files": [
+      "bench/grammar/inputs/tables.md"
+    ],
+    "support_files": [
+      "bench/grammar/inputs/row.md"
+    ],
+    "expected_output": "bench/grammar/expected/tables.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {
+      "kind": "raw_bytes",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": false,
+      "compare_heading_tree": false,
+      "compare_block_order": false,
+      "compare_link_destinations": false,
+      "compare_block_text": false
+    }
+  }
+]

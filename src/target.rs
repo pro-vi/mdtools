@@ -1218,7 +1218,7 @@ fn collect_fields<'a>(
     }
 }
 
-fn query_matches(query: &TargetQuery, snapshot: &TargetSnapshot) -> bool {
+pub(crate) fn query_matches(query: &TargetQuery, snapshot: &TargetSnapshot) -> bool {
     match query {
         TargetQuery::All => true,
         TargetQuery::Kind { kind } => snapshot.kind == *kind,
@@ -1259,7 +1259,7 @@ fn query_matches(query: &TargetQuery, snapshot: &TargetSnapshot) -> bool {
     }
 }
 
-fn validate_query(query: &TargetQuery) -> Result<(), CoreError> {
+pub(crate) fn validate_query(query: &TargetQuery) -> Result<(), CoreError> {
     if matches!(query, TargetQuery::FrontmatterField { path } if path.is_empty()) {
         Err(CoreError::InvalidSelector(
             "frontmatter field query path cannot be empty".into(),

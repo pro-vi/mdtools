@@ -320,6 +320,151 @@ fn frontmatter_empty_key_segments_remain_addressable_but_unstable_mutation_refus
 }
 
 #[test]
+fn toml_field_replacements_preserve_unrelated_source_bytes() {
+    let cases = [
+        "+++\n# retained comment\ntitle = 'Release Notes'\nreleased = 2024-01-02T03:04:05Z\n\n[release] # header\nchannel   = \"beta\"  # keep\nversion = '1.2.3'\n+++\n\n# Body\n\nUnchanged.\n",
+        "+++\nrelease = { channel=\"beta\", version = '1.2.3' } # keep\ntitle = 'Raw'\n+++\n\n# Body\n",
+        "+++\nrelease . channel = \"beta\" # retained\ntitle='Raw'\nrelease.version = '1.2.3'\n+++\n\n# Body\n",
+        "+++\n[release]\n\"channel\" = \"beta\" # quoted key\n[other]\nnotes = '''first\n  second\n'''\n+++\n\n# Body\n",
+    ];
+    for (case, source) in cases.into_iter().enumerate() {
+        for source in [
+            source.to_owned(),
+            source.replace('\n', "\r\n"),
+            source.replacen('\n', "\r\n", 1),
+        ] {
+            let document = Document::parse_for_frontmatter_mutation(&source).unwrap();
+            let field = document
+                .resolve(&TargetAddress::FrontmatterField {
+                    path: vec!["release".into(), "channel".into()],
+                })
+                .unwrap();
+            let outcome = Patch {
+                base_revision: document.revision().clone(),
+                operations: vec![PatchOp::SetFrontmatter {
+                    target: FrontmatterPatchTarget::try_from(field.snapshot()).unwrap(),
+                    value: serde_json::json!("stable"),
+                }],
+            }
+            .apply(&document)
+            .unwrap_or_else(|error| {
+                panic!("case {case}, {:?}: {error}", document.line_ending_style())
+            });
+            assert_eq!(
+                outcome.document.source(),
+                source.replace("\"beta\"", "\"stable\"")
+            );
+            assert_eq!(
+                outcome.receipts[0].disposition(),
+                mdtools::MutationDisposition::Replaced
+            );
+        }
+    }
+}
+
+#[test]
+fn toml_field_updates_support_missing_paths_noops_and_reject_unrepresentable_values() {
+    let source =
+        "+++\n# retained\ntitle = 'Release Notes'\n[release]\nchannel = \"beta\"\n+++\n\n# Body\n";
+    let document = Document::parse_for_frontmatter_mutation(source).unwrap();
+    let target = |path: Vec<String>| {
+        FrontmatterPatchTarget::try_from(
+            document
+                .resolve(&TargetAddress::FrontmatterField { path })
+                .unwrap()
+                .snapshot(),
+        )
+        .unwrap()
+    };
+    let patch = |path: Vec<String>, value| Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![PatchOp::SetFrontmatter {
+            target: target(path),
+            value,
+        }],
+    };
+    let unchanged = patch(
+        vec!["release".into(), "channel".into()],
+        serde_json::json!("beta"),
+    )
+    .apply(&document)
+    .unwrap();
+    assert_eq!(unchanged.document.source(), source);
+    assert_eq!(
+        unchanged.receipts[0].disposition(),
+        mdtools::MutationDisposition::NoChange
+    );
+    for (path, value) in [
+        (
+            vec!["release".into(), "tags".into()],
+            serde_json::json!(["one", "two"]),
+        ),
+        (
+            vec!["new".into(), "nested".into(), "enabled".into()],
+            serde_json::json!(true),
+        ),
+        (vec!["literal.dot".into()], serde_json::json!({"value": 4})),
+    ] {
+        let outcome = patch(path.clone(), value.clone()).apply(&document).unwrap();
+        assert!(outcome
+            .document
+            .source()
+            .contains("# retained\ntitle = 'Release Notes'"));
+        assert!(outcome.document.source().ends_with("+++\n\n# Body\n"));
+        let field = outcome
+            .document
+            .resolve(&TargetAddress::FrontmatterField { path })
+            .unwrap()
+            .read_frontmatter_field(&outcome.document)
+            .unwrap();
+        assert_eq!(field.value, Some(value));
+    }
+    for value in [
+        serde_json::Value::Null,
+        serde_json::json!(u64::MAX),
+        serde_json::json!({"nested":null}),
+    ] {
+        assert!(matches!(
+            patch(vec!["release".into(), "channel".into()], value).apply(&document),
+            Err(mdtools::core_error::CoreError::FrontmatterParseFailed(_))
+        ));
+        assert_eq!(document.source(), source);
+    }
+}
+
+#[test]
+fn toml_structural_changes_refuse_unrelated_reordering_and_scalar_prefixes() {
+    let source = "+++\na.b = 1\nx = 'keep'\na.c = 2\n+++\n\nbody\n";
+    let document = Document::parse_for_frontmatter_mutation(source).unwrap();
+    for path in [
+        vec!["a".into(), "new".into()],
+        vec!["x".into(), "child".into()],
+    ] {
+        let target = FrontmatterPatchTarget::try_from(
+            document
+                .resolve(&TargetAddress::FrontmatterField { path })
+                .unwrap()
+                .snapshot(),
+        )
+        .unwrap();
+        let result = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::SetFrontmatter {
+                target,
+                value: serde_json::json!(3),
+            }],
+        }
+        .apply(&document);
+        assert!(matches!(
+            result,
+            Err(mdtools::core_error::CoreError::InvalidPatch(_))
+                | Err(mdtools::core_error::CoreError::FrontmatterFieldConflict { .. })
+        ));
+    }
+    assert_eq!(document.source(), source);
+}
+
+#[test]
 fn frontmatter_field_mutation_rejects_lossy_round_trip_and_preserves_crlf() {
     let commented = Document::parse_for_frontmatter_mutation(
         "---\n# pinned comment\naliases: [a, b]\n---\n\nbody\n",
@@ -398,10 +543,10 @@ fn frontmatter_field_mutation_rejects_lossy_round_trip_and_preserves_crlf() {
             value: serde_json::json!("new"),
         }],
     };
-    assert!(matches!(
-        patch.apply(&quoted_toml),
-        Err(mdtools::core_error::CoreError::InvalidPatch(_))
-    ));
+    assert_eq!(
+        patch.apply(&quoted_toml).unwrap().document.source(),
+        "+++\ntitle = 'hello'\nx = \"new\"\n+++\n\nbody\n"
+    );
 
     let crlf =
         Document::parse_for_frontmatter_mutation("---\r\na: old\r\n---\r\n\r\nbody\r\n").unwrap();

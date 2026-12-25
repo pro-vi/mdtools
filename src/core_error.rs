@@ -15,6 +15,8 @@ pub enum CoreError {
     InvalidSelector(String),
     InvalidTargetEtag(String),
     InvalidDocumentRevision(String),
+    InvalidTargetReference(String),
+    TargetReferenceMismatch,
     InvalidTargetAddress {
         reason: String,
     },
@@ -143,6 +145,8 @@ impl std::fmt::Display for CoreError {
             Self::InvalidTargetAddress { reason } => {
                 write!(f, "invalid target address: {reason}")
             }
+            Self::InvalidTargetReference(reason) => write!(f, "invalid target reference: {reason}"),
+            Self::TargetReferenceMismatch => write!(f, "target reference no longer matches the observed content; read again before editing"),
             Self::InvalidPatch(reason) => write!(f, "invalid patch: {reason}"),
             Self::HeadingDepthOverflow {
                 parent_level,

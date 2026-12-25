@@ -52,6 +52,11 @@ pub enum PatchOp {
         target: SectionInsertionTarget,
         fragment: SectionFragment,
     },
+    InsertSectionSibling {
+        anchor: HeadingPatchTarget,
+        position: RelativePosition,
+        fragment: SectionFragment,
+    },
     /// Replace the preamble with the supplied literal Markdown bytes.
     ReplacePreamble {
         target: PreamblePatchTarget,
@@ -358,6 +363,9 @@ pub enum PatchReceipt {
     InsertSection {
         outcome: InsertSectionOutcome,
     },
+    InsertSectionSibling {
+        outcome: InsertSectionSiblingOutcome,
+    },
     ReplacePreamble {
         outcome: ReplacePreambleOutcome,
     },
@@ -457,6 +465,16 @@ pub enum ReplaceSectionOutcome {
 pub enum InsertSectionOutcome {
     Inserted {
         parent_before: HeadingSectionIdentity,
+        after: HeadingSectionIdentity,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "disposition", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InsertSectionSiblingOutcome {
+    Inserted {
+        anchor_before: HeadingSectionIdentity,
+        position: RelativePosition,
         after: HeadingSectionIdentity,
     },
 }
@@ -852,6 +870,43 @@ impl TryFrom<&TargetSnapshot> for FrontmatterPatchTarget {
     }
 }
 
+impl FrontmatterPatchTarget {
+    /// Select a field using the authority of an already observed frontmatter container.
+    /// The supplied path does not cause a new read or replace the saved guard.
+    pub fn from_container(snapshot: &TargetSnapshot, path: Vec<String>) -> Result<Self, CoreError> {
+        if snapshot.address != TargetAddress::Frontmatter
+            || snapshot.kind != TargetKind::Frontmatter
+        {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter field selection requires frontmatter container evidence".into(),
+            ));
+        }
+        if path.is_empty() {
+            return Err(CoreError::InvalidTargetAddress {
+                reason: "frontmatter field paths must contain at least one key segment".into(),
+            });
+        }
+        let GuardAuthority::Frontmatter { span, etag } = &snapshot.guard else {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter field selection requires frontmatter authority".into(),
+            ));
+        };
+        if snapshot.selection_span != *span {
+            return Err(CoreError::InvalidPatch(
+                "frontmatter selection and guard spans must agree".into(),
+            ));
+        }
+        Ok(Self {
+            path,
+            revision: snapshot.revision.clone(),
+            guard: FrontmatterGuard {
+                span: *span,
+                etag: etag.clone(),
+            },
+        })
+    }
+}
+
 impl TryFrom<&TargetSnapshot> for ReplaceBlockState {
     type Error = CoreError;
 
@@ -1050,6 +1105,7 @@ impl PatchReceipt {
             Self::MoveBlock { outcome, .. } => outcome.disposition(),
             Self::ReplaceSection { outcome } => outcome.disposition(),
             Self::InsertSection { outcome } => outcome.disposition(),
+            Self::InsertSectionSibling { .. } => MutationDisposition::Inserted,
             Self::ReplacePreamble { outcome } => outcome.disposition(),
             Self::MoveSection { outcome, .. } => outcome.disposition(),
             Self::SetTaskStatus { outcome } => outcome.disposition(),
@@ -1225,6 +1281,7 @@ fn preflight_operation_evidence(document: &Document, operation: &PatchOp) -> Res
         }
         PatchOp::ReplaceSection { target, .. } => verify_heading_target(document, target),
         PatchOp::InsertSection { target, .. } => verify_heading_target(document, &target.parent),
+        PatchOp::InsertSectionSibling { anchor, .. } => verify_heading_target(document, anchor),
         PatchOp::ReplacePreamble { target, .. } => verify_preamble_target(document, target),
         PatchOp::DeleteSection { target } => verify_section_target(document, target),
         PatchOp::MoveSection {
