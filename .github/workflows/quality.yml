@@ -35,6 +35,8 @@ jobs:
           rustup default stable
           # The runner's cargo is a Homebrew script that starts a program outside the sandbox's allowance.
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
+          # The sandbox allows the selected developer folder, and a full Xcode reads files outside its own.
+          sudo xcode-select --switch /Library/Developer/CommandLineTools
 
       - name: Download the crates of every locked version, because the sandboxed builds have no network
         run: |
