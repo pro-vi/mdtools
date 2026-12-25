@@ -60,6 +60,10 @@ jobs:
             bench/test_campaign_admission.py bench/test_campaign_config.py \
             bench/test_prompt_comparison.py bench/test_edit_actions_diagnostic.py
 
+      - name: Show the log of a failed producer build
+        if: ${{ failure() }}
+        run: find "$TMPDIR" -name build.stderr -size +0 -print -exec tail -n 20 {} \;
+
       - name: Run isolated default synthetic entry point
         run: python -I bench/harness.py --offline-exercise
 
