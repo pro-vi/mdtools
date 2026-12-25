@@ -15,8 +15,9 @@ concurrency:
 
 jobs:
   cli-evaluation-offline:
-    # The producer builds run in a macOS sandbox, and setup-python has Python 3.9 for Intel macOS only (checked 2026-12-24).
-    runs-on: macos-15-intel
+    name: cli-evaluation-offline (${{ matrix.part }})
+    # The producer builds run in a macOS sandbox. The Intel runner is too slow for the tests' own deadlines.
+    runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -39,10 +40,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Python 3.9
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.9'
+      - name: Use the command line tools and their Python 3.9
+        run: |
+          # The sandbox allows the selected developer folder, and a full Xcode reads files outside its own.
+          sudo xcode-select --switch /Library/Developer/CommandLineTools
+          # setup-python has Python 3.9 for Intel macOS only (checked 2026-12-25).
+          /Library/Developer/CommandLineTools/usr/bin/python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/python" -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 9))'
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
 
       - name: Install Rust for explicit offline producer builds
         run: |
@@ -50,8 +55,6 @@ jobs:
           rustup default stable
           # The runner's cargo is a Homebrew script that starts a program outside the sandbox's allowance.
           dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
-          # The sandbox allows the selected developer folder, and a full Xcode reads files outside its own.
-          sudo xcode-select --switch /Library/Developer/CommandLineTools
 
       - name: Download the crates of every locked version, because the sandboxed builds have no network
         run: |
@@ -95,7 +98,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
           TESTS: ${{ matrix.tests }}
         run: |
-          python -m pytest -q --strict-markers --durations=15 $(printf 'bench/%s.py ' $TESTS)
+          python -m pytest -v --strict-markers --durations=15 $(printf 'bench/%s.py ' $TESTS)
 
       - name: Show the log of a failed producer build
         if: ${{ failure() }}
