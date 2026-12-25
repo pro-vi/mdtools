@@ -15,6 +15,7 @@ import sys
 from typing import Container, Sequence
 
 import pytest
+import tempfile
 
 from bench import stats
 from bench.manifest import canonical_json, sha256_text
@@ -686,7 +687,8 @@ def stats_variant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new
     """A copy of stats.py with one edit, imported under another name so its decision code hashes its own source."""
     source = Path(stats.__file__).read_text()
     assert source.count(old) == 1, old
-    path = tmp_path / "stats_variant.py"
+    # A folder of its own: Python matches cached code by size and time, so an edit of the same length could load the variant before it.
+    path = Path(tempfile.mkdtemp(dir=tmp_path)) / "stats_variant.py"
     path.write_text(source.replace(old, new))
     spec = importlib.util.spec_from_file_location("stats_variant", path)
     module = importlib.util.module_from_spec(spec)
