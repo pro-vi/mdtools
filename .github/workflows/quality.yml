@@ -15,9 +15,9 @@ concurrency:
 
 jobs:
   cli-evaluation-offline:
-    # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest (checked 2026-12-24).
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The producer builds run in a macOS sandbox, and setup-python has Python 3.9 for Intel macOS only (checked 2026-12-24).
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - name: Check out source and historical producer pins
         uses: actions/checkout@v7
@@ -33,6 +33,14 @@ jobs:
         run: |
           rustup toolchain install stable
           rustup default stable
+
+      - name: Download the crates of every locked version, because the sandboxed builds have no network
+        run: |
+          git log --format=%H -- Cargo.lock | while read -r commit; do
+            source="$(mktemp -d)"
+            git archive "$commit" | tar -x -C "$source"
+            cargo fetch --quiet --locked --manifest-path "$source/Cargo.toml"
+          done
 
       - name: Install hash-locked Python dependencies
         run: |
@@ -58,7 +66,7 @@ jobs:
       - name: Record offline evidence limits
         if: ${{ always() }}
         run: |
-          echo 'This job runs synthetic subprocesses and explicit producer builds. It has no model credentials, model calls, holdout-content reads, or raw-trace uploads. macOS native containment and local Claude fixture checks are not exercised on Linux.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This job runs synthetic subprocesses and explicit producer builds. It has no model credentials, model calls, holdout-content reads, or raw-trace uploads. Checks that need a local Claude program are not part of it.' >> "$GITHUB_STEP_SUMMARY"
 
   quality:
     runs-on: ubuntu-latest
