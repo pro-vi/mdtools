@@ -8,6 +8,7 @@ use crate::fragment::SectionFragment;
 use crate::index::IndexNode;
 use crate::model::{BlockKind, MutationDisposition, SourceSpan};
 use crate::revision::DocumentRevision;
+use crate::source::byte_order_mark_len;
 use crate::target::{
     BlockAddress, GuardAuthority, ResolvedLocator, TargetAddress, TargetKind, TargetSnapshot,
 };
@@ -1352,7 +1353,7 @@ fn document_start_anchor(document: &Document) -> usize {
                 .frontmatter_metadata()
                 .map(|(span, _)| span.byte_end as usize)
         })
-        .unwrap_or(0)
+        .unwrap_or_else(|| byte_order_mark_len(document.source()))
 }
 
 fn task_edit_site(

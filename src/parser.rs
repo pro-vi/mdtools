@@ -3,7 +3,7 @@
 
 use crate::core_error::CoreError;
 use crate::model::*;
-use crate::source::{DocumentSource, LineIndex, ParsePolicy};
+use crate::source::{byte_order_mark_len, DocumentSource, LineIndex, ParsePolicy};
 use comrak::{
     nodes::{AstNode, NodeValue, Sourcepos},
     parse_document, Arena, Options,
@@ -120,6 +120,7 @@ fn frontmatter_sourcepos_to_span(
     sourcepos: Sourcepos,
 ) -> Result<SourceSpan, CoreError> {
     let mut span = sourcepos_to_span(line_index, source, sourcepos)?;
+    span.byte_start = span.byte_start.max(byte_order_mark_len(source) as u32);
     let suffix = &source[span.byte_end as usize..];
     if suffix.starts_with("\r\n") {
         span.byte_end += 2;
@@ -129,96 +130,33 @@ fn frontmatter_sourcepos_to_span(
     Ok(span)
 }
 
-fn sourcepos_to_span_fixup(
+/// Span of a top-level block. Comrak starts headings and indented code after
+/// their indentation; their spans start where the line does.
+fn block_span(
     line_index: &LineIndex,
     source: &str,
     sourcepos: Sourcepos,
     kind: BlockKind,
-    heading_line: Option<usize>,
 ) -> Result<SourceSpan, CoreError> {
-    let mut span = if kind == BlockKind::IndentedCode {
-        let byte_start = line_index.to_byte(sourcepos.start.line, 1).ok_or_else(|| {
-            source_position_error(sourcepos.start.line, 1, "start line is outside the source")
-        })?;
-        let (line_end, byte_end) = if sourcepos.end.column == 0 && sourcepos.end.line > 1 {
-            let content_line = sourcepos.end.line - 1;
-            let next_line = u32::try_from(content_line + 1).map_err(|_| {
-                source_position_error(content_line, 1, "line cannot be represented")
-            })?;
-            (
-                content_line,
-                line_index
-                    .line_start_byte(next_line)
-                    .unwrap_or(line_index.source_len()),
-            )
-        } else {
-            (
-                sourcepos.end.line,
-                line_index
-                    .to_byte_end(sourcepos.end.line, sourcepos.end.column)
-                    .ok_or_else(|| {
-                        source_position_error(
-                            sourcepos.end.line,
-                            sourcepos.end.column,
-                            "end is outside the source",
-                        )
-                    })?,
-            )
-        };
-        let adjusted = Sourcepos {
-            start: comrak::nodes::LineColumn {
-                line: sourcepos.start.line,
-                column: 1,
-            },
-            end: comrak::nodes::LineColumn {
-                line: line_end,
-                column: sourcepos.end.column.max(1),
-            },
-        };
-        validate_parser_span(source, adjusted, byte_start, byte_end)?
-    } else {
-        sourcepos_to_span(line_index, source, sourcepos)?
-    };
-
-    if kind == BlockKind::ThematicBreak && sourcepos.end.column == 0 && sourcepos.end.line > 1 {
-        let content_line = sourcepos.start.line;
-        span.line_end = content_line as u32;
-        span.byte_end = line_content_end(line_index, source, content_line)? as u32;
+    let mut span = sourcepos_to_span(line_index, source, sourcepos)?;
+    if matches!(kind, BlockKind::Heading | BlockKind::IndentedCode) {
+        let line = sourcepos.start.line;
+        span.byte_start = line_text_start(line_index, source, line)
+            .ok_or_else(|| source_position_error(line, 1, "start line is outside the source"))?
+            as u32;
     }
-
-    if let Some(line) = heading_line {
-        span.byte_start = heading_line_start(line_index, source, line)?;
-    }
-
     Ok(span)
 }
 
-fn line_content_end(line_index: &LineIndex, source: &str, line: usize) -> Result<usize, CoreError> {
-    let start = line_index
-        .to_byte(line, 1)
-        .ok_or_else(|| source_position_error(line, 1, "content line is outside the source"))?;
-    let mut end = source.as_bytes()[start..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map_or(source.len(), |offset| start + offset);
-    if end > start && source.as_bytes()[end - 1] == b'\r' {
-        end -= 1;
-    }
-    Ok(end)
-}
-
-fn heading_line_start(line_index: &LineIndex, source: &str, line: usize) -> Result<u32, CoreError> {
-    let line_start = line_index
-        .to_byte(line, 1)
-        .ok_or_else(|| source_position_error(line, 1, "heading line is outside the source"))?;
-    if line_start >= source.len() {
-        return Err(source_position_error(
-            line,
-            1,
-            "heading line has no source bytes",
-        ));
-    }
-    Ok(line_start as u32)
+/// First byte of a line's Markdown text: past a byte order mark on the first
+/// line, the line's own start otherwise.
+fn line_text_start(line_index: &LineIndex, source: &str, line: usize) -> Option<usize> {
+    let start = line_index.to_byte(line, 1)?;
+    Some(if line == 1 {
+        start + byte_order_mark_len(source)
+    } else {
+        start
+    })
 }
 
 // --- Comrak options ---
@@ -233,6 +171,9 @@ fn comrak_opts(delimiter: Option<&str>) -> Options<'static> {
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.footnotes = true;
+    // Definitions stay where they are written. Moved to the end of the document,
+    // one written inside another block would overlap that block.
+    options.parse.leave_footnote_definitions = true;
     if let Some(d) = delimiter {
         options.extension.front_matter_delimiter = Some(d.to_string());
     }
@@ -253,7 +194,8 @@ pub fn strip_frontmatter_delimiters(raw: &str) -> String {
 
 /// Detect which frontmatter delimiter to use by inspecting the first line.
 pub(crate) fn detect_frontmatter_delimiter(source: &str) -> Option<&'static str> {
-    let first_line = source.lines().next().unwrap_or("");
+    let text = &source[byte_order_mark_len(source)..];
+    let first_line = text.lines().next().unwrap_or("");
     if first_line == "---" {
         Some("---")
     } else if first_line == "+++" {
@@ -412,6 +354,7 @@ impl ParsedFacts {
                     });
                     // Frontmatter is NOT a block — no index increment
                 }
+                value if is_unreferenced_footnote_definition(value) => {}
                 _ => {
                     let heading_meta = if let NodeValue::Heading(h) = &data.value {
                         Some((h.level, h.setext, sp.start.line, sp.end.line))
@@ -419,8 +362,7 @@ impl ParsedFacts {
                         None
                     };
                     let kind = node_value_to_block_kind(&data.value)?;
-                    let heading_line = heading_meta.map(|(_, _, line, _)| line);
-                    let span = sourcepos_to_span_fixup(line_index, source, sp, kind, heading_line)?;
+                    let span = block_span(line_index, source, sp, kind)?;
                     drop(data);
 
                     let heading = heading_meta
@@ -489,8 +431,11 @@ impl ParsedFacts {
 
         let mut blocks = Vec::new();
 
-        for (block_index, node) in root.children().enumerate() {
+        for node in root.children() {
             let data = node.data.borrow();
+            if is_unreferenced_footnote_definition(&data.value) {
+                continue;
+            }
             let sp = data.sourcepos;
             let heading_meta = if let NodeValue::Heading(h) = &data.value {
                 Some((h.level, h.setext, sp.start.line, sp.end.line))
@@ -498,8 +443,7 @@ impl ParsedFacts {
                 None
             };
             let kind = node_value_to_block_kind(&data.value)?;
-            let heading_line = heading_meta.map(|(_, _, line, _)| line);
-            let span = sourcepos_to_span_fixup(line_index, source, sp, kind, heading_line)?;
+            let span = block_span(line_index, source, sp, kind)?;
             drop(data);
 
             let heading = heading_meta
@@ -538,7 +482,7 @@ impl ParsedFacts {
             let table = project_table_node(node, line_index, source, None)?;
 
             blocks.push(BlockFact {
-                index: block_index as u32,
+                index: blocks.len() as u32,
                 kind,
                 span,
                 heading,
@@ -594,7 +538,7 @@ fn compute_atx_marker_span(
     source: &str,
     line: usize,
 ) -> Result<Option<SourceSpan>, CoreError> {
-    let line_start_byte = line_index.to_byte(line, 1).ok_or_else(|| {
+    let line_start_byte = line_text_start(line_index, source, line).ok_or_else(|| {
         source_position_error(line, 1, "heading marker line is outside the source")
     })?;
     let bytes = source.as_bytes();
@@ -854,6 +798,12 @@ fn collect_task_item_text<'a>(node: &'a AstNode<'a>) -> String {
 
 // --- Node projection helpers ---
 
+/// A footnote definition that nothing refers to is not rendered, so at the top
+/// level it is not a block; its text stays reachable as a source gap.
+fn is_unreferenced_footnote_definition(value: &NodeValue) -> bool {
+    matches!(value, NodeValue::FootnoteDefinition(definition) if definition.total_references == 0)
+}
+
 /// Keep this projection exhaustive with the top-level nodes enabled by
 /// [`comrak_opts`]. Unknown nodes are an options/projection contract failure.
 fn node_value_to_block_kind(value: &NodeValue) -> Result<BlockKind, CoreError> {
@@ -864,7 +814,7 @@ fn node_value_to_block_kind(value: &NodeValue) -> Result<BlockKind, CoreError> {
         NodeValue::BlockQuote => BlockKind::BlockQuote,
         NodeValue::CodeBlock(cb) if cb.fenced => BlockKind::CodeFence,
         NodeValue::CodeBlock(_) => BlockKind::IndentedCode,
-        NodeValue::ThematicBreak => BlockKind::ThematicBreak,
+        NodeValue::ThematicBreak(_) => BlockKind::ThematicBreak,
         NodeValue::Table(_) => BlockKind::Table,
         NodeValue::HtmlBlock(_) => BlockKind::HtmlBlock,
         NodeValue::FootnoteDefinition(_) => BlockKind::FootnoteDefinition,
@@ -940,7 +890,7 @@ fn collect_multiline_heading_code_spans<'a>(
         if span.line_start != span.line_end {
             spans.push(HeadingCodeSpan {
                 span,
-                literal: normalize_inline_code_literal(&code.literal),
+                literal: code.literal.clone(),
             });
         }
     }
@@ -952,7 +902,7 @@ fn collect_text_recursive<'a>(node: &'a AstNode<'a>, out: &mut String) {
         let data = child.data.borrow();
         match &data.value {
             NodeValue::Text(t) => out.push_str(t),
-            NodeValue::Code(c) => out.push_str(&normalize_inline_code_literal(&c.literal)),
+            NodeValue::Code(c) => out.push_str(&c.literal),
             NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
             NodeValue::HtmlInline(html) if is_html_line_break(html) => out.push(' '),
             _ => {
@@ -961,10 +911,6 @@ fn collect_text_recursive<'a>(node: &'a AstNode<'a>, out: &mut String) {
             }
         }
     }
-}
-
-fn normalize_inline_code_literal(literal: &str) -> String {
-    literal.replace('\r', "")
 }
 
 fn is_html_line_break(html: &str) -> bool {
@@ -1118,9 +1064,10 @@ fn project_table_node<'a>(
     let mut rows = Vec::new();
     for row_node in node.children() {
         let row_data = row_node.data.borrow();
-        let NodeValue::TableRow(is_header) = row_data.value else {
+        let NodeValue::TableRow(row) = &row_data.value else {
             continue;
         };
+        let is_header = row.header;
         let local_span = physical_table_row_span(line_index, source, row_data.sourcepos)?;
         let row_span = block_span.map_or(local_span, |span| offset_span(local_span, span));
         drop(row_data);
@@ -1186,14 +1133,15 @@ fn count_table_row_columns(payload: &str) -> (usize, bool) {
     // outer pipe is cell content and must not turn that pipe into a boundary.
     let trimmed = payload.trim_matches(|ch| ch == ' ' || ch == '\t');
     let mut unescaped_pipes = Vec::new();
-    for (byte_index, ch) in trimmed.char_indices() {
-        // Match comrak 0.51's table-cell scanner: an ASCII pipe is literal
-        // whenever its immediately preceding byte is a backslash. This is not
-        // odd/even Markdown escape parity; a run of backslashes keeps the pipe
-        // inside the cell. Backticks do not suppress table delimiters.
-        if ch == '|' && (byte_index == 0 || trimmed.as_bytes()[byte_index - 1] != b'\\') {
+    // Comrak 1.5.0's table-cell scanner pairs backslashes from the left, so a pipe is
+    // cell content after an odd run of them and a delimiter after an even one.
+    // Backticks do not suppress table delimiters.
+    let mut backslashes = 0usize;
+    for (byte_index, byte) in trimmed.bytes().enumerate() {
+        if byte == b'|' && backslashes.is_multiple_of(2) {
             unescaped_pipes.push(byte_index);
         }
+        backslashes = if byte == b'\\' { backslashes + 1 } else { 0 };
     }
 
     let leading = (unescaped_pipes.first() == Some(&0)) as usize;
@@ -1344,6 +1292,20 @@ mod projection_policy_tests {
             validate_table_row_payload(&payload, 1),
             Err(CoreError::ParseFailed(message)) if message.contains("AST exceeds")
         ));
+    }
+
+    #[test]
+    fn row_payload_columns_agree_with_the_parser_about_escaped_pipes() {
+        for (payload, columns) in [
+            (r"a|b", 2),
+            (r"a\|b", 1),
+            (r"a\\|b", 2),
+            (r"a\\\|b", 1),
+            (r"| a\\|b |", 2),
+        ] {
+            assert_eq!(validate_table_row_payload(payload, columns), Ok(()));
+            assert!(validate_table_row_payload(payload, 3 - columns).is_err());
+        }
     }
 
     #[test]

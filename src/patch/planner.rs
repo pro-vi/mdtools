@@ -589,7 +589,7 @@ fn plan_insert_block(
     let newline = newline(document.line_ending_style());
     let mut replacement = String::with_capacity(content.len() + 8);
     let leading_present = trailing_line_breaks(before) + leading_line_breaks(&content);
-    let leading_required = usize::from(!before.is_empty()) * 2;
+    let leading_required = usize::from(before.len() > byte_order_mark_len(before)) * 2;
     replacement.push_str(&newline.repeat(leading_required.saturating_sub(leading_present)));
     let payload_start = replacement.len();
     replacement.push_str(&content);
