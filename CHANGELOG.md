@@ -35,6 +35,9 @@ the minor.
   the mark are recognized, only the whole-document span includes it, and edits
   keep it first.
 
+- List the targets of a long table in time proportional to its rows. Each row used
+  to hash the whole table again.
+
 - The evaluation candidate retains long options and adds native short aliases,
   such as `md tasks notes.md -c "ship" -s pending`. Command names, domain outputs
   and guarded file edits are unchanged. CLI schema metadata reflects aliases

@@ -761,6 +761,9 @@ pub fn locate(document: &Document, byte_offset: u32) -> Result<Vec<TargetSnapsho
 fn collect_resolved(document: &Document) -> Result<Vec<ResolvedTarget>, CoreError> {
     let index = document.index();
     let mut targets = Vec::new();
+    // Every row is guarded by its whole table, so the table is hashed once, not
+    // once a row.
+    let mut hashed_table: Option<(SourceSpan, TargetEtag)> = None;
     for entry in index.entries_in_source_order() {
         match &entry.node {
             IndexNode::Document { span } => {
@@ -886,6 +889,14 @@ fn collect_resolved(document: &Document) -> Result<Vec<ResolvedTarget>, CoreErro
                     .entry(entry.parent.expect("table row owner"))
                     .node
                     .span();
+                let table_etag = match &hashed_table {
+                    Some((span, etag)) if *span == table_span => etag.clone(),
+                    _ => {
+                        let etag = etag(document, table_span)?;
+                        hashed_table = Some((table_span, etag.clone()));
+                        etag
+                    }
+                };
                 targets.push(resolved(
                     document,
                     address,
@@ -896,7 +907,7 @@ fn collect_resolved(document: &Document) -> Result<Vec<ResolvedTarget>, CoreErro
                         guard: GuardAuthority::Container {
                             address: Box::new(table_address),
                             span: table_span,
-                            etag: etag(document, table_span)?,
+                            etag: table_etag,
                         },
                     },
                     TargetSummary::TableRow {
