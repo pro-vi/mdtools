@@ -1350,6 +1350,32 @@ def test_a_line_is_pasted_and_entered_after_a_pause_and_a_second_line_is_never_o
     assert len(commands.calls) == 2
 
 
+def test_every_terminal_command_goes_to_the_control_socket_while_the_server_has_one(tmp_path: Path, monkeypatch) -> None:
+    inherited, control, seen = tmp_path / "mux.sock", tmp_path / "mux.sock.control", tmp_path / "seen"
+    program = tmp_path / "wezterm"
+    program.write_text(f'#!/bin/sh\necho "${{WEZTERM_UNIX_SOCKET-unset}}" >> {shlex.quote(str(seen))}\n')
+    program.chmod(0o700)
+    terminal = launch.WezTermTerminal(wezterm=str(program), sleep=lambda seconds: None)
+    pane = launch.Pane("7", "3", 0, 0, "/dev/ttys004", None)
+
+    def sockets() -> list[str]:
+        """The socket each command was given: one read of the screen, then the paste and the Enter key."""
+        seen.unlink(missing_ok=True)
+        terminal.screen(pane)
+        terminal.send_line(pane, "/quit")
+        return seen.read_text().splitlines()
+
+    monkeypatch.setenv("WEZTERM_UNIX_SOCKET", str(inherited))
+    assert sockets() == [str(inherited)] * 3
+    control.touch()  # the server restarted with a second socket
+    assert sockets() == [str(control)] * 3
+    assert os.environ["WEZTERM_UNIX_SOCKET"] == str(inherited)  # what this process starts otherwise keeps the inherited one
+    monkeypatch.delenv("WEZTERM_UNIX_SOCKET")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".control").touch()  # no socket is named, so a file of that name says nothing
+    assert sockets() == ["unset"] * 3
+
+
 def test_the_real_terminal_drives_the_relaunch_in_the_named_pane_and_types_exactly_two_lines() -> None:
     leader = ProcessIdentity(4242, 100, 5)
     commands = Commands([listed(1, 3, 0, 0, "/dev/ttys001"), listed(2, 3, 0, 30, "/dev/ttys002"), listed(3, 4, 0, 30, "/dev/ttys003")],

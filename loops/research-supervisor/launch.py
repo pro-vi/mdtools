@@ -713,15 +713,26 @@ def screen_is_idle(lines: Sequence[str]) -> bool:
     return IDLE_MARKER in screen and not any(marker.casefold() in screen.casefold() for marker in BUSY_MARKERS) and MENU.search(screen) is None
 
 
+def terminal_environment() -> dict[str, str]:
+    """This process's environment with the terminal socket that takes changes. A WezTerm server can keep the socket its panes inherit
+    for questions and refuse to type there; it then has a second socket beside it, whose name ends in ``.control`` and which answers
+    questions as well. It is looked for at each command, because the server can restart with or without one."""
+    environment = dict(os.environ)
+    inherited = environment.get("WEZTERM_UNIX_SOCKET")
+    if inherited and os.path.exists(inherited + ".control"):
+        environment["WEZTERM_UNIX_SOCKET"] = inherited + ".control"
+    return environment
+
+
 def _terminal_run(argv: Sequence[str], input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
-    return capture_command(list(argv), timeout_seconds=TERMINAL_TIMEOUT_SECONDS, env={**os.environ, "LC_ALL": "C"}, input=input,
+    return capture_command(list(argv), timeout_seconds=TERMINAL_TIMEOUT_SECONDS, env={**terminal_environment(), "LC_ALL": "C"}, input=input,
                            output_limit=4 * 1024 * 1024)
 
 
 class WezTermTerminal:
     """The ``Terminal`` the launcher types into, through WezTerm's command line (``wezterm cli list|get-text|send-text``; the list
-    fields are those of ``CliListResultItem`` in the WezTerm source at commit 4fbd6b8e90e2, and the installed program has not been
-    run against them). Nothing is cached. The foreground process of a pane is the
+    fields are those of ``CliListResultItem`` in the WezTerm source at commit 4fbd6b8e90e2; WezTerm 20260905-195314-b99b1ca2 lists,
+    reads and types as this class expects). Nothing is cached. The foreground process of a pane is the
     leader of its tty's foreground process group, from the process table, never from the screen. Every command is bounded and
     reaped; any failure, or any answer of a shape not expected, is a ``LaunchRefused`` and nothing is typed."""
 
