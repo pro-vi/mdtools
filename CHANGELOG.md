@@ -37,9 +37,9 @@ Fixed:
   second time. It goes along with the block in front of it.
 - Block moves keep the indentation of each block. Losing the spaces before a
   code fence could change the code it displays.
-- A carriage return without a following line feed now gives a parse error with
-  its line and byte column, including in frontmatter and replacement Markdown.
-  Previously an edit could change the wrong task. LF and CRLF still work.
+- A carriage return without a following line feed is refused, including in
+  frontmatter and replacement Markdown. Previously an edit could change the wrong
+  task. The parse error gives its line and byte column. LF and CRLF still work.
 - Nothing inside a footnote that is not rendered is a link, a task or a block. A
   footnote is rendered when the text refers to it, directly or through another
   rendered footnote. One that is rendered is read even when it is written inside
@@ -57,9 +57,9 @@ Read differently:
   list end before a line that holds only spaces.
 - A pipe in a table row is a delimiter after an even run of backslashes.
 - A task marker needs a space, a tab or the end of the line after it.
-- A bare address is a link for any host and in any case, such as
-  `http://localhost` or `HTTP://example.com`. Links behind one count from a later
-  occurrence.
+- A bare address is a link even when its host has no dot or its scheme is in
+  capitals, such as `http://localhost` or `HTTP://example.com`. Links behind one
+  count from a later occurrence.
 - A link inside another link's text is the link; the outer one is text.
 - A list marker at the end of the file is a list.
 - Of two footnote definitions with one label, only the first is a block.
