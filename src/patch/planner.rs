@@ -577,12 +577,20 @@ fn plan_insert_block(
             "insert_block markdown must not be empty".into(),
         ));
     }
-    let claims = vec![ConflictRegion::point(super::insertion_base_anchor(
-        document, target,
-    ))];
+    // Keep the claim at the selected boundary so that replacing the anchor
+    // still conflicts with inserting before it, even if it is indented.
+    let anchor = super::insertion_base_anchor(document, target);
+    let claims = vec![ConflictRegion::point(anchor)];
+    let insert_byte = match target {
+        BlockInsertionTarget::Before { .. }
+        | BlockInsertionTarget::DocumentEdge {
+            edge: DocumentEdge::Start,
+            ..
+        } => block_start_with_indent(document.source(), anchor),
+        _ => anchor,
+    };
     let content = normalize_line_endings(markdown, document.line_ending_style());
     let fragment = parse_block_fragment("insert_block", &content)?;
-    let insert_byte = super::insertion_base_anchor(document, target);
     let before = &document.source()[..insert_byte];
     let after = &document.source()[insert_byte..];
     let newline = newline(document.line_ending_style());
@@ -693,19 +701,8 @@ fn plan_move_block(
         .expect("moved block remains in order");
     let low = source_position.min(moved_position);
     let high = source_position.max(moved_position);
-    // A block's selection can start after its indentation. That indentation
-    // belongs with the block, not with a definition on the preceding lines.
-    // Moving it separately changes the text inside an indented code fence.
     let text = document.source();
-    let with_indent = |at: usize| {
-        let prefix = text[..at].trim_end_matches([' ', '\t']);
-        if at < text.len() && (prefix.ends_with('\n') || prefix.len() == byte_order_mark_len(text))
-        {
-            prefix.len()
-        } else {
-            at
-        }
-    };
+    let with_indent = |at| block_start_with_indent(text, at);
     let start_of = |node| with_indent(document.index().entry(node).node.span().byte_start as usize);
     let gap_after = |node| {
         document

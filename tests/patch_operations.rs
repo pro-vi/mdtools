@@ -786,6 +786,79 @@ fn block_insertion_accepts_parser_excluded_boundary_whitespace() {
 }
 
 #[test]
+fn inserting_before_a_block_keeps_its_first_line_indented() {
+    for original in [
+        "  - [ ] one [go](\n    file.md)\n  - [ ] two\n",
+        "   ~~~python\n   print(1)\n   ~~~\n",
+    ] {
+        for ending in ["\n", "\r\n"] {
+            let body = original.replace('\n', ending);
+            for prefix in ["", "\u{feff}", "lead\n\n"] {
+                let prefix = prefix.replace('\n', ending);
+                let document = Document::parse(format!("{prefix}{body}")).unwrap();
+                let anchor = snapshots(&document, TargetKind::Block).pop().unwrap();
+                let mut targets = vec![BlockInsertionTarget::Before {
+                    anchor: ReplaceBlockTarget::try_from(&anchor).unwrap(),
+                }];
+                if !prefix.contains('\n') {
+                    targets.push(BlockInsertionTarget::DocumentEdge {
+                        edge: DocumentEdge::Start,
+                        revision: document.revision().clone(),
+                    });
+                }
+                for target in targets {
+                    let after = apply(
+                        &document,
+                        vec![PatchOp::InsertBlock {
+                            target,
+                            markdown: "start".into(),
+                        }],
+                    );
+                    assert_eq!(
+                        after.source(),
+                        format!("{prefix}start{ending}{ending}{body}")
+                    );
+                    let tasks = snapshots(&after, TargetKind::Task);
+                    if original.contains("[ ]") {
+                        assert_eq!(tasks.len(), 2);
+                        assert!(matches!(
+                            &tasks[1].address,
+                            TargetAddress::Task { path, .. } if path.as_slice() == [1]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inserting_before_an_indented_block_still_conflicts_with_replacing_it() {
+    let document = Document::parse("  B\n").unwrap();
+    let anchor = ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap();
+    let patch = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![
+            PatchOp::InsertBlock {
+                target: BlockInsertionTarget::Before {
+                    anchor: anchor.clone(),
+                },
+                markdown: "A".into(),
+            },
+            PatchOp::ReplaceBlock {
+                target: anchor,
+                markdown: "C".into(),
+            },
+        ],
+    };
+    assert!(matches!(
+        patch.apply(&document),
+        Err(mdtools::core_error::CoreError::PatchInvariant(message))
+            if message.contains("overlap")
+    ));
+}
+
+#[test]
 fn block_insertion_after_and_unterminated_end_synthesizes_a_blank_boundary() {
     let mid = Document::parse("one\n\ntwo\n").unwrap();
     let one = ReplaceBlockTarget::try_from(&block_with(&mid, "one")).unwrap();
