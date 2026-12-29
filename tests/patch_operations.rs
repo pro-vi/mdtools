@@ -257,6 +257,41 @@ fn invalid_markdown_is_refused_before_line_endings_can_change() {
 }
 
 #[test]
+fn a_block_move_is_refused_when_the_block_behind_it_would_disappear() {
+    for (source, behind) in [
+        ("- A\n\nB\n\n    [r]: /u\n", "[r]: /u"),
+        ("A\n\n[^1]: note\n\nB\n\n    code\n", "code"),
+    ] {
+        for source_ending in ["\n", "\r\n"] {
+            let source = source.replace('\n', source_ending);
+            let document = Document::parse(source.clone()).unwrap();
+            let target = |text| ReplaceBlockTarget::try_from(&block_with(&document, text)).unwrap();
+            let patch = |also: Option<PatchOp>| Patch {
+                base_revision: document.revision().clone(),
+                operations: std::iter::once(PatchOp::MoveBlock {
+                    source: target("A"),
+                    destination: target("B"),
+                    position: RelativePosition::After,
+                })
+                .chain(also)
+                .collect(),
+            };
+            let error = patch(None).apply(&document).err().expect(&source);
+            assert!(error.to_string().contains("block"), "{source:?}: {error}");
+
+            // The same move is fine when the patch also replaces that block.
+            let outcome = patch(Some(PatchOp::ReplaceBlock {
+                target: target(behind),
+                markdown: "C".into(),
+            }))
+            .apply(&document)
+            .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            assert!(outcome.document.source().contains('C'), "{source:?}");
+        }
+    }
+}
+
+#[test]
 fn block_move_writes_the_text_between_blocks_exactly_once() {
     use RelativePosition::{After, Before};
     for (source, moved, position, destination, expected) in [

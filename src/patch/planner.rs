@@ -723,7 +723,20 @@ fn plan_move_block(
     let follows = interval_end < text.len();
     let mut replacement = String::with_capacity(interval_end - interval_start);
     let mut moved_range = 0..0;
-    let mut block_expectations = Vec::with_capacity(high - low + 1);
+    let mut block_expectations = Vec::with_capacity(high - low + 2);
+    // A list or a footnote that now ends right in front of the next block can
+    // take an indented code block in.
+    if let Some(next) = source_order.get(high + 1).copied() {
+        let span = document.index().entry(next).node.span();
+        block_expectations.push(SourceBlockExpectation {
+            kind: document
+                .index()
+                .source_block_kind(next)
+                .expect("source ordered node has a block kind"),
+            source_span: span,
+            location: ResultLocation::Base(span),
+        });
+    }
     for (slot, node) in order.iter().copied().enumerate().take(high + 1).skip(low) {
         let span = document.index().entry(node).node.span();
         let kind = document
@@ -1594,15 +1607,7 @@ fn verify_result(
             blocks,
             target_block_kinds,
         } => {
-            for block in blocks {
-                let (start, end) = resolve_location(mutation, edits, &block.location)?;
-                targets.verify_source_block(
-                    start,
-                    end,
-                    block,
-                    base.slice_unchecked(&block.source_span),
-                )?;
-            }
+            verify_source_blocks(base, mutation, edits, operations, targets, blocks)?;
             let (start, end) = resolve_location(mutation, edits, location)?;
             let snapshot = targets.get(*kind, start, end).cloned().ok_or_else(|| {
                 CoreError::PatchInvariant(format!(
@@ -1624,16 +1629,7 @@ fn verify_result(
             Ok(VerifiedResult::Target(snapshot))
         }
         ResultExpectation::SourceBlockClosure { blocks } => {
-            for block in blocks {
-                let Some(markdown) = source_block_markdown_after_sibling_edits(
-                    base, mutation, edits, operations, block,
-                ) else {
-                    continue;
-                };
-                let (start, _) = resolve_location(mutation, edits, &block.location)?;
-                let end = start + markdown.len() as u32;
-                targets.verify_source_block(start, end, block, &markdown)?;
-            }
+            verify_source_blocks(base, mutation, edits, operations, targets, blocks)?;
             Ok(VerifiedResult::None)
         }
         ResultExpectation::BlockFragment { location, fragment } => {
@@ -1660,6 +1656,27 @@ fn verify_result(
             )?))
         }
     }
+}
+
+fn verify_source_blocks(
+    base: &Document,
+    mutation: usize,
+    edits: &[AppliedEdit<'_>],
+    operations: &[PatchOp],
+    targets: &ResultTargetIndex,
+    blocks: &[SourceBlockExpectation],
+) -> Result<(), CoreError> {
+    for block in blocks {
+        let Some(markdown) =
+            source_block_markdown_after_sibling_edits(base, mutation, edits, operations, block)
+        else {
+            continue;
+        };
+        let (start, _) = resolve_location(mutation, edits, &block.location)?;
+        let end = start + markdown.len() as u32;
+        targets.verify_source_block(start, end, block, &markdown)?;
+    }
+    Ok(())
 }
 
 fn source_block_markdown_after_sibling_edits(

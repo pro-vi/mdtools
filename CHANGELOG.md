@@ -37,6 +37,8 @@ Fixed:
   second time. It goes along with the block in front of it.
 - Block moves keep the indentation of each block. Losing the spaces before a
   code fence could change the code it displays.
+- A block move is refused when the block behind it would become part of a list or
+  a footnote.
 - A carriage return without a following line feed is refused, including in
   frontmatter and replacement Markdown. Previously an edit could change the wrong
   task. The parse error gives its line and byte column. LF and CRLF still work.
