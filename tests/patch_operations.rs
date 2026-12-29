@@ -214,6 +214,49 @@ fn a_replacement_cannot_introduce_an_unindexed_line_break() {
 }
 
 #[test]
+fn invalid_markdown_is_refused_before_line_endings_can_change() {
+    let document = Document::parse("Keep\n\n# H\n\nbody\n").unwrap();
+    let first = block_with(&document, "Keep");
+    let preamble = snapshots(&document, TargetKind::Preamble).remove(0);
+    for (operation, location) in [
+        (
+            PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&first).unwrap(),
+                markdown: "\r\r\n".into(),
+            },
+            "line 1, column 1",
+        ),
+        (
+            PatchOp::InsertBlock {
+                target: BlockInsertionTarget::DocumentEdge {
+                    edge: DocumentEdge::Start,
+                    revision: document.revision().clone(),
+                },
+                markdown: "before\r\né\r\r\nafter".into(),
+            },
+            "line 2, column 3",
+        ),
+        (
+            PatchOp::ReplacePreamble {
+                target: PreamblePatchTarget::try_from(&preamble).unwrap(),
+                markdown: "before\r".into(),
+            },
+            "line 1, column 7",
+        ),
+    ] {
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![operation],
+        };
+        let error = patch.apply(&document).err().expect(location).to_string();
+        assert!(
+            error.contains("carriage return") && error.contains(location),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn block_move_writes_the_text_between_blocks_exactly_once() {
     use RelativePosition::{After, Before};
     for (source, moved, position, destination, expected) in [

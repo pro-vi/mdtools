@@ -386,6 +386,14 @@ fn plan_operation(
     operation_index: usize,
     operation: &PatchOp,
 ) -> Result<PlannedMutation, CoreError> {
+    // Normalization can hide a bare CR in "\r\r\n", and a following
+    // document newline can complete a trailing CR in a literal preamble.
+    if let PatchOp::ReplaceBlock { markdown, .. }
+    | PatchOp::InsertBlock { markdown, .. }
+    | PatchOp::ReplacePreamble { markdown, .. } = operation
+    {
+        crate::source::checked_line_endings(markdown)?;
+    }
     match operation {
         PatchOp::ReplaceBlock { target, markdown } => {
             let current = document.resolve(&TargetAddress::Block {
