@@ -15,28 +15,7 @@ and error-envelope outputs identify that version explicitly. It moves
 independently of the crate version. Before 1.0, a breaking library change bumps
 the minor.
 
-## v0.4.1 — Unreleased
-
-- Upgrade the parser from comrak 0.51.0 to 1.5.0. A document is no longer refused
-  because a link, its label or its address continues on the next line, or because
-  a paragraph with links directly follows a link definition. The old parser could
-  also return the wrong bytes for such links without an error. A paragraph now
-  starts after the definitions above it instead of including them. A pipe in a
-  table row is a delimiter after an even run of backslashes; a task marker needs a
-  space after it; a bare `http://localhost` address is a link; of two footnote
-  definitions with one label only the first is a block; an indented code block and
-  an unclosed fence end at their text; two delimiter lines in a row are empty
-  frontmatter, and the closing one may end in spaces. References saved for such
-  blocks need a fresh read. A consumer that also renders with comrak should move
-  to the same version, so both agree on blocks.
-- Read a document with a footnote definition inside a list or a quote instead of
-  refusing it.
-- Read a file that opens with a byte order mark: headings and frontmatter behind
-  the mark are recognized, only the whole-document span includes it, and edits
-  keep it first.
-
-- List the targets of a long table in time proportional to its rows. Each row used
-  to hash the whole table again.
+## v0.5.0 — Unreleased
 
 - The evaluation candidate retains long options and adds native short aliases,
   such as `md tasks notes.md -c "ship" -s pending`. Command names, domain outputs
@@ -63,7 +42,9 @@ the minor.
   separate original/current/redesigned public diagnostic through the existing
   benchmark runner; earlier evaluation records remain unchanged.
 
-This preserves the Rust library API and the full `mdtools.v3` JSON protocol.
+This preserves the full `mdtools.v3` JSON protocol. In the Rust library
+`CoreError`, `PatchOp` and `PatchReceipt` gain variants, so an exhaustive `match`
+on them needs new arms.
 The default CLI presentation changes: scripts consuming full `map`, `query`,
 or `read` results must pass `--json`.
 
@@ -81,6 +62,68 @@ or `read` results must pass `--json`.
 - CLI regression coverage confirms the already-correct last task-item span
   stops before trailing prose and its guard stays stable when that prose changes.
   This covers the reported issue #42 for LF and CRLF input.
+
+## v0.4.1 — 2026-12-29
+
+The parser moves from comrak 0.51.0 to 1.5.0. Public mdtools declarations and the
+generated `mdtools.v3` JSON schemas are unchanged. What a document parses to can
+change: values, addresses, spans, whether a saved guard still applies, and which
+documents are refused.
+
+Fixed:
+
+- A document is no longer refused because a link, its label or its address
+  continues on the next line, or because a paragraph with links directly follows
+  a link definition. The old parser could also return the wrong bytes for such
+  links without an error.
+- A document with a footnote definition inside a list or a quote is read instead
+  of refused.
+- A file that opens with a byte order mark is read: headings and frontmatter
+  behind the mark are recognized, among mapped targets only the document includes
+  it, and edits keep it first.
+- Moving a block no longer writes a definition or a footnote between two blocks a
+  second time. It goes along with the block in front of it.
+- Moving a block, or inserting one in front of it, keeps its indentation. Losing
+  those spaces could change the code in a fence or put a task under its neighbor.
+- Moving, inserting or replacing a block is refused when the block behind it would
+  become part of a list or a footnote.
+- A carriage return without a following line feed is refused, including in
+  frontmatter and replacement Markdown. Previously an edit could change the wrong
+  task. The parse error gives its line and byte column. LF and CRLF still work.
+- Nothing inside a footnote that is not rendered is a link, a task or a block. A
+  footnote is rendered when the text refers to it, directly or through another
+  rendered footnote. One that is rendered is read even when it is written inside
+  one that is not.
+- A task in a quote or a visible footnote inside a list item now has its own
+  address. Tasks in the item's direct child lists keep their addresses.
+- Listing the targets of a table no longer hashes the whole table again for each
+  of its rows.
+
+Read differently:
+
+- A paragraph or an underlined heading starts after the link definitions above it
+  instead of including them.
+- An indented code block and an unclosed fence end at their text. A task and its
+  list end before a line that holds only spaces.
+- A pipe in a table row is a delimiter after an even run of backslashes.
+- A task marker needs a space, a tab or the end of the line after it.
+- A bare address is a link even when its host has no dot or its scheme is in
+  capitals, such as `http://localhost` or `HTTP://example.com`. Links behind one
+  in the same heading or block count from a later occurrence.
+- A link inside another link's text is the link; the outer one is text.
+- A list marker at the end of the file is a list.
+- Of two footnote definitions with one label, only the first is a block.
+- Two delimiter lines in a row are empty frontmatter, and the closing one may end
+  in spaces.
+
+Before you move the tag:
+
+- Build cached maps again and select the content again before you edit. An address
+  saved with an earlier version can name other content, and a guard compares
+  bytes, not how they are read.
+- Move comrak to 1.5.0 as well if you also render with it, so both agree on
+  blocks.
+- Build with Rust 1.89 or later, which comrak 1.5.0 needs; 0.51.0 needed 1.85.
 
 ## v0.4.0 — 2026-09-01
 

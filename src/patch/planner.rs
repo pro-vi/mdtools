@@ -177,6 +177,7 @@ enum ResultExpectation {
     BlockFragment {
         location: ResultLocation,
         fragment: BlockFragmentShape,
+        following: Option<SourceBlockExpectation>,
     },
     Preamble {
         location: ResultLocation,
@@ -390,6 +391,14 @@ fn plan_operation(
     operation_index: usize,
     operation: &PatchOp,
 ) -> Result<PlannedMutation, CoreError> {
+    // Normalization can hide a bare CR in "\r\r\n", and a following
+    // document newline can complete a trailing CR in a literal preamble.
+    if let PatchOp::ReplaceBlock { markdown, .. }
+    | PatchOp::InsertBlock { markdown, .. }
+    | PatchOp::ReplacePreamble { markdown, .. } = operation
+    {
+        crate::source::checked_line_endings(markdown)?;
+    }
     match operation {
         PatchOp::ReplaceBlock { target, markdown } => {
             let current = document.resolve(&TargetAddress::Block {
@@ -430,6 +439,10 @@ fn plan_operation(
                                 range: 0..len,
                             },
                             fragment,
+                            following: following_block(
+                                document,
+                                target.guard.span.byte_end as usize,
+                            ),
                         },
                     )
                 }
@@ -578,12 +591,20 @@ fn plan_insert_block(
             "insert_block markdown must not be empty".into(),
         ));
     }
-    let claims = vec![ConflictRegion::point(super::insertion_base_anchor(
-        document, target,
-    ))];
+    // Keep the claim at the selected boundary so that replacing the anchor
+    // still conflicts with inserting before it, even if it is indented.
+    let anchor = super::insertion_base_anchor(document, target);
+    let claims = vec![ConflictRegion::point(anchor)];
+    let insert_byte = match target {
+        BlockInsertionTarget::Before { .. }
+        | BlockInsertionTarget::DocumentEdge {
+            edge: DocumentEdge::Start,
+            ..
+        } => block_start_with_indent(document.source(), anchor),
+        _ => anchor,
+    };
     let content = normalize_line_endings(markdown, document.line_ending_style());
     let fragment = parse_block_fragment("insert_block", &content)?;
-    let insert_byte = super::insertion_base_anchor(document, target);
     let before = &document.source()[..insert_byte];
     let after = &document.source()[insert_byte..];
     let newline = newline(document.line_ending_style());
@@ -611,12 +632,31 @@ fn plan_insert_block(
                 range: payload_start..payload_end,
             },
             fragment,
+            following: following_block(document, insert_byte),
         },
         ReceiptDraft::InsertBlock {
             target: BlockInsertionEvidence::from(target),
             disposition: MutationDisposition::Inserted,
         },
     ))
+}
+
+// A fragment can keep its own shape while a list or an unused footnote
+// absorbs the block behind it. A definition itself can legitimately drop
+// out of the index when the edit removes its last reference.
+fn following_block(document: &Document, at: usize) -> Option<SourceBlockExpectation> {
+    document.index().source_blocks().find_map(|entry| {
+        let span = entry.node.span();
+        if (span.byte_start as usize) < at {
+            return None;
+        }
+        let kind = document.index().source_block_kind(entry.id)?;
+        (kind != BlockKind::FootnoteDefinition).then_some(SourceBlockExpectation {
+            kind,
+            source_span: span,
+            location: ResultLocation::Base(span),
+        })
+    })
 }
 
 fn parse_block_fragment(
@@ -694,25 +734,34 @@ fn plan_move_block(
         .expect("moved block remains in order");
     let low = source_position.min(moved_position);
     let high = source_position.max(moved_position);
-    let interval_start = document
-        .index()
-        .entry(source_order[low])
-        .node
-        .span()
-        .byte_start as usize;
+    let text = document.source();
+    let with_indent = |at| block_start_with_indent(text, at);
+    let start_of = |node| with_indent(document.index().entry(node).node.span().byte_start as usize);
+    let gap_after = |node| {
+        document
+            .index()
+            .owned_complement(node)
+            .map(|span| &text[span.byte_start as usize..with_indent(span.byte_end as usize)])
+            .unwrap_or("")
+    };
+    let interval_start = start_of(source_order[low]);
     let interval_end = source_order
         .get(high + 1)
-        .map(|node| document.index().entry(*node).node.span().byte_start as usize)
-        .unwrap_or(document.source().len());
+        .copied()
+        .map(start_of)
+        .unwrap_or(text.len());
+    let follows = interval_end < text.len();
     let mut replacement = String::with_capacity(interval_end - interval_start);
     let mut moved_range = 0..0;
-    let mut block_expectations = Vec::with_capacity(high - low + 1);
+    let mut block_expectations = Vec::with_capacity(high - low + 2);
+    block_expectations.extend(following_block(document, interval_end));
     for (slot, node) in order.iter().copied().enumerate().take(high + 1).skip(low) {
         let span = document.index().entry(node).node.span();
         let kind = document
             .index()
             .source_block_kind(node)
             .expect("source ordered node has a block kind");
+        replacement.push_str(&text[start_of(node)..span.byte_start as usize]);
         let block_start = replacement.len();
         replacement.push_str(document.slice_unchecked(&span));
         let block_end = replacement.len();
@@ -727,21 +776,27 @@ fn plan_move_block(
                 range: block_start..block_end,
             },
         });
-        let gap = document
-            .index()
-            .owned_complement(node)
-            .map(|span| document.slice_unchecked(&span))
-            .unwrap_or("");
+        let gap = gap_after(node);
         if slot < high && gap.trim().is_empty() && trailing_line_breaks(gap) < 2 {
             replacement.push_str(newline(document.line_ending_style()));
             replacement.push_str(newline(document.line_ending_style()));
         } else if slot == high && gap.trim().is_empty() {
-            let terminal_owner = source_order[high];
-            if let Some(span) = document.index().owned_complement(terminal_owner) {
-                replacement.push_str(document.slice_unchecked(&span));
+            let terminal_gap = gap_after(source_order[high]);
+            if terminal_gap.trim().is_empty() {
+                replacement.push_str(terminal_gap);
+            } else {
+                // Its text went along with its own block.
+                let breaks = if follows { 2 } else { 1 };
+                replacement.push_str(&newline(document.line_ending_style()).repeat(breaks));
             }
         } else {
             replacement.push_str(gap);
+            if low != high && (slot < high || follows) {
+                replacement.push_str(
+                    &newline(document.line_ending_style())
+                        .repeat(2usize.saturating_sub(trailing_line_breaks(gap))),
+                );
+            }
         }
     }
     let unchanged = replacement == document.source()[interval_start..interval_end];
@@ -1624,15 +1679,7 @@ fn verify_result(
             blocks,
             target_block_kinds,
         } => {
-            for block in blocks {
-                let (start, end) = resolve_location(mutation, edits, &block.location)?;
-                targets.verify_source_block(
-                    start,
-                    end,
-                    block,
-                    base.slice_unchecked(&block.source_span),
-                )?;
-            }
+            verify_source_blocks(base, mutation, edits, operations, targets, blocks)?;
             let (start, end) = resolve_location(mutation, edits, location)?;
             let snapshot = targets.get(*kind, start, end).cloned().ok_or_else(|| {
                 CoreError::PatchInvariant(format!(
@@ -1654,23 +1701,25 @@ fn verify_result(
             Ok(VerifiedResult::Target(snapshot))
         }
         ResultExpectation::SourceBlockClosure { blocks } => {
-            for block in blocks {
-                let Some(markdown) = source_block_markdown_after_sibling_edits(
-                    base, mutation, edits, operations, block,
-                ) else {
-                    continue;
-                };
-                let (start, _) = resolve_location(mutation, edits, &block.location)?;
-                let end = start + markdown.len() as u32;
-                targets.verify_source_block(start, end, block, &markdown)?;
-            }
+            verify_source_blocks(base, mutation, edits, operations, targets, blocks)?;
             Ok(VerifiedResult::None)
         }
-        ResultExpectation::BlockFragment { location, fragment } => {
+        ResultExpectation::BlockFragment {
+            location,
+            fragment,
+            following,
+        } => {
             let (start, end) = resolve_location(mutation, edits, location)?;
-            Ok(VerifiedResult::Target(
-                targets.block_fragment(start, end, fragment)?,
-            ))
+            let snapshot = targets.block_fragment(start, end, fragment)?;
+            verify_source_blocks(
+                base,
+                mutation,
+                edits,
+                operations,
+                targets,
+                following.as_slice(),
+            )?;
+            Ok(VerifiedResult::Target(snapshot))
         }
         ResultExpectation::Preamble { location } => {
             let (start, end) = resolve_location(mutation, edits, location)?;
@@ -1690,6 +1739,27 @@ fn verify_result(
             )?))
         }
     }
+}
+
+fn verify_source_blocks(
+    base: &Document,
+    mutation: usize,
+    edits: &[AppliedEdit<'_>],
+    operations: &[PatchOp],
+    targets: &ResultTargetIndex,
+    blocks: &[SourceBlockExpectation],
+) -> Result<(), CoreError> {
+    for block in blocks {
+        let Some(markdown) =
+            source_block_markdown_after_sibling_edits(base, mutation, edits, operations, block)
+        else {
+            continue;
+        };
+        let (start, _) = resolve_location(mutation, edits, &block.location)?;
+        let end = start + markdown.len() as u32;
+        targets.verify_source_block(start, end, block, &markdown)?;
+    }
+    Ok(())
 }
 
 fn source_block_markdown_after_sibling_edits(

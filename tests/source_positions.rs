@@ -4,11 +4,11 @@
 use mdtools::document::Document;
 use mdtools::patch::{
     BlockInsertionTarget, DocumentEdge, FrontmatterPatchTarget, HeadingPatchTarget, Patch, PatchOp,
-    PreamblePatchTarget, SectionMovePosition,
+    PreamblePatchTarget, SectionMovePosition, TaskPatchTarget,
 };
 use mdtools::read::{LinkRead, TargetRead};
 use mdtools::target::{TargetAddress, TargetKind, TargetSummary};
-use mdtools::LinkKind;
+use mdtools::{LinkKind, TaskStatus};
 
 fn links(document: &Document) -> Vec<LinkRead> {
     document
@@ -247,7 +247,10 @@ fn an_edit_gives_the_same_text_behind_a_byte_order_mark() {
         ("First\n===\n\nLast\n===\n", move_last_before_first),
         ("# Title\n", set_a_frontmatter_field),
         ("---\na: old\n---\n\n# Title\n", set_a_frontmatter_field),
-        ("+++\na = 'old'\n+++\n\n# Title\n", set_a_frontmatter_field),
+        (
+            "+++\na = \"old\"\n+++\n\n# Title\n",
+            set_a_frontmatter_field,
+        ),
         ("", set_a_frontmatter_field),
     ];
     for (source, operation) in cases {
@@ -290,5 +293,248 @@ fn footnote_definitions_stay_inside_the_block_they_are_written_in() {
     ] {
         assert_eq!(block_sources(source), blocks, "{source:?}");
         assert_eq!(link_sources(source), ["[n](v)"], "{source:?}");
+    }
+}
+
+#[test]
+fn valid_frontmatter_line_endings_preserve_the_following_task_targets() {
+    let tail = "- [ ] a\n- [ ] b\n\n[one](u) `two` [three](v)\n\n[^a]: x\n";
+    for head in [
+        "---\nk: v\n---\n",
+        "---\n#\r\n#\n---\n",
+        "---\r\nk: v\r\nj: w # c\r\n---\r\n",
+        "+++\nk = \"v\"\n\r\n+++\n",
+        "\u{feff}---\n#\r\n#\n---\n",
+    ] {
+        let source = format!("{head}{tail}");
+        assert_eq!(
+            block_sources(&source),
+            ["- [ ] a\n- [ ] b", "[one](u) `two` [three](v)"],
+            "{source:?}"
+        );
+        assert_eq!(link_sources(&source), ["[one](u)", "[three](v)"]);
+
+        let document = Document::parse(source.clone()).unwrap();
+        assert!(document.has_frontmatter(), "{source:?}");
+        let first_task = document
+            .map()
+            .unwrap()
+            .into_iter()
+            .find(|snapshot| snapshot.kind == TargetKind::Task)
+            .unwrap();
+        let edited = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::SetTaskStatus {
+                target: TaskPatchTarget::try_from(&first_task).unwrap(),
+                status: TaskStatus::Done,
+            }],
+        }
+        .apply(&document)
+        .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        assert_eq!(
+            edited.document.source(),
+            source.replace("- [ ] a", "- [x] a")
+        );
+    }
+}
+
+#[test]
+fn a_lone_carriage_return_is_refused_before_frontmatter_or_body_parsing() {
+    for (source, place) in [
+        ("x\ry\n\n- [ ] a\n- [ ] b\n[^a]: x\n", "line 1, column 2"),
+        ("-\r[ ] TODO\n", "line 1, column 2"),
+        ("# A\r# B\n", "line 1, column 4"),
+        ("```\n10%\r20%\n```\n", "line 2, column 4"),
+        ("---\nk: v\n---\n\none\rtwo\n", "line 5, column 4"),
+        ("one\r\n\rtwo\r\n", "line 2, column 1"),
+        ("one\rtwo\rthree", "line 1, column 4"),
+        ("one\n\ntwo\r", "line 3, column 4"),
+        (
+            "---\na: 1\rb: 2\n---\n- [ ] a\n- [ ] b\n",
+            "line 2, column 5",
+        ),
+        ("---\n#\n---\r# B\n---\n", "line 3, column 4"),
+        ("\u{feff}---\n#\r#\n---\n", "line 2, column 2"),
+        ("+++\na = 1\rb = 2\n+++\n", "line 2, column 6"),
+        ("- [\r] combine\n", "line 1, column 4"),
+        ("a|b\n-|-\nx|y\ru|v\n", "line 3, column 4"),
+        ("é\r\r\n", "line 1, column 3"),
+    ] {
+        for result in [
+            Document::parse(source),
+            Document::parse_for_frontmatter(source),
+            Document::parse_for_frontmatter_mutation(source),
+        ] {
+            let error = result.err().expect(source).to_string();
+            assert!(
+                error.contains(place) && error.contains("carriage return"),
+                "{source:?}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn yaml_fields_can_be_separated_by_crlf() {
+    let document = Document::parse("---\na: 1\r\nb: 2\n---\n\ntext\n").unwrap();
+    let field = document
+        .resolve(&TargetAddress::FrontmatterField {
+            path: vec!["b".into()],
+        })
+        .unwrap();
+    match document.read_target(&field).unwrap() {
+        TargetRead::FrontmatterField(read) => assert_eq!(read.value, Some(serde_json::json!(2))),
+        other => panic!("field read as {other:?}"),
+    }
+}
+
+#[test]
+fn a_definition_in_use_is_read_inside_one_that_is_not() {
+    let source = "A[^b]\n\n[^a]: outer\n\n    [^b]: needle [n](v)\n";
+    assert_eq!(link_sources(source), ["[n](v)"]);
+    assert_eq!(
+        block_sources(source),
+        ["A[^b]", "[^a]: outer\n\n    [^b]: needle [n](v)"]
+    );
+    assert_eq!(block_sources("A\n\n[^a]: outer [n](v)\n"), ["A"]);
+}
+
+#[test]
+fn nothing_in_a_footnote_that_is_not_rendered_is_a_target() {
+    let targets = |source: &str| -> Vec<String> {
+        let document =
+            Document::parse(source).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        document
+            .map()
+            .unwrap()
+            .iter()
+            .filter(|snapshot| matches!(snapshot.kind, TargetKind::Task | TargetKind::Link))
+            .map(|snapshot| {
+                let span = snapshot.selection_span.unwrap();
+                let place = match &snapshot.address {
+                    TargetAddress::Task { path, .. } => format!("{path:?} "),
+                    _ => String::new(),
+                };
+                format!("{place}{}", document.slice(&span).unwrap().trim_end())
+            })
+            .collect()
+    };
+    for (source, expected) in [
+        (
+            "> [^u]: note\n>\n>     - [ ] unseen [n](v)\n>\n> - [ ] seen\n\nend\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "> - [ ] seen\n>\n> [^u]: note\n>\n>     - [ ] unseen [n](v)\n\nend\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "[^u]: note\n\n    - [ ] unseen [n](v)\n\n- [ ] seen\n",
+            vec!["[0] - [ ] seen"],
+        ),
+        (
+            "A[^b]\n\n[^a]: - [ ] unseen [n](v)\n\n    [^b]: - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        ("[^a]: see[^b]\n[^b]: - [ ] unseen [n](v)\n", vec![]),
+        ("[^a]: see[^b]\n[^b]: see[^a] [n](v)\n", vec![]),
+        (
+            "> [^a]: see[^b]\n>\n> [^b]: - [ ] unseen\n>\n> - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "A[^a]\n\n[^a]: see[^b]\n[^b]: - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "A[^a]\n\n[^a]: - [ ] seen\n\n[^a]: - [ ] unseen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+    ] {
+        assert_eq!(targets(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn tasks_inside_list_item_containers_keep_distinct_edit_targets() {
+    for (source, expected) in [
+        (
+            "- item\n\n  > - [ ] inside\n",
+            vec![("inside", vec![0, 0, 0])],
+        ),
+        (
+            "- [ ] parent\n\n  > - [ ] inside\n\n  - [ ] first\n  - [ ] next\n",
+            vec![
+                ("parent", vec![0]),
+                ("inside", vec![0, 2, 0]),
+                ("first", vec![0, 0]),
+                ("next", vec![0, 1]),
+            ],
+        ),
+        (
+            "- [ ] parent\n  - [ ] nested\n  > - [ ] inside\n\n  1. [ ] sibling\n",
+            vec![
+                ("parent", vec![0]),
+                ("nested", vec![0, 0, 0]),
+                ("inside", vec![0, 2, 0]),
+                ("sibling", vec![0, 1, 0]),
+            ],
+        ),
+        (
+            "- [ ] owner[^n]\n\n  [^n]: - [ ] inside\n\n  - [ ] other\n",
+            vec![
+                ("owner", vec![0]),
+                ("inside", vec![0, 1, 0]),
+                ("other", vec![0, 0]),
+            ],
+        ),
+        (
+            "- [ ] owner\n\n  [^n]: - [ ] hidden\n\n  - [ ] other\n",
+            vec![("owner", vec![0]), ("other", vec![0, 0])],
+        ),
+        (
+            "- [ ] parent\n  - [^u]: ignored\n\n    [ ] behind\n",
+            vec![("parent", vec![0]), ("behind", vec![0, 0])],
+        ),
+        (
+            "Text[^u]\n\n1. [^u]: note\n\n   [^u]: again\n\n   [ ] behind\n",
+            vec![("behind", vec![0])],
+        ),
+        (
+            "> - [^u]: ignored\n>\n>   [ ] behind\n",
+            vec![("behind", vec![0, 0])],
+        ),
+        ("- [^u]: ignored\n\n  \\[ ] escaped\n", vec![]),
+        ("- [^u]: ignored\n\n  text\n\n  [ ] second\n", vec![]),
+    ] {
+        let document = Document::parse(source).unwrap();
+        let targets = document.map().unwrap();
+        let tasks: Vec<_> = targets
+            .iter()
+            .filter(|t| t.kind == TargetKind::Task)
+            .collect();
+        assert_eq!(tasks.len(), expected.len(), "{source:?}");
+        for (task, (label, expected_path)) in tasks.into_iter().zip(expected) {
+            let TargetAddress::Task { path, .. } = &task.address else {
+                unreachable!()
+            };
+            assert_eq!(path, &expected_path, "{source:?}: {label}");
+            assert!(
+                matches!(&task.summary, TargetSummary::Task { text, .. } if text.starts_with(label)),
+                "{source:?}: {label}: {:?}",
+                task.summary
+            );
+            let edited = Patch {
+                base_revision: document.revision().clone(),
+                operations: vec![PatchOp::SetTaskStatus {
+                    target: TaskPatchTarget::try_from(task).unwrap(),
+                    status: TaskStatus::Done,
+                }],
+            }
+            .apply(&document)
+            .unwrap();
+            let expected = source.replace(&format!("[ ] {label}"), &format!("[x] {label}"));
+            assert_eq!(edited.document.source(), expected, "{source:?}: {label}");
+        }
     }
 }

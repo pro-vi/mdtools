@@ -1327,6 +1327,18 @@ fn resolve_section_snapshot(
     Ok(document.resolve(&address)?.snapshot().clone())
 }
 
+// A block's selection can start past its indentation. Separating the first
+// line from those spaces can nest a sibling item or change the code in a fence.
+fn block_start_with_indent(source: &str, at: usize) -> usize {
+    let prefix = source[..at].trim_end_matches([' ', '\t']);
+    if at < source.len() && (prefix.ends_with('\n') || prefix.len() == byte_order_mark_len(source))
+    {
+        prefix.len()
+    } else {
+        at
+    }
+}
+
 fn insertion_base_anchor(document: &Document, target: &BlockInsertionTarget) -> usize {
     match target {
         BlockInsertionTarget::Before { anchor } => anchor.guard.span.byte_start as usize,

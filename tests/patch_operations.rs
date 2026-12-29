@@ -198,6 +198,219 @@ fn block_move_preserves_unindexed_content_in_the_moved_blocks_gap() {
 }
 
 #[test]
+fn a_replacement_cannot_introduce_an_unindexed_line_break() {
+    let document = Document::parse("Before\n\nAfter\n").unwrap();
+    for markdown in ["text\r# H", "text\r- [ ] task", "text\r"] {
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&block_with(&document, "Before")).unwrap(),
+                markdown: markdown.into(),
+            }],
+        };
+        let error = patch.apply(&document).err().expect(markdown);
+        assert!(error.to_string().contains("carriage return"), "{error}");
+    }
+}
+
+#[test]
+fn invalid_markdown_is_refused_before_line_endings_can_change() {
+    let document = Document::parse("Keep\n\n# H\n\nbody\n").unwrap();
+    let first = block_with(&document, "Keep");
+    let preamble = snapshots(&document, TargetKind::Preamble).remove(0);
+    for (operation, location) in [
+        (
+            PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&first).unwrap(),
+                markdown: "\r\r\n".into(),
+            },
+            "line 1, column 1",
+        ),
+        (
+            PatchOp::InsertBlock {
+                target: BlockInsertionTarget::DocumentEdge {
+                    edge: DocumentEdge::Start,
+                    revision: document.revision().clone(),
+                },
+                markdown: "before\r\né\r\r\nafter".into(),
+            },
+            "line 2, column 3",
+        ),
+        (
+            PatchOp::ReplacePreamble {
+                target: PreamblePatchTarget::try_from(&preamble).unwrap(),
+                markdown: "before\r".into(),
+            },
+            "line 1, column 7",
+        ),
+    ] {
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![operation],
+        };
+        let error = patch.apply(&document).err().expect(location).to_string();
+        assert!(
+            error.contains("carriage return") && error.contains(location),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_block_move_is_refused_when_the_block_behind_it_would_disappear() {
+    for (source, behind) in [
+        ("- A\n\nB\n\n    [r]: /u\n", "[r]: /u"),
+        ("A\n\n[^1]: note\n\nB\n\n    code\n", "code"),
+    ] {
+        for source_ending in ["\n", "\r\n"] {
+            let source = source.replace('\n', source_ending);
+            let document = Document::parse(source.clone()).unwrap();
+            let target = |text| ReplaceBlockTarget::try_from(&block_with(&document, text)).unwrap();
+            let patch = |also: Option<PatchOp>| Patch {
+                base_revision: document.revision().clone(),
+                operations: std::iter::once(PatchOp::MoveBlock {
+                    source: target("A"),
+                    destination: target("B"),
+                    position: RelativePosition::After,
+                })
+                .chain(also)
+                .collect(),
+            };
+            let error = patch(None).apply(&document).err().expect(&source);
+            assert!(error.to_string().contains("block"), "{source:?}: {error}");
+
+            // The same move is fine when the patch also replaces that block.
+            let outcome = patch(Some(PatchOp::ReplaceBlock {
+                target: target(behind),
+                markdown: "C".into(),
+            }))
+            .apply(&document)
+            .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            assert!(outcome.document.source().contains('C'), "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn moving_a_block_allows_a_separate_edit_to_remove_the_last_reference() {
+    let document = Document::parse("A\n\nB\n\n[^n]: note\n\nC[^n]\n").unwrap();
+    let target = |text| ReplaceBlockTarget::try_from(&block_with(&document, text)).unwrap();
+    let updated = apply(
+        &document,
+        vec![
+            PatchOp::MoveBlock {
+                source: target("A"),
+                destination: target("B"),
+                position: RelativePosition::After,
+            },
+            PatchOp::ReplaceBlock {
+                target: target("C[^n]"),
+                markdown: "C".into(),
+            },
+        ],
+    );
+    assert_eq!(updated.source(), "B\n\nA\n\n[^n]: note\n\nC\n");
+}
+
+#[test]
+fn block_move_writes_the_text_between_blocks_exactly_once() {
+    use RelativePosition::{After, Before};
+    for (source, moved, position, destination, expected) in [
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\nC\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "A",
+            After,
+            "B",
+            "B\n\n[r]: /u\n\nA\n\nC\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "C",
+            Before,
+            "A",
+            "C\n\nA\n\nB\n\n[r]: /u\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n\nC [r]\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\nC [r]\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n",
+        ),
+        (
+            "A\n\n[^1]: note\n> Q\n\nC\n",
+            "A",
+            After,
+            "Q",
+            "> Q\n\nA\n\n[^1]: note\n\nC\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n\n   ~~~python\n   print(1)\n   ~~~\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\n   ~~~python\n   print(1)\n   ~~~\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n\n   ~~~python\n   print(1)\n   ~~~\n",
+            "print(1)",
+            Before,
+            "A",
+            "   ~~~python\n   print(1)\n   ~~~\n\nA\n\nB\n\n[r]: /u\n\n",
+        ),
+        (
+            "\u{feff}   ~~~python\n   print(1)\n   ~~~\n\nB\n\nC\n",
+            "print(1)",
+            After,
+            "B",
+            "\u{feff}B\n\n   ~~~python\n   print(1)\n   ~~~\n\nC\n",
+        ),
+        (
+            "  A\n\n   B\n\n  C\n",
+            "B",
+            Before,
+            "A",
+            "   B\n\n  A\n\n  C\n",
+        ),
+    ] {
+        for source_ending in ["\n", "\r\n"] {
+            let source = source.replace('\n', source_ending);
+            let document = Document::parse(source.clone()).unwrap();
+            let outcome = Patch {
+                base_revision: document.revision().clone(),
+                operations: vec![PatchOp::MoveBlock {
+                    source: ReplaceBlockTarget::try_from(&block_with(&document, moved)).unwrap(),
+                    destination: ReplaceBlockTarget::try_from(&block_with(&document, destination))
+                        .unwrap(),
+                    position,
+                }],
+            }
+            .apply(&document)
+            .unwrap_or_else(|error| panic!("{source:?}, {moved} to {destination}: {error}"));
+            assert_eq!(
+                outcome.document.source(),
+                expected.replace('\n', source_ending),
+                "{source:?}, {moved} to {destination}"
+            );
+        }
+    }
+}
+
+#[test]
 fn task_frontmatter_and_table_operations_use_semantic_targets() {
     let source = "---\na.b: old\n---\n\n# Work\n\n- [ ] task\n\n| Name | State |\n| --- | --- |\n| A | open |\n";
     let document = Document::parse_for_frontmatter_mutation(source).unwrap();
@@ -739,6 +952,79 @@ fn block_insertion_accepts_parser_excluded_boundary_whitespace() {
 }
 
 #[test]
+fn inserting_before_a_block_keeps_its_first_line_indented() {
+    for original in [
+        "  - [ ] one [go](\n    file.md)\n  - [ ] two\n",
+        "   ~~~python\n   print(1)\n   ~~~\n",
+    ] {
+        for ending in ["\n", "\r\n"] {
+            let body = original.replace('\n', ending);
+            for prefix in ["", "\u{feff}", "lead\n\n"] {
+                let prefix = prefix.replace('\n', ending);
+                let document = Document::parse(format!("{prefix}{body}")).unwrap();
+                let anchor = snapshots(&document, TargetKind::Block).pop().unwrap();
+                let mut targets = vec![BlockInsertionTarget::Before {
+                    anchor: ReplaceBlockTarget::try_from(&anchor).unwrap(),
+                }];
+                if !prefix.contains('\n') {
+                    targets.push(BlockInsertionTarget::DocumentEdge {
+                        edge: DocumentEdge::Start,
+                        revision: document.revision().clone(),
+                    });
+                }
+                for target in targets {
+                    let after = apply(
+                        &document,
+                        vec![PatchOp::InsertBlock {
+                            target,
+                            markdown: "start".into(),
+                        }],
+                    );
+                    assert_eq!(
+                        after.source(),
+                        format!("{prefix}start{ending}{ending}{body}")
+                    );
+                    let tasks = snapshots(&after, TargetKind::Task);
+                    if original.contains("[ ]") {
+                        assert_eq!(tasks.len(), 2);
+                        assert!(matches!(
+                            &tasks[1].address,
+                            TargetAddress::Task { path, .. } if path.as_slice() == [1]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn inserting_before_an_indented_block_still_conflicts_with_replacing_it() {
+    let document = Document::parse("  B\n").unwrap();
+    let anchor = ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap();
+    let patch = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![
+            PatchOp::InsertBlock {
+                target: BlockInsertionTarget::Before {
+                    anchor: anchor.clone(),
+                },
+                markdown: "A".into(),
+            },
+            PatchOp::ReplaceBlock {
+                target: anchor,
+                markdown: "C".into(),
+            },
+        ],
+    };
+    assert!(matches!(
+        patch.apply(&document),
+        Err(mdtools::core_error::CoreError::PatchInvariant(message))
+            if message.contains("overlap")
+    ));
+}
+
+#[test]
 fn block_insertion_after_and_unterminated_end_synthesizes_a_blank_boundary() {
     let mid = Document::parse("one\n\ntwo\n").unwrap();
     let one = ReplaceBlockTarget::try_from(&block_with(&mid, "one")).unwrap();
@@ -869,6 +1155,99 @@ fn block_replacement_rejects_multiple_body_blocks_with_operation_specific_error(
         Ok(_) => panic!("multiple-block replacement unexpectedly succeeded"),
     };
     assert!(error.to_string().contains("replace_block payload"));
+}
+
+#[test]
+fn a_block_fragment_cannot_hide_the_code_that_follows_it() {
+    for (payload, code) in [("- A", "[r]: /u"), ("A\n\n[^1]: note", "code")] {
+        for ending in ["\n", "\r\n"] {
+            let source = format!("B{ending}{ending}    {code}{ending}");
+            let document = Document::parse(&source).unwrap();
+            let first = ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap();
+            let last = ReplaceBlockTarget::try_from(&block_with(&document, code)).unwrap();
+            let operations = [
+                PatchOp::ReplaceBlock {
+                    target: first.clone(),
+                    markdown: payload.into(),
+                },
+                PatchOp::InsertBlock {
+                    target: BlockInsertionTarget::After { anchor: first },
+                    markdown: payload.into(),
+                },
+                PatchOp::InsertBlock {
+                    target: BlockInsertionTarget::Before {
+                        anchor: last.clone(),
+                    },
+                    markdown: payload.into(),
+                },
+            ];
+            for operation in operations {
+                let patch = Patch {
+                    base_revision: document.revision().clone(),
+                    operations: vec![operation],
+                };
+                assert!(
+                    matches!(
+                        patch.apply(&document),
+                        Err(mdtools::core_error::CoreError::PatchInvariant(message))
+                            if message.contains("source-block closure")
+                    ),
+                    "{patch:?}"
+                );
+                assert_eq!(document.source(), source);
+            }
+            let updated = apply(
+                &document,
+                vec![
+                    PatchOp::ReplaceBlock {
+                        target: ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap(),
+                        markdown: payload.into(),
+                    },
+                    PatchOp::ReplaceBlock {
+                        target: last,
+                        markdown: "C".into(),
+                    },
+                ],
+            );
+            assert_eq!(
+                updated.source(),
+                format!("{}{ending}{ending}C{ending}", payload.replace('\n', ending))
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unused_footnote_cannot_absorb_the_next_paragraph() {
+    for next in ["D", "Title\n===", "| h |\n| --- |\n| row |"] {
+        let document = Document::parse(format!("***\n{next}\n\n    code\n")).unwrap();
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&block_with(&document, "***")).unwrap(),
+                markdown: "A\n\n[^n]: note".into(),
+            }],
+        };
+        assert!(matches!(
+            patch.apply(&document),
+            Err(mdtools::core_error::CoreError::PatchInvariant(message))
+                if message.contains("source-block closure")
+        ));
+    }
+}
+
+#[test]
+fn a_replacement_can_remove_the_last_reference_to_a_footnote() {
+    let document = Document::parse("A[^n]\n\n[^n]: note\n\nB\n").unwrap();
+    let updated = apply(
+        &document,
+        vec![PatchOp::ReplaceBlock {
+            target: ReplaceBlockTarget::try_from(&block_with(&document, "A")).unwrap(),
+            markdown: "A".into(),
+        }],
+    );
+    assert_eq!(updated.source(), "A\n\n[^n]: note\n\nB\n");
+    assert_eq!(snapshots(&updated, TargetKind::Block).len(), 2);
 }
 
 #[test]

@@ -27,9 +27,9 @@ impl DocumentSource {
         // the worst-case line count representable by SourceSpan's u32 fields.
         validate_source_len(text.len())?;
 
+        let line_endings = checked_line_endings(&text)?;
         let lines = LineIndex::new(&text);
         let revision = DocumentRevision::for_source(&text);
-        let line_endings = detect_line_endings(&text);
         Ok(Self {
             text,
             lines,
@@ -217,16 +217,28 @@ pub(crate) fn byte_order_mark_len(source: &str) -> usize {
     }
 }
 
-fn detect_line_endings(source: &str) -> LineEndingStyle {
-    let has_crlf = source.contains("\r\n");
-    let has_bare_lf = source.bytes().enumerate().any(|(index, byte)| {
-        byte == b'\n' && (index == 0 || source.as_bytes()[index - 1] != b'\r')
-    });
-    match (has_crlf, has_bare_lf) {
-        (true, false) => LineEndingStyle::Crlf,
-        (false, true) | (false, false) => LineEndingStyle::Lf,
-        (true, true) => LineEndingStyle::Mixed,
+/// Comrak starts a line at a bare CR, but our byte index only advances at LF.
+/// Check the original bytes before parsing or normalizing a Markdown fragment.
+pub(crate) fn checked_line_endings(source: &str) -> Result<LineEndingStyle, CoreError> {
+    let mut crlf = 0;
+    for (at, _) in source.match_indices('\r') {
+        if source.as_bytes().get(at + 1) != Some(&b'\n') {
+            let before = &source[..at];
+            return Err(CoreError::InvalidSourcePosition {
+                line: before.matches('\n').count() + 1,
+                column: at - before.rfind('\n').map_or(0, |line_feed| line_feed + 1) + 1,
+                reason: "a carriage return must be followed by a line feed",
+            });
+        }
+        crlf += 1;
     }
+    Ok(if crlf == 0 {
+        LineEndingStyle::Lf
+    } else if source.matches('\n').count() > crlf {
+        LineEndingStyle::Mixed
+    } else {
+        LineEndingStyle::Crlf
+    })
 }
 
 fn validate_source_len(source_len: usize) -> Result<(), CoreError> {
