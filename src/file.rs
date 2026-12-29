@@ -131,6 +131,44 @@ pub fn load_for_frontmatter_read(path: &Path) -> Result<LoadedFile, PersistenceE
     Ok(LoadedFile { document, target })
 }
 
+/// Publish one observed snapshot without replacing any existing directory entry.
+pub fn save_snapshot(
+    path: &Path,
+    snapshot: &crate::target::TargetSnapshot,
+) -> Result<(), PersistenceError> {
+    let bytes = serde_json::to_vec(snapshot).map_err(std::io::Error::other)?;
+    publish_snapshot(path, |file, _temporary| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    })
+}
+
+fn publish_snapshot(
+    path: &Path,
+    stage: impl FnOnce(&mut std::fs::File, &Path) -> std::io::Result<()>,
+) -> Result<(), PersistenceError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let temporary = temporary_sibling_path(path);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let metadata = file.metadata()?;
+    let created = Some((metadata.dev(), metadata.ino()));
+    let result = (|| -> Result<(), PersistenceError> {
+        stage(&mut file, &temporary)?;
+        if entry_identity(&temporary) != created {
+            return Err(PersistenceError::TargetChanged);
+        }
+        // Linking is the publication point and refuses an existing destination.
+        std::fs::hard_link(&temporary, path)?;
+        Ok(())
+    })();
+    cleanup_owned_temporary(&temporary, created);
+    result
+}
+
 pub fn read_source(path: &Path) -> Result<(String, FileTarget), PersistenceError> {
     let target = std::fs::canonicalize(path)?;
     let mut options = std::fs::OpenOptions::new();
@@ -509,6 +547,40 @@ mod tests {
         assert!(atomic_replace(&target, &foreign, "new\n", None).is_err());
         assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "foreign\n");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old\n");
+    }
+
+    #[test]
+    fn snapshot_save_faults_preserve_foreign_files() {
+        let directory = unique_directory("snapshot-faults");
+        let target = directory.join("snapshot.json");
+        let error = publish_snapshot(&target, |file, _| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("injected staging failure"))
+        });
+        assert!(error.is_err());
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+
+        let error = publish_snapshot(&target, |file, temporary| {
+            file.write_all(b"complete")?;
+            let moved = directory.join("owned-moved");
+            std::fs::rename(temporary, moved)?;
+            std::fs::write(temporary, b"foreign")?;
+            Ok(())
+        });
+        assert!(matches!(error, Err(PersistenceError::TargetChanged)));
+        assert!(!target.exists());
+        let foreign = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap() != "owned-moved")
+            .unwrap();
+        assert_eq!(std::fs::read(foreign).unwrap(), b"foreign");
+
+        std::fs::write(&target, b"existing").unwrap();
+        let error = publish_snapshot(&target, |file, _| file.write_all(b"new"));
+        assert!(error.is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
     }
 
     #[cfg(unix)]

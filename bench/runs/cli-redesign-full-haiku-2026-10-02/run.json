@@ -1,0 +1,435 @@
+{
+  "date": "2026-10-02",
+  "controller_commit": "a48ca3cb32ddbd86464aaca386e40dcdf52abf49",
+  "controller_archive_sha256": "e1e44e991ec5ad97fd7d014fa7bb8864629b6f2efaf5af7fd47523651b6bff65",
+  "controller_archive_paths": [
+    "bench/harness.py",
+    "bench/command_policy.py",
+    "bench/claude_shell.py",
+    "bench/manifest.py",
+    "bench/neutral_scorer.py",
+    "bench/trial_records.py",
+    "bench/stats.py",
+    "bench/agg_util.py",
+    "bench/report.py",
+    "bench/prompt_comparison.py",
+    "bench/requirements.lock",
+    "bench/grammar",
+    "bench/tasks/tasks.json"
+  ],
+  "harness_sha256": "d3395cacb21bcb728fc950374d33ba595c7f58abe1c2b3d6f8a4e34cbdacb409",
+  "experiment_id": "d542acdfb83cf30a5d71ef87505722931aa8bbb63f9cab2efada0d7c512ff25d",
+  "canary_experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+  "pilot_experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+  "conditions": [
+    "no-md",
+    "original-md",
+    "current-compact"
+  ],
+  "condition_labels": {
+    "no-md": "Unix only",
+    "original-md": "Original md available",
+    "current-compact": "Redesigned md available"
+  },
+  "producer_identities": {
+    "original-md": {
+      "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+      "source_sha256": "e8c05d61faf9d31eb60216253b4dbe88c4be4c851331cc76aa209418d207187c",
+      "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b",
+      "schema_sha256": null
+    },
+    "current-compact": {
+      "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+      "source_sha256": "81102114d7497e76505fad12915db7e8c621873825b7b0f389a35a74f68fee2d",
+      "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6",
+      "schema_sha256": "ff5a7a35a8070d2560340385dedf4962f8cb768e683721ddb6150b52ee8e6a83"
+    }
+  },
+  "compact_source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+  "candidate_identity_note": "The existing configurable current-compact label selects producer 649c013 explicitly. It does not refer to the earlier five-command producer b8f691c. No producer or result was relabelled from an old run.",
+  "corpus_commit": "3d4cd8a2bdbe449acd60ad487e47d4e03802ebdb",
+  "corpus_objects": {
+    "bench/tasks": "7923b603b675db2173e2aa7804d8efbd2671366e",
+    "bench/inputs": "3dc49405a216f221d7fd59a5a3ea0f633be40392",
+    "bench/expected": "f12717b77c8a9f3213dd1749d870263a6baab7bd",
+    "bench/holdout": "70dc54a52160f257a966abf20f705f2ec5ee7041"
+  },
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "dependency_lock_sha256": "0480eb14e446d6962d1f2df7622685c183c9c3d785106cbb091b6de23dfccc64",
+  "task_ids": [
+    "T1",
+    "T2",
+    "T3",
+    "T4",
+    "T5",
+    "T6",
+    "T7",
+    "T8",
+    "T9",
+    "T10",
+    "T11",
+    "T12",
+    "T13",
+    "T14",
+    "T15",
+    "T16",
+    "T17",
+    "T18",
+    "T19",
+    "T20",
+    "T21",
+    "T22",
+    "T23",
+    "T24"
+  ],
+  "repetitions": 5,
+  "trials": 360,
+  "prerequisites": {
+    "canaries": 3,
+    "public_pilot": 9,
+    "all_passed": true
+  },
+  "model": "claude-haiku-4-5-20251001",
+  "effort": null,
+  "thinking_policy": "disabled",
+  "runner_version": "2.1.283",
+  "runner_sha256": "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e",
+  "guidance": "reference",
+  "guidance_note": "Unchanged producer-owned reference guidance. The redesign teaches primarily long options and retains its existing -i examples; this is not the mechanically normalized long-flags diagnostic condition.",
+  "tool_choice": "Free; all Unix alternatives and unused-md trials retained.",
+  "condition_order_seed": 1729,
+  "retries": 0,
+  "timeout_seconds": 180,
+  "max_turns": 30,
+  "cli_attempt_threshold_usd": 0.1,
+  "prefix": {
+    "task_ids": [
+      "T14",
+      "T23"
+    ],
+    "repetition": 0,
+    "trials": 6,
+    "included_in_core": true
+  },
+  "reported_api_equivalent_usd": {
+    "canaries": 0.0282116,
+    "public_pilot": 0.1266708,
+    "core": 8.3787786,
+    "this_study_including_prerequisites": 8.533661
+  },
+  "primary_contrast": "Redesigned md minus original md workflow success rate",
+  "secondary_contrasts": [
+    "Redesigned md minus Unix",
+    "Original md minus Unix"
+  ],
+  "bootstrap": {
+    "method": "Unchanged task-first, trial-second hierarchical bootstrap; repetitions resampled independently within each condition.",
+    "seed": 1729,
+    "reps": 10000,
+    "confidence": 0.95
+  },
+  "inference": "Redesigned md passed 93/120 versus original md 95/120 and Unix 83/120. Primary difference -1.7 percentage points, 95% interval -15.0 to +10.8. Observed success rates are close; equivalence, noninferiority and a general advantage over Unix are not established.",
+  "interaction_totals": {
+    "no-md": {
+      "bash_calls": 747,
+      "bash_error_results": 117,
+      "bash_calls_after_first_error": 397
+    },
+    "original-md": {
+      "bash_calls": 695,
+      "bash_error_results": 123,
+      "bash_calls_after_first_error": 343
+    },
+    "current-compact": {
+      "bash_calls": 766,
+      "bash_error_results": 145,
+      "bash_calls_after_first_error": 445
+    }
+  },
+  "per_task_successes": [
+    {
+      "task_id": "T1",
+      "successes": {
+        "no-md": 5,
+        "original-md": 3,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T2",
+      "successes": {
+        "no-md": 3,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T3",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T4",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T5",
+      "successes": {
+        "no-md": 5,
+        "original-md": 4,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T6",
+      "successes": {
+        "no-md": 3,
+        "original-md": 4,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T7",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T8",
+      "successes": {
+        "no-md": 1,
+        "original-md": 1,
+        "current-compact": 0
+      }
+    },
+    {
+      "task_id": "T9",
+      "successes": {
+        "no-md": 1,
+        "original-md": 5,
+        "current-compact": 1
+      }
+    },
+    {
+      "task_id": "T10",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T11",
+      "successes": {
+        "no-md": 0,
+        "original-md": 2,
+        "current-compact": 3
+      }
+    },
+    {
+      "task_id": "T12",
+      "successes": {
+        "no-md": 4,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T13",
+      "successes": {
+        "no-md": 4,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T14",
+      "successes": {
+        "no-md": 1,
+        "original-md": 0,
+        "current-compact": 0
+      }
+    },
+    {
+      "task_id": "T15",
+      "successes": {
+        "no-md": 4,
+        "original-md": 4,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T16",
+      "successes": {
+        "no-md": 5,
+        "original-md": 1,
+        "current-compact": 1
+      }
+    },
+    {
+      "task_id": "T17",
+      "successes": {
+        "no-md": 1,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T18",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T19",
+      "successes": {
+        "no-md": 3,
+        "original-md": 3,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T20",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    },
+    {
+      "task_id": "T21",
+      "successes": {
+        "no-md": 4,
+        "original-md": 5,
+        "current-compact": 4
+      }
+    },
+    {
+      "task_id": "T22",
+      "successes": {
+        "no-md": 2,
+        "original-md": 5,
+        "current-compact": 1
+      }
+    },
+    {
+      "task_id": "T23",
+      "successes": {
+        "no-md": 2,
+        "original-md": 3,
+        "current-compact": 3
+      }
+    },
+    {
+      "task_id": "T24",
+      "successes": {
+        "no-md": 5,
+        "original-md": 5,
+        "current-compact": 5
+      }
+    }
+  ],
+  "tool_measurement_definitions": {
+    "bash_calls": "Deduplicated observed Bash ToolCall events.",
+    "bash_error_results": "Deduplicated ToolResult events with is_error true; does not detect every failed subcommand.",
+    "bash_calls_after_first_error": "Subsequent Bash calls after the first observed error; includes ordinary later work, not a causal recovery measure."
+  },
+  "limit_stops": [
+    {
+      "task_id": "T9",
+      "condition": "no-md",
+      "repetition": 2,
+      "execution": {
+        "kind": "budget_exhausted",
+        "reason": "cost_limit"
+      },
+      "grade": {
+        "kind": "not_run",
+        "reason": "cost_limit"
+      },
+      "estimated_usd": 0.1050147
+    },
+    {
+      "task_id": "T16",
+      "condition": "current-compact",
+      "repetition": 4,
+      "execution": {
+        "kind": "budget_exhausted",
+        "reason": "turn_limit"
+      },
+      "grade": {
+        "kind": "not_run",
+        "reason": "turn_limit"
+      },
+      "estimated_usd": 0.087958
+    }
+  ],
+  "preflight": {
+    "product_or_harness_source_changes": false,
+    "rebuilt_candidate_matches_prior_flag_diagnostic_binary": true,
+    "targeted_tests_passed": 10,
+    "targeted_tests_seconds": 552.9,
+    "real_scripted_cli_edit_preview_and_commit_passed": true,
+    "real_scripted_cli_permission_and_budget_checks_passed": true,
+    "original_and_redesigned_containment_checks_passed": true,
+    "synthetic_full_grid_resume_and_report_passed": true,
+    "initial_test_setup_errors": "Three tests rejected an older cached fixture pin; the test environment was corrected, then all ten checks passed. No product or harness fix.",
+    "initial_export_packaging_error": "The initial source export omitted the task registry. The exact committed registry was included in both independent exports before public-task preparation. No provider attempt was launched by that failed preparation."
+  },
+  "matched_protocol": {
+    "all_24_task_input_answer_and_grader_identities_match_prior_full_run": true,
+    "all_48_unix_original_members_differ_only_in_harness_hash_after_ignoring_locators": true,
+    "all_72_members_share_task_grader_runtime_toolkit_and_limits_by_task": true,
+    "controls_collected_fresh": true
+  },
+  "verification": {
+    "complete_attempts": 372,
+    "zero_retries": true,
+    "independent_report_replay_identical": true,
+    "canonical_report_bytes_identical": true,
+    "all_trials_have_complete_usage": true,
+    "all_trials_have_expected_model": true,
+    "permission_faults": 0,
+    "infrastructure_faults": 0,
+    "closed_attempt_registries": 372,
+    "process_identities_checked": 3364,
+    "matching_process_survivors": 0,
+    "producer_pins_reverified_after_run": true
+  },
+  "limits": [
+    "This is the corrected, previously exposed 24-task corpus, not an unseen holdout or exact replication of the historical runtime.",
+    "The comparison applies to Haiku CLI workflows under this protocol, not other models, unseen tasks or Pi/native tools.",
+    "All failures, unused-md workflows and limit stops remain in the denominator. No tuning or retries occurred.",
+    "Total tokens include input, output, cache-read and cache-creation categories; their prices differ. Cache state was observed, not controlled.",
+    "Shared-success costs exclude failures and are descriptive conditional measurements, not substitutes for all-trial totals.",
+    "Observed aggregate similarity is not equivalence or noninferiority; no acceptable-loss margin was declared.",
+    "The earlier five-command comparison is context only, not pooled data or a fresh condition in this run.",
+    "No complete per-trial md-adoption or causal failure audit was performed for this full run.",
+    "API-equivalent usage is reported by the CLI, not a verified invoice. Per-attempt dollar limits are soft.",
+    "Raw transcripts remain private. This run performs no installation, release, push or merge and does not authorize additional trials."
+  ],
+  "artifacts": [
+    "report.json",
+    "measurements.json",
+    "prerequisites.json",
+    "run.json"
+  ],
+  "evaluation_backend": "claude_cli",
+  "configured_stop_allocations_usd": {
+    "canary": 0.3,
+    "public_pilot": 0.9,
+    "core": 98.8,
+    "total": 100
+  }
+}

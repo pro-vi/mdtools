@@ -129,6 +129,63 @@ fn grouped_frontmatter_receipts_preserve_interleaved_patch_order() {
 }
 
 #[test]
+fn toml_batch_updates_and_deletes_preserve_other_fields_and_body() {
+    let source = "+++\n# release configuration\ntitle = 'Notes'\n[release]\nchannel = \"beta\" # channel comment\nremove = true\nversion = '1.2.3' # retained\n+++\n\n# Body\n";
+    let document = Document::parse_for_frontmatter_mutation(source).unwrap();
+    let field = |key: &str| {
+        FrontmatterPatchTarget::try_from(
+            document
+                .resolve(&TargetAddress::FrontmatterField {
+                    path: vec!["release".into(), key.into()],
+                })
+                .unwrap()
+                .snapshot(),
+        )
+        .unwrap()
+    };
+    let patch = Patch {
+        base_revision: document.revision().clone(),
+        operations: vec![
+            PatchOp::SetFrontmatter {
+                target: field("channel"),
+                value: serde_json::json!("stable"),
+            },
+            PatchOp::DeleteFrontmatter {
+                target: field("remove"),
+            },
+            PatchOp::SetFrontmatter {
+                target: field("count"),
+                value: serde_json::json!(2),
+            },
+        ],
+    };
+    let outcome = patch.apply(&document).unwrap();
+    assert_eq!(
+        outcome.document.source(),
+        source
+            .replace("\"beta\"", "\"stable\"")
+            .replace("remove = true\n", "")
+            .replace("+++\n\n# Body", "count = 2\n+++\n\n# Body")
+    );
+    assert_eq!(
+        outcome
+            .receipts
+            .iter()
+            .map(|r| r.disposition())
+            .collect::<Vec<_>>(),
+        vec![
+            mdtools::MutationDisposition::Replaced,
+            mdtools::MutationDisposition::Deleted,
+            mdtools::MutationDisposition::Inserted
+        ]
+    );
+    assert_eq!(
+        patch.apply(&document).unwrap().document.source(),
+        outcome.document.source()
+    );
+}
+
+#[test]
 fn frontmatter_container_conflict_and_stale_guard_fail_before_output() {
     let document =
         Document::parse_for_frontmatter_mutation("---\na: scalar\n---\n\nbody\n").unwrap();

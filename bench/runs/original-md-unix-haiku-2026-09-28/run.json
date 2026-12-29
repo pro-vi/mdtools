@@ -1,0 +1,82 @@
+{
+  "experiment_id": "9821e9743cef24b0355ef4bbc3f071672b6478e8510cc1b744d05999639ad59d",
+  "controller_commit": "85f863bc7e8f4cd2b2019a6694c18853fae180db",
+  "harness_sha256": "f7982b62b3c6a5b3a881cd055fc0f3a370220beddbb532a1fc621c6e082b37a7",
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "dependency_lock_sha256": "0480eb14e446d6962d1f2df7622685c183c9c3d785106cbb091b6de23dfccc64",
+  "model": "claude-haiku-4-5-20251001",
+  "thinking_policy": "disabled",
+  "effort": null,
+  "runner_version": "Claude Code 2.1.283",
+  "runner_sha256": "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e",
+  "billing_route": "claude.ai Max subscription; reported API-equivalent cost, not an invoice",
+  "conditions": ["no-md", "original-md"],
+  "guidance": "reference",
+  "tool_choice": "free; original-md also has the same ordinary Unix toolkit",
+  "task_ids": ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", "T22", "T23", "T24"],
+  "repetitions": 5,
+  "trials": 240,
+  "retries": 0,
+  "timeout_seconds": 180,
+  "max_turns": 30,
+  "cli_attempt_threshold_usd": 0.1,
+  "condition_order_seed": 1729,
+  "bootstrap": {"method": "hierarchical_bootstrap_ci", "reps": 10000, "seed": 1729},
+  "original_producer": {
+    "package_version": "0.1.0",
+    "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+    "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b",
+    "provenance_limit": "Reconstructed from pinned source; the historical executable digest was not recorded."
+  },
+  "corpus_commit": "3d4cd8a2bdbe449acd60ad487e47d4e03802ebdb",
+  "corpus_objects": {
+    "bench/tasks": "7923b603b675db2173e2aa7804d8efbd2671366e",
+    "bench/inputs": "3dc49405a216f221d7fd59a5a3ea0f633be40392",
+    "bench/expected": "f12717b77c8a9f3213dd1749d870263a6baab7bd",
+    "bench/holdout": "70dc54a52160f257a966abf20f705f2ec5ee7041"
+  },
+  "canary_experiment_id": "8ea0d8dc30abc83f747fcba10f46d673e269a90ac6cd004d4ae6d9943e64ce73",
+  "pilot_experiment_id": "a5f57176049105bd6513c5bb53b45e73f5d26654eb9c07b4ee926b0cd3072cb0",
+  "verification": {
+    "core_study_complete": true,
+    "independent_report_replay_identical": true,
+    "all_trials_have_complete_usage": true,
+    "all_trials_have_expected_model": true,
+    "permission_faults": 0,
+    "infrastructure_faults": 0,
+    "registered_shell_and_parent_identities_checked": 2245,
+    "matching_process_survivors": 0,
+    "offline_tests_passed": 683,
+    "separate_local_cli_budget_stop_test_passed": true
+  },
+  "reported_api_equivalent_usd": {
+    "core": 5.7360996,
+    "canaries": 0.02223,
+    "public_pilot": 0.0776272,
+    "replacement_study_including_canaries_and_pilot": 5.8359568,
+    "interrupted_study_including_its_canaries_and_pilot": 0.70291,
+    "earlier_recorded_diagnostics": 0.651755,
+    "cumulative_recorded": 7.1906218
+  },
+  "interrupted_experiment": {
+    "experiment_id": "000c048e2ec56d1f9248e4ca4823d22ea93fc8aced1b930d8fe9b310982986c9",
+    "source_commit": "3d4cd8a2bdbe449acd60ad487e47d4e03802ebdb",
+    "core_attempts": 22,
+    "reason": "The controller rejected a valid CLI cost-stop receipt and treated threshold overshoot as a configuration fault.",
+    "records_rewritten": false,
+    "outcomes_pooled_with_replacement": false,
+    "costs_included_in_cumulative_total": true
+  },
+  "artifacts": {
+    "report.json": "Exact saved campaign report, independently regenerated from a separate export of the frozen controller source.",
+    "measurements.json": "Schedule-ordered projection of the 240 validated attempt results: outcomes, usage and artifact-manifest digests. Not a replacement for raw execution records."
+  },
+  "limits": [
+    "The success-rate difference is +11.7 percentage points, with a 95% bootstrap interval from -3.3 to +27.5 points; the observed gain is uncertain.",
+    "The same 24 input tasks were used with corrected, shared answer contracts and scoring; historical headline scores are not matched controls.",
+    "This is not an exact historical runtime replication or pristine holdout validation.",
+    "The new five-command interface was not tested in this comparison.",
+    "CLI dollar thresholds can overshoot within a trial. Reported API-equivalent values are not verified cash charges.",
+    "Raw transcripts and complete execution artifacts remain private; these files expose results and measurements without local paths or account identifiers."
+  ]
+}

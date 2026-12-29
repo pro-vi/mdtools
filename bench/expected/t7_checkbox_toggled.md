@@ -40,7 +40,6 @@ Shorthand: **ORACLE_BASE**. Every task must pass this before marking complete.
   - Remove `.collate('C')` from ordering columns
   - Add explicit test for sort ordering
 
-
 **Checkpoint:** ORACLE_BASE passes. Existing app works identically.
 **Gate:** /gate (lenses: /casting)
 

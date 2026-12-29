@@ -153,7 +153,7 @@
   },
   {
     "id": "T9",
-    "description": "Extract all pending GFM task items as a projected JSON array (loc, nearest_heading, summary_text) — ignore fake [ ] in code, tables, comments, and prose",
+    "description": "Extract all pending GFM task items as a projected JSON array (loc, nearest_heading, summary_text), in source order. loc is the one-based physical source line number of the task marker, encoded as a JSON integer; it is not a tool-specific locator. Ignore fake [ ] in code, tables, comments, and prose.",
     "provenance": "core",
     "input_files": ["bench/inputs/t9_rollout.md"],
     "expected_output": "bench/expected/t9_pending.json",
@@ -407,7 +407,7 @@
   },
   {
     "id": "T22",
-    "description": "List all standard inline markdown links as JSON. Ignore wiki links and image syntax; correctness is the ordered list of link kinds and destinations.",
+    "description": "List all standard inline markdown links as JSON. Ignore wiki links and image syntax; correctness is the ordered list of link kinds and destinations. Use the exact kind label 'Inline' for these standard inline links.",
     "provenance": "core",
     "input_files": ["bench/inputs/t22_links.md"],
     "expected_output": "bench/expected/t22_links.json",
@@ -452,10 +452,10 @@
     "expected_artifact": "file_contents",
     "difficulty": "intermediate",
     "scorer": {
-      "kind": "raw_bytes",
-      "normalize_line_endings": true,
-      "ignore_trailing_whitespace": true,
-      "compare_frontmatter_json": false,
+      "kind": "structural",
+      "normalize_line_endings": false,
+      "ignore_trailing_whitespace": false,
+      "compare_frontmatter_json": true,
       "compare_heading_tree": false,
       "compare_block_order": false,
       "compare_link_destinations": false,

@@ -85,6 +85,7 @@ impl From<CoreError> for CommandError {
             | CoreError::BlockIndexOutOfRange { .. }
             | CoreError::TaskNotFound { .. } => DiagnosticCode::NotFound,
             CoreError::DocumentRevisionMismatch { .. }
+            | CoreError::TargetReferenceMismatch
             | CoreError::TargetAuthorityMismatch { .. }
             | CoreError::FrontmatterFieldConflict { .. }
             | CoreError::DuplicateHeading { .. }

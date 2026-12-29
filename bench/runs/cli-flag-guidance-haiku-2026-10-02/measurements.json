@@ -1,0 +1,698 @@
+[
+  {
+    "task_id": "grammar-filters",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "invalid_submission:invalid_json"
+    },
+    "usage": {
+      "input_tokens": 22,
+      "output_tokens": 582,
+      "cache_read_tokens": 39498,
+      "cache_creation_tokens": 2901,
+      "estimated_usd": 0.012683800000000002,
+      "elapsed_seconds": 11.692945667,
+      "tool_output_bytes": 837,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "2d6b89f9d7e52272a22d3b856d055ebab872c6db1bcae1c518b78f7c16b9b5c8",
+    "bash_calls": 4,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-filters",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "json_mismatch"
+    },
+    "usage": {
+      "input_tokens": 24,
+      "output_tokens": 535,
+      "cache_read_tokens": 39506,
+      "cache_creation_tokens": 2855,
+      "estimated_usd": 0.012359600000000002,
+      "elapsed_seconds": 8.801599917,
+      "tool_output_bytes": 755,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "870f7911eebde699ff0e3bfe0e82949aeb74f9da09dd693c1d56d1aedce341d6",
+    "bash_calls": 4,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 2
+  },
+  {
+    "task_id": "grammar-section",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "stdout_match"
+    },
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 206,
+      "cache_read_tokens": 22155,
+      "cache_creation_tokens": 2142,
+      "estimated_usd": 0.0075415000000000005,
+      "elapsed_seconds": 4.2062040419999995,
+      "tool_output_bytes": 227,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "6792403e41dbe1f21e0d2d4806ae6d0145f215926ea06b8e91888d3809459a1f",
+    "bash_calls": 2,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-section",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "stdout_match"
+    },
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 192,
+      "cache_read_tokens": 22114,
+      "cache_creation_tokens": 2121,
+      "estimated_usd": 0.0074254,
+      "elapsed_seconds": 4.238197542000002,
+      "tool_output_bytes": 227,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "8a16d6e2fda7ac2ddc6255753fd4c77d9b79ce34ccf5e4d0b3125b73692bc3be",
+    "bash_calls": 2,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-checkbox",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 22,
+      "output_tokens": 478,
+      "cache_read_tokens": 39903,
+      "cache_creation_tokens": 3174,
+      "estimated_usd": 0.0127503,
+      "elapsed_seconds": 7.957091250000005,
+      "tool_output_bytes": 1918,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "c8f11b4c087da51e3a6a3c6b42c928ad9e9c139ca372b23637ccd81e7504fa48",
+    "bash_calls": 4,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-checkbox",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 22,
+      "output_tokens": 528,
+      "cache_read_tokens": 39650,
+      "cache_creation_tokens": 3012,
+      "estimated_usd": 0.012650999999999999,
+      "elapsed_seconds": 7.403401875,
+      "tool_output_bytes": 1359,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "1c2efb067dfcc74a1447cf85f9f49cf60812f72c1ac75d44415448b95f8c4cee",
+    "bash_calls": 4,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-replace",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 44,
+      "output_tokens": 857,
+      "cache_read_tokens": 76008,
+      "cache_creation_tokens": 3816,
+      "estimated_usd": 0.0195618,
+      "elapsed_seconds": 12.947198291,
+      "tool_output_bytes": 2113,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "0e30e31261a000efabba8d84b09299ff75ddc90b2f0e6d7456c6c90054b306ec",
+    "bash_calls": 8,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 4
+  },
+  {
+    "task_id": "grammar-replace",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 44,
+      "output_tokens": 830,
+      "cache_read_tokens": 75325,
+      "cache_creation_tokens": 3587,
+      "estimated_usd": 0.0189005,
+      "elapsed_seconds": 12.375464499999993,
+      "tool_output_bytes": 1205,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "b3acfeb16d8dab93a6488a3e6762552c104ba39fc388b9becb6abef8d234d5c6",
+    "bash_calls": 8,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 3
+  },
+  {
+    "task_id": "grammar-frontmatter",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "usage": {
+      "input_tokens": 17,
+      "output_tokens": 663,
+      "cache_read_tokens": 30672,
+      "cache_creation_tokens": 2954,
+      "estimated_usd": 0.0123072,
+      "elapsed_seconds": 11.343793040999998,
+      "tool_output_bytes": 623,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "153319d0b18caf0e993112c4ba94f50595fd2c22d55e66ddef6001e72fc430b4",
+    "bash_calls": 3,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-frontmatter",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "usage": {
+      "input_tokens": 29,
+      "output_tokens": 678,
+      "cache_read_tokens": 48683,
+      "cache_creation_tokens": 3181,
+      "estimated_usd": 0.014649300000000002,
+      "elapsed_seconds": 9.969895249999993,
+      "tool_output_bytes": 1014,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "de99a233bae5d11661fcfe39ea51f1c1e5646f01cb7e9c0e00f2ccd9b2e8277e",
+    "bash_calls": 5,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 3
+  },
+  {
+    "task_id": "grammar-table-row",
+    "condition": "short-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 51,
+      "output_tokens": 1065,
+      "cache_read_tokens": 87664,
+      "cache_creation_tokens": 4531,
+      "estimated_usd": 0.0232044,
+      "elapsed_seconds": 16.707134792000005,
+      "tool_output_bytes": 3351,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "7a2ecb7fcfd76ba0a1a4c06c2d7a20651474edb55e0c14f63c4b92064dcc6331",
+    "bash_calls": 9,
+    "bash_error_results": 2,
+    "bash_calls_after_first_error": 4
+  },
+  {
+    "task_id": "grammar-table-row",
+    "condition": "long-flags",
+    "repetition": 0,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 31,
+      "output_tokens": 785,
+      "cache_read_tokens": 49839,
+      "cache_creation_tokens": 3666,
+      "estimated_usd": 0.016271900000000002,
+      "elapsed_seconds": 12.573751832999989,
+      "tool_output_bytes": 2314,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "1a9bf76e9da756002a8d690d4013a0c1acafc0f590f0be271c5d25e6b448bbf5",
+    "bash_calls": 6,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 2
+  },
+  {
+    "task_id": "grammar-filters",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "usage": {
+      "input_tokens": 24,
+      "output_tokens": 543,
+      "cache_read_tokens": 39258,
+      "cache_creation_tokens": 2712,
+      "estimated_usd": 0.0120888,
+      "elapsed_seconds": 10.051048584,
+      "tool_output_bytes": 640,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "91a04bad4664b9a75fedc49b7ba855362834ab22f9d08f8c12c820bd34a2b30c",
+    "bash_calls": 4,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 1
+  },
+  {
+    "task_id": "grammar-filters",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "json_match"
+    },
+    "usage": {
+      "input_tokens": 22,
+      "output_tokens": 735,
+      "cache_read_tokens": 39622,
+      "cache_creation_tokens": 2990,
+      "estimated_usd": 0.013639199999999999,
+      "elapsed_seconds": 11.205557124999984,
+      "tool_output_bytes": 728,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "17fbde01d40df3c4ce3e6435978a06bdf4393d1a5a0204293a27c4a04b5cc2e6",
+    "bash_calls": 4,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-section",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "stdout_mismatch"
+    },
+    "usage": {
+      "input_tokens": 7,
+      "output_tokens": 144,
+      "cache_read_tokens": 14049,
+      "cache_creation_tokens": 1947,
+      "estimated_usd": 0.006025900000000001,
+      "elapsed_seconds": 3.2152773749999994,
+      "tool_output_bytes": 139,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "4de4c62f6b35ff152bc2af3eb218d604f059170c905430773e72f9e113192a7f",
+    "bash_calls": 1,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-section",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "fail",
+      "reason": "stdout_mismatch"
+    },
+    "usage": {
+      "input_tokens": 28,
+      "output_tokens": 365,
+      "cache_read_tokens": 38812,
+      "cache_creation_tokens": 2469,
+      "estimated_usd": 0.0106722,
+      "elapsed_seconds": 6.617240333000012,
+      "tool_output_bytes": 281,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "7c31ab2bfe4ac8b509bd80ee1b2993157455c625194457bbf15cdf8384d49f11",
+    "bash_calls": 4,
+    "bash_error_results": 3,
+    "bash_calls_after_first_error": 3
+  },
+  {
+    "task_id": "grammar-checkbox",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 22,
+      "output_tokens": 518,
+      "cache_read_tokens": 39604,
+      "cache_creation_tokens": 3013,
+      "estimated_usd": 0.012598400000000001,
+      "elapsed_seconds": 8.516632999999985,
+      "tool_output_bytes": 1359,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "4bbb228e41664f5559a072bef27063ee340f66edb58c545f5d3e5a4543cede2b",
+    "bash_calls": 4,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-checkbox",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 17,
+      "output_tokens": 434,
+      "cache_read_tokens": 30628,
+      "cache_creation_tokens": 2800,
+      "estimated_usd": 0.0108498,
+      "elapsed_seconds": 6.184810207999988,
+      "tool_output_bytes": 1196,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "9efc258870ca5fe9ca1a72613728e52a170fba4d1696dd167cf92b29c4db1b31",
+    "bash_calls": 3,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-replace",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 29,
+      "output_tokens": 647,
+      "cache_read_tokens": 47678,
+      "cache_creation_tokens": 3215,
+      "estimated_usd": 0.0144618,
+      "elapsed_seconds": 11.327417499999996,
+      "tool_output_bytes": 854,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "58767270f2858c34a37af01d5d5df2b1605b201eb54f10f2dce90e643fc25ea3",
+    "bash_calls": 5,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 2
+  },
+  {
+    "task_id": "grammar-replace",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 42,
+      "output_tokens": 894,
+      "cache_read_tokens": 75938,
+      "cache_creation_tokens": 3784,
+      "estimated_usd": 0.0196738,
+      "elapsed_seconds": 17.11381295800001,
+      "tool_output_bytes": 1876,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "dd9e8dfa5afb3ba256a7f27215b9048c3c0ad7afc72a71d66d0d850a5918d71c",
+    "bash_calls": 8,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-frontmatter",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "usage": {
+      "input_tokens": 46,
+      "output_tokens": 1117,
+      "cache_read_tokens": 77581,
+      "cache_creation_tokens": 4016,
+      "estimated_usd": 0.021421100000000002,
+      "elapsed_seconds": 18.155411749999985,
+      "tool_output_bytes": 1525,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "1f634970076dd55cf5756c65be53b376f8d0d1888b3a44b758fd29284cfcfbde",
+    "bash_calls": 8,
+    "bash_error_results": 2,
+    "bash_calls_after_first_error": 5
+  },
+  {
+    "task_id": "grammar-frontmatter",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "frontmatter_and_body_match"
+    },
+    "usage": {
+      "input_tokens": 17,
+      "output_tokens": 740,
+      "cache_read_tokens": 30749,
+      "cache_creation_tokens": 3050,
+      "estimated_usd": 0.012891900000000001,
+      "elapsed_seconds": 11.549621625000015,
+      "tool_output_bytes": 736,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "c70bfcff05e31c01b39b2b942aef4da95e59e1d2186aa0b325cf81eccc2c62e4",
+    "bash_calls": 3,
+    "bash_error_results": 0,
+    "bash_calls_after_first_error": 0
+  },
+  {
+    "task_id": "grammar-table-row",
+    "condition": "long-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 41,
+      "output_tokens": 844,
+      "cache_read_tokens": 67564,
+      "cache_creation_tokens": 3868,
+      "estimated_usd": 0.0187534,
+      "elapsed_seconds": 17.235991167000037,
+      "tool_output_bytes": 2315,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "c26b8ad89b55e96c7e7f5049c57ee969044697a77d9270de4d5d3538abf6e1e9",
+    "bash_calls": 7,
+    "bash_error_results": 2,
+    "bash_calls_after_first_error": 3
+  },
+  {
+    "task_id": "grammar-table-row",
+    "condition": "short-flags",
+    "repetition": 1,
+    "execution": {
+      "kind": "completed",
+      "reason": null
+    },
+    "grade": {
+      "kind": "pass",
+      "reason": "file_match"
+    },
+    "usage": {
+      "input_tokens": 44,
+      "output_tokens": 919,
+      "cache_read_tokens": 79661,
+      "cache_creation_tokens": 4747,
+      "estimated_usd": 0.022099099999999997,
+      "elapsed_seconds": 17.499689540999952,
+      "tool_output_bytes": 4988,
+      "source": "claude_terminal",
+      "completeness": "complete"
+    },
+    "evidence_complete": true,
+    "artifact_manifest_sha256": "8d06f92470d22a3c6db98d5de7d3bf399a17fa052b6b92b7b011fe8302c79a23",
+    "bash_calls": 8,
+    "bash_error_results": 1,
+    "bash_calls_after_first_error": 4
+  }
+]

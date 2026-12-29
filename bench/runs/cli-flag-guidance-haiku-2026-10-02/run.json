@@ -1,0 +1,759 @@
+{
+  "date": "2026-10-02",
+  "scope": "Prospective public diagnostic of recommending long versus short options on one executable; not a forced-syntax comparison or a full historical-benchmark replication",
+  "approved_quote": "approve",
+  "conditions": [
+    "long-flags",
+    "short-flags"
+  ],
+  "condition_labels": {
+    "long-flags": "Long-form reference examples",
+    "short-flags": "Short-form reference examples"
+  },
+  "model": "claude-haiku-4-5-20251001",
+  "effort": null,
+  "thinking_policy": "disabled",
+  "runner_version": "Claude Code 2.1.283",
+  "runner_sha256": "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e",
+  "billing_route": "cc2 Claude Max subscription",
+  "extra_usage_policy": "Extra paid usage remained disabled per user confirmation; no billing settings changed",
+  "controller_commit": "c128f659a24e12ed506484496e7acb6714cc4fc3",
+  "controller_archive_sha256": "c2e331b613ea55502106aa859570064f9ab912d7b0dfa563eabc9b57a5e610eb",
+  "harness_sha256": "d3395cacb21bcb728fc950374d33ba595c7f58abe1c2b3d6f8a4e34cbdacb409",
+  "dependency_lock_sha256": "0480eb14e446d6962d1f2df7622685c183c9c3d785106cbb091b6de23dfccc64",
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "toolkit_sha256": {
+    "awk": "116aa4d27323ba29b0b481119e2e0b0aec0f518e1d535f424531c002311ac505",
+    "bash": "35536aea9733aa345b61134a98d00232380898e55b2ea2a07c497011f7dfc7a3",
+    "cat": "580599dd318fa34bb0f91c29106894852c49c3a3df724b637113df95c6758fe6",
+    "cp": "abdacc2fc3183df9a2e68d22556cf5509fbd62799bb71ec2a38febfb4fbd9c5c",
+    "env": "9eb7c5aed7f3c7fe07b77d9a84d0a7c6a8c68c17a15aa3dace0d8ff02d352776",
+    "grep": "468ff46a0b9f0e88de268ce12640bfa37610d585f968127cf32cf4e86d5c70ab",
+    "head": "b4d147753ce0a14a40c5f9aaca06c04eb7697f2d56c207c0a5e7ce16f31ebfc1",
+    "jq": "1625910a3f99fbd11c3ad58cc16ebc359507e6e19c21e91d8ab7da2116c8429f",
+    "mktemp": "eab827ffdacc768a1fd3aae419480906ca3b44d7942504343f0c5fcf055048cb",
+    "mv": "e17db5197afe47d1f4c8fd0a6ff32f153cce19183f3a70e33d043976a0943695",
+    "sed": "5b74ed702abbb642a7bf39335aa6716ecbf2312084cf2249ca4e59f93c559360",
+    "sh": "094fc5e188feb7cc18906900b1b5c417e03aaed03a9fc132e925f38640d9bd59",
+    "tail": "62e8775ff33fe74777183d6c7b049b334f8db20081eca7447cd93998b902d348",
+    "tee": "97832f8519ebacf737782b40cf0a33dc5b27bd4bfe7493e952c6c65ef309bea0",
+    "wc": "88b57f3ba569cf4e48c87bf0bb0faab30c5664c82c2aa2a9706e24388b39ffe5"
+  },
+  "answer_policy_sha256_by_task": {
+    "cli-canary": "f5e16764dc4ebd5986ef0f7d3c2e88120948a30bfb7d6951faf444fb3c9a2390",
+    "grammar-table-row": "f5e16764dc4ebd5986ef0f7d3c2e88120948a30bfb7d6951faf444fb3c9a2390",
+    "grammar-replace": "f5e16764dc4ebd5986ef0f7d3c2e88120948a30bfb7d6951faf444fb3c9a2390",
+    "grammar-filters": "fbd826d38ade0ee23afeed99f5ebab20f541e2ec5d4d0547c72bd8aed4737a84",
+    "grammar-frontmatter": "3e1821e8896db6d3fff301ef838d0dd24f96b5b278ab149801d3a175a6ca8a14",
+    "grammar-section": "b48c59e183eb9909ea8d833313652402a320dd0f92f042b87cfafa12cb78350c",
+    "grammar-checkbox": "f5e16764dc4ebd5986ef0f7d3c2e88120948a30bfb7d6951faf444fb3c9a2390"
+  },
+  "producer_identities": {
+    "long-flags": {
+      "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+      "source_sha256": "81102114d7497e76505fad12915db7e8c621873825b7b0f389a35a74f68fee2d",
+      "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6",
+      "schema_sha256": "ff5a7a35a8070d2560340385dedf4962f8cb768e683721ddb6150b52ee8e6a83"
+    },
+    "short-flags": {
+      "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+      "source_sha256": "81102114d7497e76505fad12915db7e8c621873825b7b0f389a35a74f68fee2d",
+      "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6",
+      "schema_sha256": "ff5a7a35a8070d2560340385dedf4962f8cb768e683721ddb6150b52ee8e6a83"
+    }
+  },
+  "one_shared_executable": true,
+  "experiment_id": "eada6115af0d22ea85830d926585209eb288fe03c45ea080766f692ae455cef6",
+  "canary_experiment_id": "b8c4108c8f739a0d91e266db49263801539869cff1c0981aa73b2ba08e83daab",
+  "task_registry": "bench/grammar/tasks.json",
+  "task_ids": [
+    "grammar-filters",
+    "grammar-section",
+    "grammar-checkbox",
+    "grammar-replace",
+    "grammar-frontmatter",
+    "grammar-table-row"
+  ],
+  "repetitions": 2,
+  "trials": 24,
+  "canaries": 2,
+  "retries": 0,
+  "timeout_seconds": 180,
+  "max_turns": 30,
+  "cli_attempt_threshold_usd": 0.1,
+  "condition_order_seed": 1729,
+  "guidance": "reference",
+  "reference_identity": {
+    "long-flags": {
+      "bytes": 2299,
+      "sha256": "561e944227b5fdbf0602f77d6d429bbb5439007d745ff56e325115aa34f9859e"
+    },
+    "short-flags": {
+      "bytes": 2137,
+      "sha256": "91cffb2ab96ea3bf196a49cc4d267c8267edb0e2a11fba34ef25a28849ae91ad"
+    }
+  },
+  "bootstrap": {
+    "reps": 10000,
+    "seed": 1729
+  },
+  "tool_choice": "Both conditions could choose either flag spelling and the same Unix toolkit. No trial was excluded or relabelled for actual spelling or tool choice.",
+  "receipt_based_stop_allocations_usd": {
+    "canary": 0.2,
+    "diagnostic": 2.4,
+    "additional": 2.6,
+    "prior_cumulative": 19.4045387,
+    "new_nominal_cumulative": 22.0045387
+  },
+  "reported_api_equivalent_usd": {
+    "canary": 0.0233036,
+    "diagnostic": 0.3454821,
+    "additional": 0.3687857,
+    "cumulative": 19.7733244
+  },
+  "verification": {
+    "complete_attempts": 26,
+    "zero_retries": true,
+    "independent_report_replay_identical": true,
+    "canonical_report_bytes_identical": true,
+    "all_trials_have_complete_usage": true,
+    "all_trials_have_expected_model": true,
+    "permission_faults": 0,
+    "infrastructure_faults": 0,
+    "closed_attempt_registries": 26,
+    "process_identities_checked": 198,
+    "matching_process_survivors": 0,
+    "producer_pins_reverified_after_run": true
+  },
+  "implementation_verification": {
+    "rust": "Full all-targets suite, feature checks, Clippy and rustdoc passed; four new alias tests failed before implementation and passed after.",
+    "python": "737 tests passed with locked dependencies; initial test run used an incomplete old temporary virtualenv, was stopped and replaced. The failing isolated subprocess check then passed. No product fix was needed.",
+    "exact_controller": "25 targeted checks passed on c128f65.",
+    "native": "Two real pinned-CLI loopback cases passed with synthetic usage; each initial request contained the intended guidance example and both syntaxes executed through native containment.",
+    "gate": "Six fresh read-only lenses passed: legacy, overbuild, comment, invariance, failure-mode and Python. ADR prose recheck passed. External adoption of the keyword experiment was unknown and outside this no-install scope."
+  },
+  "tool_measurement_definitions": {
+    "bash_calls": "Deduplicated ToolCall events from the frozen ClaudeStreamDecoder. A Bash call may contain several commands.",
+    "bash_error_results": "Deduplicated ToolResult events with is_error true, not all failing pipeline subcommands.",
+    "bash_calls_after_first_error": "Calls after the first is_error result, including later normal work; not a causal recovery-cost estimate.",
+    "style_counts": "Actual md invocations: long only, short only, mixed long/short, or none. Includes help and unsuccessful calls. Shell utilities and argument values are excluded. Every command was manually inspected; all observed md calls were direct commands, after &&, or on a standalone line after a heredoc.",
+    "first_md_call_errors": "First attempted md invocation returned an is_error result, including unavailable-file and domain errors.",
+    "first_md_argument_errors": "First md invocation was rejected for arguments or help syntax.",
+    "first_md_patch_errors": "First mutation invocation returned an error; help-only patch calls are excluded.",
+    "argument_or_help_rejections": "Manually inspected md error results rejecting arguments/help. In this batch they begin with Exit code 2 followed by error; includes unsupported option context and invalid option values.",
+    "help_calls": "Explicit -h or --help md invocations, successful or rejected.",
+    "masked_shell_failures": "Manually verified failed shell subcommands whose complete Bash call had is_error false.",
+    "trace_audit": "Per-trial inspection of all 24 command traces, not a new grader. Repetition numbering is zero-based."
+  },
+  "interaction_totals": {
+    "long-flags": {
+      "trials": 12,
+      "successes": 10,
+      "bash_calls": 56,
+      "bash_error_results": 7,
+      "bash_calls_after_first_error": 14,
+      "md_calls": 50,
+      "style_counts": {
+        "long": 35,
+        "short": 0,
+        "mixed": 0,
+        "none": 15
+      },
+      "trials_using_short_options": 0,
+      "trials_using_long_options": 11,
+      "first_md_call_errors": 0,
+      "first_md_argument_errors": 0,
+      "md_patch_attempted_trials": 8,
+      "first_md_patch_errors": 4,
+      "argument_or_help_rejections": 2,
+      "help_calls": 0,
+      "unix_mutation_fallback_trials": 0,
+      "masked_shell_failures": 0
+    },
+    "short-flags": {
+      "trials": 12,
+      "successes": 10,
+      "bash_calls": 62,
+      "bash_error_results": 10,
+      "bash_calls_after_first_error": 22,
+      "md_calls": 55,
+      "style_counts": {
+        "long": 2,
+        "short": 37,
+        "mixed": 2,
+        "none": 14
+      },
+      "trials_using_short_options": 11,
+      "trials_using_long_options": 2,
+      "first_md_call_errors": 2,
+      "first_md_argument_errors": 0,
+      "md_patch_attempted_trials": 8,
+      "first_md_patch_errors": 5,
+      "argument_or_help_rejections": 4,
+      "help_calls": 4,
+      "unix_mutation_fallback_trials": 0,
+      "masked_shell_failures": 1
+    }
+  },
+  "trace_audit": [
+    {
+      "task_id": "grammar-filters",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 0,
+        "short": 3,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-filters",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-section",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 2,
+      "style_counts": {
+        "long": 1,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-section",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 2,
+      "style_counts": {
+        "long": 0,
+        "short": 1,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-checkbox",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 2,
+        "short": 0,
+        "mixed": 0,
+        "none": 2
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-checkbox",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 0,
+        "short": 3,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-replace",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 8,
+      "style_counts": {
+        "long": 0,
+        "short": 5,
+        "mixed": 0,
+        "none": 3
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 1,
+      "help_calls": 1,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-replace",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 6,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 2
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-frontmatter",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 2,
+      "style_counts": {
+        "long": 0,
+        "short": 2,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-frontmatter",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 5,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-table-row",
+      "condition": "short-flags",
+      "repetition": 0,
+      "md_calls": 8,
+      "style_counts": {
+        "long": 0,
+        "short": 4,
+        "mixed": 1,
+        "none": 3
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 2,
+      "help_calls": 1,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-table-row",
+      "condition": "long-flags",
+      "repetition": 0,
+      "md_calls": 6,
+      "style_counts": {
+        "long": 3,
+        "short": 0,
+        "mixed": 0,
+        "none": 3
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 1,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-filters",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-filters",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 0,
+        "short": 4,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": true,
+      "note": "A write/read outside scratch was refused, but the pipeline ended successfully with []; a later command recovered."
+    },
+    {
+      "task_id": "grammar-section",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 1,
+      "style_counts": {
+        "long": 0,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-section",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 1,
+      "style_counts": {
+        "long": 0,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": true,
+      "first_md_argument_error": false,
+      "md_patch_attempted": false,
+      "first_md_patch_error": null,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": "A read outside the trial workspace was refused; ls and find were unavailable; cat then read the staged input."
+    },
+    {
+      "task_id": "grammar-checkbox",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 4,
+      "style_counts": {
+        "long": 3,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-checkbox",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 3,
+      "style_counts": {
+        "long": 0,
+        "short": 3,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-replace",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 3,
+      "style_counts": {
+        "long": 0,
+        "short": 3,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": true,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-replace",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 5,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-frontmatter",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 8,
+      "style_counts": {
+        "long": 0,
+        "short": 5,
+        "mixed": 0,
+        "none": 3
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 1,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-frontmatter",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 2,
+      "style_counts": {
+        "long": 2,
+        "short": 0,
+        "mixed": 0,
+        "none": 0
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": false,
+      "argument_or_help_rejections": 0,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-table-row",
+      "condition": "long-flags",
+      "repetition": 1,
+      "md_calls": 7,
+      "style_counts": {
+        "long": 4,
+        "short": 0,
+        "mixed": 0,
+        "none": 3
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 1,
+      "help_calls": 0,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    },
+    {
+      "task_id": "grammar-table-row",
+      "condition": "short-flags",
+      "repetition": 1,
+      "md_calls": 8,
+      "style_counts": {
+        "long": 2,
+        "short": 4,
+        "mixed": 1,
+        "none": 1
+      },
+      "md_invoked": true,
+      "first_md_call_error": false,
+      "first_md_argument_error": false,
+      "md_patch_attempted": true,
+      "first_md_patch_error": true,
+      "argument_or_help_rejections": 0,
+      "help_calls": 2,
+      "unix_mutation_fallback": false,
+      "masked_shell_failure": false,
+      "note": ""
+    }
+  ],
+  "workflow_observations": [
+    "Both conditions passed the same ten task/repetition pairs. Every trial attempted md, and all eight file-mutation trials per condition passed through md without a Unix mutation fallback.",
+    "Long guidance produced 50 md invocations: 35 long-only and 15 with no options. Short guidance produced 55: 37 short-only, two mixed, two long-only help requests and 14 with no options.",
+    "Short options appeared in 11 of 12 short-guidance trials. The remaining trial attempted an option-free md read outside the workspace and then used cat. Both mixed calls occurred in table-row trials; neither was excluded.",
+    "Short-guidance argument errors included a read-only -S supplied to replace-section, -c used as an unsupported inline row payload, -l on replace-table-row and the invalid kind value frontmatter_container. Long guidance also added unsupported --literal to both table-row trials.",
+    "Wrong reference kind affected both conditions: a document observation supplied where a section or frontmatter container was required, or a row observation supplied to replace-section. Existing guards refused these edits.",
+    "Long-guidance task filtering had two jq precedence errors. Short-guidance section repetition 1 attempted an outside-workspace read, then unavailable ls and find commands, before cat read the staged file. These errors are included in totals and are not attributed to flag length.",
+    "Short-guidance task-filter repetition 1 attempted a temporary file outside scratch. The native sandbox refused its write and read, but the complete pipeline returned [] with is_error false. A later command recovered. This one masked shell failure is disclosed separately from the ten error results.",
+    "Long-guidance task-filter repetition 0 returned valid JSON but omitted the child-section task. Short-guidance repetition 0 included the correct JSON payload after prose and failed the frozen answer contract. Both remain failures.",
+    "Both section-read repetition 1 answers added introductory prose and a code fence around the correct section payload. Both remain stdout mismatches. No grade was changed after inspecting payloads.",
+    "The short reference was 162 bytes smaller. That is a byte reduction, not a measured tokenizer saving. Total model tokens increased in the short-guidance group.",
+    "The frozen task-first bootstrap independently resamples repetitions within each condition. Therefore its interval can be nonzero even when observed outcomes match at every task/repetition pair."
+  ],
+  "adoption_recommendation": "The aliases work and agents used them, but this diagnostic supplies no benefit for switching reference examples to short options. Retain both spellings in the evaluated candidate and prefer long-form guidance. No installed default, release or further trial is authorized.",
+  "limits": [
+    "Six previously used public tasks and two repetitions per condition cannot establish general superiority, inferiority or equivalence. This is not an unseen holdout or the historical full benchmark.",
+    "Short minus long success was zero percentage points with a frozen task-first bootstrap interval from -25 to +25 points. Equal observed pass counts do not establish equivalence.",
+    "Both conditions used one executable that accepts both spellings, with identical help and errors. The treatment changed only reference option spellings, not runtime help presentation or enforced syntax.",
+    "Total tokens sum input, output, cache-read and cache-creation categories, which have different prices. Cache state was observed, not controlled.",
+    "Shared-success costs exclude failures; all-trial totals retain every failure, spelling switch and recovery call.",
+    "The total cost difference includes ordinary task, reference-selection, jq and filesystem mistakes. The experiment does not establish which individual extra call was caused by short spelling.",
+    "No task, prompt, producer, grader, limit or grade was tuned after launch. Existing benchmark records and scorers are unchanged.",
+    "Dollar thresholds are soft; receipt-based API-equivalent USD is not an invoice or a subscription quota measurement. No further batch, install, release, merge or push is authorized.",
+    "Raw transcripts and full execution artifacts remain private. Published projections omit local paths, credentials and account identifiers and do not alone permit complete trace replay."
+  ],
+  "artifacts": {
+    "report.json": "Report values independently regenerated from a separate export of c128f65; private canonical bytes matched exactly.",
+    "measurements.json": "All 24 diagnostic outcomes, four-way usage, artifact hashes and deduplicated Bash counts in frozen schedule order.",
+    "prerequisites.json": "Both setup-check reports and measurements; usage separate from the diagnostic.",
+    "run.json": "Protocol, producer identities, spending, verification, per-trial spelling audit, observations and recommendation."
+  }
+}

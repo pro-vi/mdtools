@@ -1,0 +1,426 @@
+{
+  "canary_report": {
+    "authorization_evidence_is_launch_authority": false,
+    "backend": "claude_cli",
+    "cells": {
+      "keyword": {
+        "coverage": {
+          "budget": {
+            "conservative_exposure_usd": 0.017416,
+            "known_estimated_usd": 0.017416,
+            "unresolved_attempts": 0,
+            "unresolved_reservation_usd": 0
+          },
+          "cache_creation_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 7994,
+            "total": 7994
+          },
+          "cache_read_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 7810,
+            "total": 7810
+          },
+          "elapsed_seconds": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 3.243367041,
+            "total": 3.243367041
+          },
+          "estimated_usd": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 0.017416,
+            "total": 0.017416
+          },
+          "input_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 7,
+            "total": 7
+          },
+          "output_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 128,
+            "total": 128
+          },
+          "tool_output_bytes": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 31,
+            "total": 31
+          }
+        },
+        "dispositions": {
+          "succeeded": 1
+        },
+        "graded_trials": 1,
+        "pass_at_1_mean": 1,
+        "producer_identities": [
+          {
+            "binary_sha256": "00e9fcad6dfd91923e5b12b89d4e78ac1d1eb12f1e552fe58301b994f1cddf90",
+            "source_commit": "179bfd8753b2919e28379d81eba5a1661d185a49"
+          }
+        ],
+        "requested_trials": 1,
+        "semantic_pass_rate": 1,
+        "successes": 1,
+        "total_tokens": 15939
+      },
+      "redesigned": {
+        "coverage": {
+          "budget": {
+            "conservative_exposure_usd": 0.0058284,
+            "known_estimated_usd": 0.0058284,
+            "unresolved_attempts": 0,
+            "unresolved_reservation_usd": 0
+          },
+          "cache_creation_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 1891,
+            "total": 1891
+          },
+          "cache_read_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 13994,
+            "total": 13994
+          },
+          "elapsed_seconds": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 2.6221826669999997,
+            "total": 2.6221826669999997
+          },
+          "estimated_usd": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 0.0058284,
+            "total": 0.0058284
+          },
+          "input_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 7,
+            "total": 7
+          },
+          "output_tokens": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 128,
+            "total": 128
+          },
+          "tool_output_bytes": {
+            "attempts": 1,
+            "known_attempts": 1,
+            "known_total": 31,
+            "total": 31
+          }
+        },
+        "dispositions": {
+          "succeeded": 1
+        },
+        "graded_trials": 1,
+        "pass_at_1_mean": 1,
+        "producer_identities": [
+          {
+            "binary_sha256": "4fd0db63d2917c37940692225df9a1ef988c1d2a07df4be6a743c078493d7697",
+            "source_commit": "df2a14ec51e36b295c8fc600e6152724b0327061"
+          }
+        ],
+        "requested_trials": 1,
+        "semantic_pass_rate": 1,
+        "successes": 1,
+        "total_tokens": 16020
+      }
+    },
+    "comparative_performance_eligible": true,
+    "comparisons": [
+      {
+        "condition_a": "keyword",
+        "condition_b": "redesigned",
+        "successful_intersection_cost": {
+          "condition_a": "keyword",
+          "condition_b": "redesigned",
+          "delta": 0.0115876,
+          "measured_pairs": 1,
+          "measurement": "estimated_usd",
+          "median_a": 0.017416,
+          "median_b": 0.0058284,
+          "shared_successful_trials": 1
+        },
+        "successful_intersection_measurements": {
+          "cache_creation_tokens": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 6103,
+            "measured_pairs": 1,
+            "measurement": "cache_creation_tokens",
+            "median_a": 7994,
+            "median_b": 1891,
+            "shared_successful_trials": 1
+          },
+          "cache_read_tokens": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": -6184,
+            "measured_pairs": 1,
+            "measurement": "cache_read_tokens",
+            "median_a": 7810,
+            "median_b": 13994,
+            "shared_successful_trials": 1
+          },
+          "elapsed_seconds": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 0.6211843740000003,
+            "measured_pairs": 1,
+            "measurement": "elapsed_seconds",
+            "median_a": 3.243367041,
+            "median_b": 2.6221826669999997,
+            "shared_successful_trials": 1
+          },
+          "estimated_usd": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 0.0115876,
+            "measured_pairs": 1,
+            "measurement": "estimated_usd",
+            "median_a": 0.017416,
+            "median_b": 0.0058284,
+            "shared_successful_trials": 1
+          },
+          "input_tokens": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 0,
+            "measured_pairs": 1,
+            "measurement": "input_tokens",
+            "median_a": 7,
+            "median_b": 7,
+            "shared_successful_trials": 1
+          },
+          "output_tokens": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 0,
+            "measured_pairs": 1,
+            "measurement": "output_tokens",
+            "median_a": 128,
+            "median_b": 128,
+            "shared_successful_trials": 1
+          },
+          "tool_output_bytes": {
+            "condition_a": "keyword",
+            "condition_b": "redesigned",
+            "delta": 0,
+            "measured_pairs": 1,
+            "measurement": "tool_output_bytes",
+            "median_a": 31,
+            "median_b": 31,
+            "shared_successful_trials": 1
+          }
+        },
+        "workflow_success_difference": {
+          "estimate": 0,
+          "high": 0,
+          "low": 0,
+          "reps": 10000,
+          "seed": 1729
+        }
+      }
+    ],
+    "complete": true,
+    "core_study_complete": false,
+    "coverage": {
+      "budget": {
+        "conservative_exposure_usd": 0.0232444,
+        "known_estimated_usd": 0.0232444,
+        "unresolved_attempts": 0,
+        "unresolved_reservation_usd": 0
+      },
+      "cache_creation_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 9885,
+        "total": 9885
+      },
+      "cache_read_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 21804,
+        "total": 21804
+      },
+      "elapsed_seconds": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 5.865549708,
+        "total": 5.865549708
+      },
+      "estimated_usd": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 0.0232444,
+        "total": 0.0232444
+      },
+      "input_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 14,
+        "total": 14
+      },
+      "output_tokens": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 256,
+        "total": 256
+      },
+      "tool_output_bytes": {
+        "attempts": 2,
+        "known_attempts": 2,
+        "known_total": 62,
+        "total": 62
+      }
+    },
+    "effort": null,
+    "execution_counts": {
+      "completed": 2
+    },
+    "exit_code": 0,
+    "experiment_id": "8bd6c5cd78fa855c30fc30c93766b9f35615a477055adc111dad3fefc1444f0f",
+    "explicit_max_attempts": 2,
+    "failures": [],
+    "faults": [],
+    "grade_counts": {
+      "pass": 2
+    },
+    "limits": [
+      "Provider-reported estimated USD is not an invoice.",
+      "Synthetic reports do not establish live study or native containment evidence.",
+      "Successful-intersection costs exclude failed trials; total coverage retains every attempt."
+    ],
+    "live_phase": "canary",
+    "missing_or_unresolved_trials": [],
+    "record": "campaign_report",
+    "requested_model": "claude-haiku-4-5-20251001",
+    "schema": "mdtools.cli-eval/1",
+    "source_mismatches": {},
+    "submission_formats": {
+      "keyword": {
+        "file_contents": {
+          "pass": 1
+        }
+      },
+      "redesigned": {
+        "file_contents": {
+          "pass": 1
+        }
+      }
+    },
+    "thinking_policy": "disabled",
+    "trials": [
+      {
+        "disposition": {
+          "kind": "succeeded",
+          "next_ordinal": null,
+          "reason": "file_match",
+          "selected": {
+            "condition": "keyword",
+            "experiment_id": "8bd6c5cd78fa855c30fc30c93766b9f35615a477055adc111dad3fefc1444f0f",
+            "ordinal": 0,
+            "repetition": 0,
+            "task_id": "cli-canary"
+          }
+        },
+        "trial": [
+          "cli-canary",
+          "keyword",
+          0
+        ]
+      },
+      {
+        "disposition": {
+          "kind": "succeeded",
+          "next_ordinal": null,
+          "reason": "file_match",
+          "selected": {
+            "condition": "redesigned",
+            "experiment_id": "8bd6c5cd78fa855c30fc30c93766b9f35615a477055adc111dad3fefc1444f0f",
+            "ordinal": 0,
+            "repetition": 0,
+            "task_id": "cli-canary"
+          }
+        },
+        "trial": [
+          "cli-canary",
+          "redesigned",
+          0
+        ]
+      }
+    ]
+  },
+  "canary_measurements": [
+    {
+      "artifact_manifest_sha256": "8dd7ae75437306e9dade24ba44c2fe32ece2dc1f7ed4679f18ce7201f8e1c9eb",
+      "bash_calls": 1,
+      "bash_calls_after_first_error": 0,
+      "bash_error_results": 0,
+      "condition": "keyword",
+      "evidence_complete": true,
+      "execution": {
+        "kind": "completed",
+        "reason": null
+      },
+      "grade": {
+        "kind": "pass",
+        "reason": "file_match"
+      },
+      "repetition": 0,
+      "task_id": "cli-canary",
+      "usage": {
+        "cache_creation_tokens": 7994,
+        "cache_read_tokens": 7810,
+        "completeness": "complete",
+        "elapsed_seconds": 3.243367041,
+        "estimated_usd": 0.017416,
+        "input_tokens": 7,
+        "output_tokens": 128,
+        "source": "claude_terminal",
+        "tool_output_bytes": 31
+      }
+    },
+    {
+      "artifact_manifest_sha256": "70c065bed12e6df4182b2d18688241b8c4af56c35b05a2c2d18f0a188ce668d7",
+      "bash_calls": 1,
+      "bash_calls_after_first_error": 0,
+      "bash_error_results": 0,
+      "condition": "redesigned",
+      "evidence_complete": true,
+      "execution": {
+        "kind": "completed",
+        "reason": null
+      },
+      "grade": {
+        "kind": "pass",
+        "reason": "file_match"
+      },
+      "repetition": 0,
+      "task_id": "cli-canary",
+      "usage": {
+        "cache_creation_tokens": 1891,
+        "cache_read_tokens": 13994,
+        "completeness": "complete",
+        "elapsed_seconds": 2.6221826669999997,
+        "estimated_usd": 0.0058284,
+        "input_tokens": 7,
+        "output_tokens": 128,
+        "source": "claude_terminal",
+        "tool_output_bytes": 31
+      }
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+[
+  {
+    "id": "public-tasks",
+    "description": "Extract all pending GFM task items, including nested tasks, in physical source order. Return JSON objects with line (the one-based physical source line number), heading (the nearest heading's visible text, not the full ancestor path), and text (the task's own summary text). These are the fields compared for correctness. Ignore checked tasks and lookalikes in code or comments.",
+    "input_files": ["bench/redesign/inputs/tasks.md"],
+    "expected_output": "bench/redesign/expected/tasks.json",
+    "expected_artifact": "json_envelope",
+    "difficulty": "intermediate",
+    "scorer": {"kind":"structural","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":false,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false,"json_canonical":true,"json_required_keys":["line","heading","text"]}
+  },
+  {
+    "id": "public-links",
+    "description": "List standard Markdown links in source order, including inline links, reference links and autolinks. Return a JSON array of objects containing destination; destinations and their order are compared for correctness. Exclude images, code lookalikes and wiki links.",
+    "input_files": ["bench/redesign/inputs/links.md"],
+    "expected_output": "bench/redesign/expected/links.json",
+    "expected_artifact": "json_envelope",
+    "difficulty": "intermediate",
+    "scorer": {"kind":"structural","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":false,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false,"json_canonical":true,"json_required_keys":["destination"]}
+  },
+  {
+    "id": "public-frontmatter",
+    "description": "Read the YAML frontmatter as JSON with present (boolean), format (the lowercase string yaml), and value (the complete parsed payload). Preserve booleans, null, arrays and nested objects. Do not include the Markdown body.",
+    "input_files": ["bench/redesign/inputs/frontmatter.md"],
+    "expected_output": "bench/redesign/expected/frontmatter.json",
+    "expected_artifact": "json_envelope",
+    "difficulty": "basic",
+    "scorer": {"kind":"structural","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":false,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false,"json_canonical":true}
+  },
+  {
+    "id": "public-checkbox",
+    "description": "Mark only the pending task Archive signed bundle inside the Desktop section as done. Preserve every other byte, including the same text in the Server section and the fenced example.",
+    "input_files": ["bench/redesign/inputs/checkbox.md"],
+    "expected_output": "bench/redesign/expected/checkbox.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {"kind":"raw_bytes","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":false,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false}
+  },
+  {
+    "id": "public-section-replacement",
+    "description": "Replace the entire Build environment section, including its heading and the existing separator before Rollback, with the support file's exact bytes. Do not add a blank line after the supplied payload. Preserve the handbook title, Rollback section and all shell metacharacters literally.",
+    "input_files": ["bench/redesign/inputs/sections.md"],
+    "support_files": ["bench/redesign/inputs/replacement.md"],
+    "expected_output": "bench/redesign/expected/sections.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "intermediate",
+    "scorer": {"kind":"raw_bytes","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":false,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false}
+  },
+  {
+    "id": "public-toml-field",
+    "description": "Set the TOML frontmatter field publish.track to the string stable. Keep every other frontmatter value and the Markdown body unchanged. Correctness is the parsed TOML values and unchanged body; key order and frontmatter formatting are not graded.",
+    "input_files": ["bench/redesign/inputs/settings.md"],
+    "expected_output": "bench/redesign/expected/settings.md",
+    "expected_artifact": "file_contents",
+    "difficulty": "basic",
+    "scorer": {"kind":"structural","normalize_line_endings":false,"ignore_trailing_whitespace":false,"compare_frontmatter_json":true,"compare_heading_tree":false,"compare_block_order":false,"compare_link_destinations":false,"compare_block_text":false}
+  }
+]

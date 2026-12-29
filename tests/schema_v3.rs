@@ -12,7 +12,19 @@ fn protocol_schema_covers_every_authoritative_surface() {
         "target_query",
         "query_result",
         "target_snapshot",
+        "target_reference",
+        "task_data",
+        "link_data",
+        "outline_data",
+        "table_data",
+        "frontmatter_data",
+        "referenced_target_overview",
+        "referenced_query_overview",
+        "referenced_read",
         "target_read",
+        "target_overview",
+        "query_overview",
+        "frontmatter_field_value",
         "patch",
         "patch_receipt",
         "error_envelope",
@@ -58,14 +70,13 @@ fn protocol_schema_covers_every_authoritative_surface() {
 }
 
 #[test]
-fn five_command_metadata_is_unique_and_protocol_named() {
-    assert_eq!(
-        CLI_COMMANDS
-            .iter()
-            .map(|command| command.name)
-            .collect::<Vec<_>>(),
-        vec!["map", "read", "query", "patch", "schema"]
-    );
+fn command_metadata_is_unique_and_protocol_named() {
+    for command in CLI_COMMANDS {
+        assert!(!command.name.is_empty());
+        assert!(!command.summary.is_empty());
+        assert!(!command.input.is_empty());
+        assert!(!command.output.is_empty());
+    }
     let mut names = CLI_COMMANDS
         .iter()
         .map(|command| command.name)
@@ -73,6 +84,18 @@ fn five_command_metadata_is_unique_and_protocol_named() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), CLI_COMMANDS.len());
+
+    let read = CLI_COMMANDS
+        .iter()
+        .find(|command| command.name == "read")
+        .unwrap();
+    assert!(read.input.contains("whole document by default"));
+    assert!(read.input.contains("--section"));
+    let query = CLI_COMMANDS
+        .iter()
+        .find(|command| command.name == "query")
+        .unwrap();
+    assert!(query.input.contains("--kind"));
 }
 
 #[test]
@@ -89,6 +112,7 @@ fn patch_and_receipt_variants_appear_exactly_once() {
         "move_block",
         "replace_section",
         "insert_section",
+        "insert_section_sibling",
         "replace_preamble",
         "delete_section",
         "move_section",

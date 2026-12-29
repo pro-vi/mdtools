@@ -1,0 +1,110 @@
+{
+  "experiment_id": "c55afcdd89031e9048a8e40a9c9c1c7546b4a7fece4701b0675025e5e42543e5",
+  "controller_commit": "d43a9cf996280d3176565c8db6be897a3e5bf086",
+  "harness_sha256": "21cd7faced182737a961137a6f70c9fd46d92ddcc99458adc0f4714aa317f2dc",
+  "grader_sha256": "cb2fa7d8e3b41e03c274edbeac209cea2a932894da6babad799222a7becf6459",
+  "dependency_lock_sha256": "0480eb14e446d6962d1f2df7622685c183c9c3d785106cbb091b6de23dfccc64",
+  "model": "claude-haiku-4-5-20251001",
+  "thinking_policy": "disabled",
+  "effort": null,
+  "runner_version": "Claude Code 2.1.283",
+  "runner_sha256": "d8cb1e5c79684cc12a8bfc813e3a2073406921b6245744b3009be3ab5651d21e",
+  "billing_route": "cc2 claude.ai Max subscription; reported API-equivalent cost, not an invoice",
+  "extra_usage_policy": "Disabled per user confirmation; no account or billing settings changed.",
+  "conditions": ["no-md", "original-md", "current-compact"],
+  "guidance": "reference",
+  "tool_choice": "Free; both md-enabled conditions also have the same ordinary Unix toolkit. Unused-md trials remain included.",
+  "task_ids": ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "T11", "T12", "T13", "T14", "T15", "T16", "T17", "T18", "T19", "T20", "T21", "T22", "T23", "T24"],
+  "repetitions": 5,
+  "trials": 360,
+  "retries": 0,
+  "timeout_seconds": 180,
+  "max_turns": 30,
+  "cli_attempt_threshold_usd": 0.1,
+  "condition_order_seed": 1729,
+  "prefix": "T14 and T23, repetition zero, all three conditions: six trials included within the 360.",
+  "bootstrap": {"method": "hierarchical_bootstrap_ci", "reps": 10000, "seed": 1729},
+  "primary_contrast": "current-compact minus original-md workflow success rate",
+  "secondary_contrasts": ["current-compact minus no-md", "original-md minus no-md"],
+  "inference": "Primary interval entirely below zero supports a regression under this protocol. Both secondary intervals include zero and remain unresolved. No equivalence or noninferiority margin was defined.",
+  "original_producer": {
+    "package_version": "0.1.0",
+    "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+    "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b",
+    "commands": 18,
+    "provenance_limit": "Reconstructed from pinned source; the historical executable digest was not recorded."
+  },
+  "current_producer": {
+    "source_commit": "b8f691c99e5d291ee581a0762f68d4cfc236c8e3",
+    "binary_sha256": "b73ada211c94e17ed4242341238ff2a20d32d76d3ef40866f1e1b55d8d6466fc",
+    "schema_sha256": "48a8a2ccf7baca92f60a46cdce350f75ce4e24cf4e96ebaa49279e0513ee234e",
+    "commands": 5,
+    "snapshot_backed_edit_actions": true
+  },
+  "corpus_commit": "3d4cd8a2bdbe449acd60ad487e47d4e03802ebdb",
+  "corpus_objects": {
+    "bench/tasks": "7923b603b675db2173e2aa7804d8efbd2671366e",
+    "bench/inputs": "3dc49405a216f221d7fd59a5a3ea0f633be40392",
+    "bench/expected": "f12717b77c8a9f3213dd1749d870263a6baab7bd",
+    "bench/holdout": "70dc54a52160f257a966abf20f705f2ec5ee7041"
+  },
+  "canary_experiment_id": "ad7fc0a590aeab3654eea3f57bfa7c9f8919521d9c41a403cb27c11eb6177db0",
+  "pilot_experiment_id": "2f4b5257e2f2b93264ed89b4f0dd31fdc941b0ba3c4b31e60cbcf2f2727a95c6",
+  "prerequisites": {
+    "canary": {"attempts": 3, "successes": 3},
+    "public_pilot": {"attempts": 9, "successes": 8, "by_condition": {"no-md": 3, "original-md": 2, "current-compact": 3}, "task_failures_retained": 1}
+  },
+  "verification": {
+    "core_study_complete": true,
+    "exact_trial_grid": true,
+    "independent_report_replay_identical": true,
+    "private_replay_canonical_bytes_identical": true,
+    "all_trials_have_complete_usage": true,
+    "all_trials_have_expected_model": true,
+    "permission_faults": 0,
+    "infrastructure_faults": 0,
+    "closed_attempt_registries_including_prerequisites": 372,
+    "registered_shell_and_parent_identities_checked": 3996,
+    "matching_process_survivors": 0,
+    "offline_tests_passed": 688,
+    "separate_local_cli_snapshot_edit_tests_passed": 2,
+    "control_members_matching_prior_except_harness_hash": 48,
+    "candidate_members_with_explicit_source": 24,
+    "producer_pins_reverified_after_run": true
+  },
+  "limit_stops": {
+    "cost_limit": 7,
+    "turn_limit": 2,
+    "by_condition": {"no-md": 2, "original-md": 0, "current-compact": 7},
+    "counted_as_unsuccessful_workflows": true,
+    "semantic_grades_invented": false
+  },
+  "receipt_based_stop_allocations_usd": {"canary": 0.3, "public_pilot": 0.9, "core": 11.6, "total_additional": 12.8},
+  "reported_api_equivalent_usd": {
+    "core": 11.2291601,
+    "canaries": 0.0291001,
+    "public_pilot": 0.1707069,
+    "this_study_including_prerequisites": 11.4289671,
+    "prior_recorded": 7.1906218,
+    "cumulative_recorded": 18.6195889
+  },
+  "prior_baseline": {
+    "experiment_id": "9821e9743cef24b0355ef4bbc3f071672b6478e8510cc1b744d05999639ad59d",
+    "report": "../original-md-unix-haiku-2026-09-28/report.json",
+    "role": "Context only; no old outcomes pooled into this comparison."
+  },
+  "artifacts": {
+    "report.json": "Same values as the saved campaign report, independently regenerated from a separate export of the frozen controller source.",
+    "measurements.json": "Schedule-ordered projection of all 360 validated results: outcomes, four token categories, cost, elapsed time, tool-output bytes and artifact-manifest digests. Not a substitute for raw execution evidence."
+  },
+  "limits": [
+    "This compares the selected CLI workflows on the same 24 tasks with Haiku and reference guidance; it does not establish results for other models, tasks or Pi/native tools.",
+    "The prior corrected corpus and answer contracts are unchanged. Historical headline percentages and the earlier two-condition run are not matched controls for this campaign.",
+    "The corpus had prior exposure; this is not pristine holdout validation or exact historical runtime replication.",
+    "Total tokens include input, output, cache-read and cache-creation tokens; their prices differ. Cache state is observed, not controlled.",
+    "Shared-success cost comparisons exclude failures and are descriptive conditional measurements; all-trial totals retain every failure and limit stop.",
+    "CLI dollar thresholds can overshoot within a trial. All actual receipts are counted; API-equivalent values are not verified cash charges.",
+    "No prompt, grader, task, binary, model or limit tuning occurred after launch. No automatic default switch, release or merge follows these results.",
+    "Raw transcripts and complete execution artifacts remain private; public files contain no local paths, credentials or account identifiers."
+  ]
+}

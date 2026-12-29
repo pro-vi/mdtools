@@ -14,6 +14,105 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  cli-evaluation-offline:
+    name: cli-evaluation-offline (${{ matrix.part }})
+    # The producer builds run in a macOS sandbox. The Intel runner is too slow for the tests' own deadlines.
+    runs-on: macos-26
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: reports
+            tests: test_report_inputs
+          - part: campaigns
+            tests: test_campaign_config
+          - part: containment
+            tests: test_claude_containment test_prompt_comparison test_harness_refactor
+          - part: commands
+            tests: >-
+              test_command_policy test_prompt_neutrality test_harness_run_artifacts test_harness_task_split
+              test_native_runner test_harness_json test_neutral_scorer test_manifest test_trial_records
+              test_agg_util test_stats test_campaign_admission test_edit_actions_diagnostic
+    steps:
+      - name: Check out source and historical producer pins
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Use the command line tools and their Python 3.9
+        run: |
+          # The sandbox allows the selected developer folder, and a full Xcode reads files outside its own.
+          sudo xcode-select --switch /Library/Developer/CommandLineTools
+          # setup-python has Python 3.9 for Intel macOS only (checked 2026-12-25).
+          /Library/Developer/CommandLineTools/usr/bin/python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/python" -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 9))'
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust for explicit offline producer builds
+        run: |
+          rustup toolchain install stable
+          rustup default stable
+          # The runner's cargo is a Homebrew script that starts a program outside the sandbox's allowance.
+          dirname "$(rustup which cargo)" >> "$GITHUB_PATH"
+
+      - name: Download the crates of every locked version, because the sandboxed builds have no network
+        run: |
+          git log --format=%H -- Cargo.lock | while read -r commit; do
+            source="$(mktemp -d)"
+            git archive "$commit" | tar -x -C "$source"
+            cargo fetch --quiet --locked --manifest-path "$source/Cargo.toml"
+          done
+
+      - name: Install hash-locked Python dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r bench/requirements.lock
+
+      - name: Build the producers, each on one core
+        run: |
+          pins="$(mktemp -d)"
+          compact=b8f691c99e5d291ee581a0762f68d4cfc236c8e3
+          build='import shutil, sys
+          from pathlib import Path
+          from bench.command_policy import CliCondition, build_pinned_condition
+          condition, output, *source = sys.argv[1:]
+          build_pinned_condition(Path.cwd(), CliCondition(condition), Path(output), cargo=Path(shutil.which("cargo")),
+                                 compact_source_commit=source[0] if source else None)'
+          printf '%s\n' \
+            "legacy $pins/legacy" \
+            "current-compact $pins/current" \
+            "current-compact $pins/edit/current $compact" \
+            "original-md $pins/original" \
+            "redesigned $pins/redesigned" \
+            "long-flags $pins/long-flags" \
+            "keyword $pins/keyword" |
+            xargs -P "$(sysctl -n hw.ncpu)" -L 1 python -c "$build"
+          for name in U3 ORIGINAL REDESIGNED FLAG KEYWORD; do
+            echo "MDTOOLS_${name}_PIN_ROOT=$pins" >> "$GITHUB_ENV"
+          done
+          echo "MDTOOLS_EDIT_PIN_ROOT=$pins/edit" >> "$GITHUB_ENV"
+          echo "MDTOOLS_EDIT_SOURCE_COMMIT=$compact" >> "$GITHUB_ENV"
+
+      - name: Run portable synthetic evaluation closure
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+          TESTS: ${{ matrix.tests }}
+        run: |
+          python -m pytest -v --strict-markers --durations=15 $(printf 'bench/%s.py ' $TESTS)
+
+      - name: Show the log of a failed producer build
+        if: ${{ failure() }}
+        run: find "$TMPDIR" -name build.stderr -size +0 -print -exec tail -n 20 {} \;
+
+      - name: Run isolated default synthetic entry point
+        if: ${{ matrix.part == 'commands' }}
+        run: python -I bench/harness.py --offline-exercise
+
+      - name: Record offline evidence limits
+        if: ${{ always() }}
+        run: |
+          echo 'This job runs synthetic subprocesses and explicit producer builds. It has no model credentials, model calls, holdout-content reads, or raw-trace uploads. Checks that need a local Claude program are not part of it.' >> "$GITHUB_STEP_SUMMARY"
+
   quality:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -80,6 +179,7 @@ jobs:
         run: |
           target/release/md schema > schema.json
           jq -e '.schema_version == "mdtools.v3"' schema.json
-          jq -e '[.commands[].name] == ["map", "read", "query", "patch", "schema"]' schema.json
+          jq -e '(.commands | length) > 0 and ([.commands[].name] | length == (unique | length))' schema.json
+          cargo test --test architecture_residue binary_and_schema_expose_the_same_command_inventory
           jq -e '(.target_query.oneOf | map(select(.properties.type.const == "search")) | length) == 1' schema.json
           jq -e '.target_query.oneOf[] | select(.properties.type.const == "search") | (.required | index("max_results")) != null and .properties.max_results.minimum == 1' schema.json

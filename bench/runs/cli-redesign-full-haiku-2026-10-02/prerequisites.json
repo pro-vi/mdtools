@@ -1,0 +1,1817 @@
+{
+  "canary": {
+    "report": {
+      "schema": "mdtools.cli-eval/1",
+      "record": "campaign_report",
+      "experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+      "complete": true,
+      "exit_code": 0,
+      "comparative_performance_eligible": true,
+      "core_study_complete": false,
+      "faults": [],
+      "missing_or_unresolved_trials": [],
+      "cells": {
+        "no-md": {
+          "requested_trials": 1,
+          "successes": 1,
+          "dispositions": {
+            "succeeded": 1
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 1,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 7,
+              "total": 7
+            },
+            "output_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 127,
+              "total": 127
+            },
+            "cache_read_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 13567,
+              "total": 13567
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 1465,
+              "total": 1465
+            },
+            "estimated_usd": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 0.0049287,
+              "total": 0.0049287
+            },
+            "elapsed_seconds": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 3.082091833,
+              "total": 3.082091833
+            },
+            "tool_output_bytes": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 31,
+              "total": 31
+            },
+            "budget": {
+              "known_estimated_usd": 0.0049287,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.0049287
+            }
+          },
+          "total_tokens": 15166,
+          "producer_identities": [
+            {
+              "source_commit": null,
+              "binary_sha256": "f9655c4b19e505a14d4b7ba3de89548661a0e0da5d31266b575aa15fce4e8fd5"
+            }
+          ]
+        },
+        "original-md": {
+          "requested_trials": 1,
+          "successes": 1,
+          "dispositions": {
+            "succeeded": 1
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 1,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 7,
+              "total": 7
+            },
+            "output_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 131,
+              "total": 131
+            },
+            "cache_read_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 7825,
+              "total": 7825
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 8016,
+              "total": 8016
+            },
+            "estimated_usd": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 0.017476500000000002,
+              "total": 0.017476500000000002
+            },
+            "elapsed_seconds": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 4.215223083,
+              "total": 4.215223083
+            },
+            "tool_output_bytes": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 31,
+              "total": 31
+            },
+            "budget": {
+              "known_estimated_usd": 0.017476500000000002,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.017476500000000002
+            }
+          },
+          "total_tokens": 15979,
+          "producer_identities": [
+            {
+              "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+              "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b"
+            }
+          ]
+        },
+        "current-compact": {
+          "requested_trials": 1,
+          "successes": 1,
+          "dispositions": {
+            "succeeded": 1
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 1,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 7,
+              "total": 7
+            },
+            "output_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 127,
+              "total": 127
+            },
+            "cache_read_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 13984,
+              "total": 13984
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 1883,
+              "total": 1883
+            },
+            "estimated_usd": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 0.005806400000000001,
+              "total": 0.005806400000000001
+            },
+            "elapsed_seconds": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 2.9621942089999997,
+              "total": 2.9621942089999997
+            },
+            "tool_output_bytes": {
+              "known_attempts": 1,
+              "attempts": 1,
+              "known_total": 31,
+              "total": 31
+            },
+            "budget": {
+              "known_estimated_usd": 0.005806400000000001,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.005806400000000001
+            }
+          },
+          "total_tokens": 16001,
+          "producer_identities": [
+            {
+              "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+              "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+            }
+          ]
+        }
+      },
+      "execution_counts": {
+        "completed": 3
+      },
+      "grade_counts": {
+        "pass": 3
+      },
+      "coverage": {
+        "input_tokens": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 21,
+          "total": 21
+        },
+        "output_tokens": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 385,
+          "total": 385
+        },
+        "cache_read_tokens": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 35376,
+          "total": 35376
+        },
+        "cache_creation_tokens": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 11364,
+          "total": 11364
+        },
+        "estimated_usd": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 0.028211600000000003,
+          "total": 0.028211600000000003
+        },
+        "elapsed_seconds": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 10.259509125,
+          "total": 10.259509125
+        },
+        "tool_output_bytes": {
+          "known_attempts": 3,
+          "attempts": 3,
+          "known_total": 93,
+          "total": 93
+        },
+        "budget": {
+          "known_estimated_usd": 0.028211600000000003,
+          "unresolved_attempts": 0,
+          "unresolved_reservation_usd": 0,
+          "conservative_exposure_usd": 0.028211600000000003
+        }
+      },
+      "comparisons": [
+        {
+          "condition_a": "original-md",
+          "condition_b": "no-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "original-md",
+            "condition_b": "no-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 0.017476500000000002,
+            "median_b": 0.0049287,
+            "delta": 0.012547800000000001
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 7,
+              "median_b": 7,
+              "delta": 0
+            },
+            "output_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 131,
+              "median_b": 127,
+              "delta": 4
+            },
+            "cache_read_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 7825,
+              "median_b": 13567,
+              "delta": -5742
+            },
+            "cache_creation_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 8016,
+              "median_b": 1465,
+              "delta": 6551
+            },
+            "estimated_usd": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 0.017476500000000002,
+              "median_b": 0.0049287,
+              "delta": 0.012547800000000001
+            },
+            "elapsed_seconds": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 4.215223083,
+              "median_b": 3.082091833,
+              "delta": 1.13313125
+            },
+            "tool_output_bytes": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 31,
+              "median_b": 31,
+              "delta": 0
+            }
+          }
+        },
+        {
+          "condition_a": "current-compact",
+          "condition_b": "no-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "current-compact",
+            "condition_b": "no-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 0.005806400000000001,
+            "median_b": 0.0049287,
+            "delta": 0.0008777000000000004
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 7,
+              "median_b": 7,
+              "delta": 0
+            },
+            "output_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 127,
+              "median_b": 127,
+              "delta": 0
+            },
+            "cache_read_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 13984,
+              "median_b": 13567,
+              "delta": 417
+            },
+            "cache_creation_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 1883,
+              "median_b": 1465,
+              "delta": 418
+            },
+            "estimated_usd": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 0.005806400000000001,
+              "median_b": 0.0049287,
+              "delta": 0.0008777000000000004
+            },
+            "elapsed_seconds": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 2.9621942089999997,
+              "median_b": 3.082091833,
+              "delta": -0.11989762400000004
+            },
+            "tool_output_bytes": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 31,
+              "median_b": 31,
+              "delta": 0
+            }
+          }
+        },
+        {
+          "condition_a": "current-compact",
+          "condition_b": "original-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "current-compact",
+            "condition_b": "original-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 1,
+            "measured_pairs": 1,
+            "median_a": 0.005806400000000001,
+            "median_b": 0.017476500000000002,
+            "delta": -0.011670100000000003
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 7,
+              "median_b": 7,
+              "delta": 0
+            },
+            "output_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 127,
+              "median_b": 131,
+              "delta": -4
+            },
+            "cache_read_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 13984,
+              "median_b": 7825,
+              "delta": 6159
+            },
+            "cache_creation_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 1883,
+              "median_b": 8016,
+              "delta": -6133
+            },
+            "estimated_usd": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 0.005806400000000001,
+              "median_b": 0.017476500000000002,
+              "delta": -0.011670100000000003
+            },
+            "elapsed_seconds": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 2.9621942089999997,
+              "median_b": 4.215223083,
+              "delta": -1.253028874
+            },
+            "tool_output_bytes": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 1,
+              "measured_pairs": 1,
+              "median_a": 31,
+              "median_b": 31,
+              "delta": 0
+            }
+          }
+        }
+      ],
+      "failures": [],
+      "trials": [
+        {
+          "trial": [
+            "cli-canary",
+            "original-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+              "task_id": "cli-canary",
+              "condition": "original-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        },
+        {
+          "trial": [
+            "cli-canary",
+            "no-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+              "task_id": "cli-canary",
+              "condition": "no-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        },
+        {
+          "trial": [
+            "cli-canary",
+            "current-compact",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+              "task_id": "cli-canary",
+              "condition": "current-compact",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        }
+      ],
+      "limits": [
+        "Provider-reported estimated USD is not an invoice.",
+        "Synthetic reports do not establish live study or native containment evidence.",
+        "Successful-intersection costs exclude failed trials; total coverage retains every attempt."
+      ],
+      "backend": "claude_cli",
+      "requested_model": "claude-haiku-4-5-20251001",
+      "effort": null,
+      "thinking_policy": "disabled",
+      "live_phase": "canary",
+      "explicit_max_attempts": 3,
+      "authorization_evidence_is_launch_authority": false,
+      "source_mismatches": {},
+      "submission_formats": {
+        "no-md": {
+          "file_contents": {
+            "pass": 1
+          }
+        },
+        "original-md": {
+          "file_contents": {
+            "pass": 1
+          }
+        },
+        "current-compact": {
+          "file_contents": {
+            "pass": 1
+          }
+        }
+      }
+    },
+    "measurements": [
+      {
+        "task_id": "cli-canary",
+        "condition": "original-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 131,
+          "cache_read_tokens": 7825,
+          "cache_creation_tokens": 8016,
+          "estimated_usd": 0.017476500000000002,
+          "elapsed_seconds": 4.215223083,
+          "tool_output_bytes": 31,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "dc1a5b9ee160447231f97bc09256d051ee3b06139241d735cebcf8f9b52efd83",
+        "bash_calls": 1,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "cli-canary",
+        "condition": "no-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 127,
+          "cache_read_tokens": 13567,
+          "cache_creation_tokens": 1465,
+          "estimated_usd": 0.0049287,
+          "elapsed_seconds": 3.082091833,
+          "tool_output_bytes": 31,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "ff1f005f2b2fe4a9eaf6da4f20fee9ebdf6d832bd014c5934a1aefd0b6208739",
+        "bash_calls": 1,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "cli-canary",
+        "condition": "current-compact",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 127,
+          "cache_read_tokens": 13984,
+          "cache_creation_tokens": 1883,
+          "estimated_usd": 0.005806400000000001,
+          "elapsed_seconds": 2.9621942089999997,
+          "tool_output_bytes": 31,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "1cd0f924e396700fe9d93f05bb7066129bb7c0ac59ea04d90c827ab25a9c5fa1",
+        "bash_calls": 1,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      }
+    ]
+  },
+  "public_pilot": {
+    "report": {
+      "schema": "mdtools.cli-eval/1",
+      "record": "campaign_report",
+      "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+      "complete": true,
+      "exit_code": 0,
+      "comparative_performance_eligible": true,
+      "core_study_complete": false,
+      "faults": [],
+      "missing_or_unresolved_trials": [],
+      "cells": {
+        "no-md": {
+          "requested_trials": 3,
+          "successes": 3,
+          "dispositions": {
+            "succeeded": 3
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 3,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 75,
+              "total": 75
+            },
+            "output_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 1830,
+              "total": 1830
+            },
+            "cache_read_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 124204,
+              "total": 124204
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 7848,
+              "total": 7848
+            },
+            "estimated_usd": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 0.0373414,
+              "total": 0.0373414
+            },
+            "elapsed_seconds": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 25.93499624999999,
+              "total": 25.93499624999999
+            },
+            "tool_output_bytes": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 3755,
+              "total": 3755
+            },
+            "budget": {
+              "known_estimated_usd": 0.0373414,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.0373414
+            }
+          },
+          "total_tokens": 133957,
+          "producer_identities": [
+            {
+              "source_commit": null,
+              "binary_sha256": "f9655c4b19e505a14d4b7ba3de89548661a0e0da5d31266b575aa15fce4e8fd5"
+            }
+          ]
+        },
+        "original-md": {
+          "requested_trials": 3,
+          "successes": 3,
+          "dispositions": {
+            "succeeded": 3
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 3,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 68,
+              "total": 68
+            },
+            "output_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 1639,
+              "total": 1639
+            },
+            "cache_read_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 125156,
+              "total": 125156
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 12015,
+              "total": 12015
+            },
+            "estimated_usd": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 0.0448086,
+              "total": 0.0448086
+            },
+            "elapsed_seconds": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 29.32813795900001,
+              "total": 29.32813795900001
+            },
+            "tool_output_bytes": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 12770,
+              "total": 12770
+            },
+            "budget": {
+              "known_estimated_usd": 0.0448086,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.0448086
+            }
+          },
+          "total_tokens": 138878,
+          "producer_identities": [
+            {
+              "source_commit": "0a02ee23fa61ae503b5d858e7440f6c22bb7a196",
+              "binary_sha256": "0c7a87771af4874ec57650c3011b24396bb3851674104e6ba3428621c1c8c91b"
+            }
+          ]
+        },
+        "current-compact": {
+          "requested_trials": 3,
+          "successes": 3,
+          "dispositions": {
+            "succeeded": 3
+          },
+          "pass_at_1_mean": 1,
+          "graded_trials": 3,
+          "semantic_pass_rate": 1,
+          "coverage": {
+            "input_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 77,
+              "total": 77
+            },
+            "output_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 2116,
+              "total": 2116
+            },
+            "cache_read_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 133958,
+              "total": 133958
+            },
+            "cache_creation_tokens": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 10234,
+              "total": 10234
+            },
+            "estimated_usd": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 0.0445208,
+              "total": 0.0445208
+            },
+            "elapsed_seconds": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 30.996530499999995,
+              "total": 30.996530499999995
+            },
+            "tool_output_bytes": {
+              "known_attempts": 3,
+              "attempts": 3,
+              "known_total": 5841,
+              "total": 5841
+            },
+            "budget": {
+              "known_estimated_usd": 0.0445208,
+              "unresolved_attempts": 0,
+              "unresolved_reservation_usd": 0,
+              "conservative_exposure_usd": 0.0445208
+            }
+          },
+          "total_tokens": 146385,
+          "producer_identities": [
+            {
+              "source_commit": "649c0131765be00a08e9bd630dfb114785321285",
+              "binary_sha256": "7ea398264bcce81b19e70c3fdacc8b1c23ce2449a6dd6b66771936ee3df357b6"
+            }
+          ]
+        }
+      },
+      "execution_counts": {
+        "completed": 9
+      },
+      "grade_counts": {
+        "pass": 9
+      },
+      "coverage": {
+        "input_tokens": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 220,
+          "total": 220
+        },
+        "output_tokens": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 5585,
+          "total": 5585
+        },
+        "cache_read_tokens": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 383318,
+          "total": 383318
+        },
+        "cache_creation_tokens": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 30097,
+          "total": 30097
+        },
+        "estimated_usd": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 0.1266708,
+          "total": 0.1266708
+        },
+        "elapsed_seconds": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 86.25966470899999,
+          "total": 86.25966470899999
+        },
+        "tool_output_bytes": {
+          "known_attempts": 9,
+          "attempts": 9,
+          "known_total": 22366,
+          "total": 22366
+        },
+        "budget": {
+          "known_estimated_usd": 0.1266708,
+          "unresolved_attempts": 0,
+          "unresolved_reservation_usd": 0,
+          "conservative_exposure_usd": 0.1266708
+        }
+      },
+      "comparisons": [
+        {
+          "condition_a": "original-md",
+          "condition_b": "no-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "original-md",
+            "condition_b": "no-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 3,
+            "measured_pairs": 3,
+            "median_a": 0.0169652,
+            "median_b": 0.0112411,
+            "delta": 0.005724099999999999
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 27,
+              "median_b": 19,
+              "delta": 8
+            },
+            "output_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 677,
+              "median_b": 699,
+              "delta": -22
+            },
+            "cache_read_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 52898,
+              "median_b": 29443,
+              "delta": 23455
+            },
+            "cache_creation_tokens": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 3861,
+              "median_b": 2393,
+              "delta": 1468
+            },
+            "estimated_usd": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 0.0169652,
+              "median_b": 0.0112411,
+              "delta": 0.005724099999999999
+            },
+            "elapsed_seconds": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 11.255062875,
+              "median_b": 9.156878375,
+              "delta": 2.0981845000000003
+            },
+            "tool_output_bytes": {
+              "condition_a": "original-md",
+              "condition_b": "no-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 2389,
+              "median_b": 1140,
+              "delta": 1249
+            }
+          }
+        },
+        {
+          "condition_a": "current-compact",
+          "condition_b": "no-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "current-compact",
+            "condition_b": "no-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 3,
+            "measured_pairs": 3,
+            "median_a": 0.0119875,
+            "median_b": 0.0112411,
+            "delta": 0.0007463999999999995
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 17,
+              "median_b": 19,
+              "delta": -2
+            },
+            "output_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 390,
+              "median_b": 699,
+              "delta": -309
+            },
+            "cache_read_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 31505,
+              "median_b": 29443,
+              "delta": 2062
+            },
+            "cache_creation_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 3435,
+              "median_b": 2393,
+              "delta": 1042
+            },
+            "estimated_usd": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 0.0119875,
+              "median_b": 0.0112411,
+              "delta": 0.0007463999999999995
+            },
+            "elapsed_seconds": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 6.7284587500000015,
+              "median_b": 9.156878375,
+              "delta": -2.4284196249999983
+            },
+            "tool_output_bytes": {
+              "condition_a": "current-compact",
+              "condition_b": "no-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 2376,
+              "median_b": 1140,
+              "delta": 1236
+            }
+          }
+        },
+        {
+          "condition_a": "current-compact",
+          "condition_b": "original-md",
+          "workflow_success_difference": {
+            "estimate": 0,
+            "low": 0,
+            "high": 0,
+            "reps": 10000,
+            "seed": 1729
+          },
+          "successful_intersection_cost": {
+            "condition_a": "current-compact",
+            "condition_b": "original-md",
+            "measurement": "estimated_usd",
+            "shared_successful_trials": 3,
+            "measured_pairs": 3,
+            "median_a": 0.0119875,
+            "median_b": 0.0169652,
+            "delta": -0.0049777
+          },
+          "successful_intersection_measurements": {
+            "input_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "input_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 17,
+              "median_b": 27,
+              "delta": -10
+            },
+            "output_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "output_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 390,
+              "median_b": 677,
+              "delta": -287
+            },
+            "cache_read_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "cache_read_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 31505,
+              "median_b": 52898,
+              "delta": -21393
+            },
+            "cache_creation_tokens": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "cache_creation_tokens",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 3435,
+              "median_b": 3861,
+              "delta": -426
+            },
+            "estimated_usd": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "estimated_usd",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 0.0119875,
+              "median_b": 0.0169652,
+              "delta": -0.0049777
+            },
+            "elapsed_seconds": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "elapsed_seconds",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 6.7284587500000015,
+              "median_b": 11.255062875,
+              "delta": -4.526604124999999
+            },
+            "tool_output_bytes": {
+              "condition_a": "current-compact",
+              "condition_b": "original-md",
+              "measurement": "tool_output_bytes",
+              "shared_successful_trials": 3,
+              "measured_pairs": 3,
+              "median_a": 2376,
+              "median_b": 2389,
+              "delta": -13
+            }
+          }
+        }
+      ],
+      "failures": [],
+      "trials": [
+        {
+          "trial": [
+            "T1",
+            "original-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T1",
+              "condition": "original-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "json_match"
+          }
+        },
+        {
+          "trial": [
+            "T1",
+            "no-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T1",
+              "condition": "no-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "json_match"
+          }
+        },
+        {
+          "trial": [
+            "T1",
+            "current-compact",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T1",
+              "condition": "current-compact",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "json_match"
+          }
+        },
+        {
+          "trial": [
+            "T2",
+            "no-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T2",
+              "condition": "no-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "declared_dimensions_match"
+          }
+        },
+        {
+          "trial": [
+            "T2",
+            "current-compact",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T2",
+              "condition": "current-compact",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "declared_dimensions_match"
+          }
+        },
+        {
+          "trial": [
+            "T2",
+            "original-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T2",
+              "condition": "original-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "declared_dimensions_match"
+          }
+        },
+        {
+          "trial": [
+            "T10",
+            "original-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T10",
+              "condition": "original-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        },
+        {
+          "trial": [
+            "T10",
+            "current-compact",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T10",
+              "condition": "current-compact",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        },
+        {
+          "trial": [
+            "T10",
+            "no-md",
+            0
+          ],
+          "disposition": {
+            "kind": "succeeded",
+            "selected": {
+              "experiment_id": "b77c6432d6c03c4a9a1edf4a5b77c9006b5ec2fd679376a8cd61c3f924000d48",
+              "task_id": "T10",
+              "condition": "no-md",
+              "repetition": 0,
+              "ordinal": 0
+            },
+            "next_ordinal": null,
+            "reason": "file_match"
+          }
+        }
+      ],
+      "limits": [
+        "Provider-reported estimated USD is not an invoice.",
+        "Synthetic reports do not establish live study or native containment evidence.",
+        "Successful-intersection costs exclude failed trials; total coverage retains every attempt."
+      ],
+      "backend": "claude_cli",
+      "requested_model": "claude-haiku-4-5-20251001",
+      "effort": null,
+      "thinking_policy": "disabled",
+      "live_phase": "public_pilot",
+      "explicit_max_attempts": 9,
+      "authorization_evidence_is_launch_authority": false,
+      "prerequisite_evidence": {
+        "experiment_id": "a430716793ec8ef940b76af0e504e8a8606198618f8f505ed4c86377a862b21f",
+        "coverage": {
+          "input_tokens": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 21,
+            "total": 21
+          },
+          "output_tokens": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 385,
+            "total": 385
+          },
+          "cache_read_tokens": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 35376,
+            "total": 35376
+          },
+          "cache_creation_tokens": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 11364,
+            "total": 11364
+          },
+          "estimated_usd": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 0.028211600000000003,
+            "total": 0.028211600000000003
+          },
+          "elapsed_seconds": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 10.259509125,
+            "total": 10.259509125
+          },
+          "tool_output_bytes": {
+            "known_attempts": 3,
+            "attempts": 3,
+            "known_total": 93,
+            "total": 93
+          },
+          "budget": {
+            "known_estimated_usd": 0.028211600000000003,
+            "unresolved_attempts": 0,
+            "unresolved_reservation_usd": 0,
+            "conservative_exposure_usd": 0.028211600000000003
+          }
+        },
+        "budget_pooled_with_current_campaign": false
+      },
+      "source_mismatches": {},
+      "submission_formats": {
+        "no-md": {
+          "file_contents": {
+            "pass": 2
+          },
+          "json_envelope": {
+            "fenced:pass": 1
+          }
+        },
+        "original-md": {
+          "file_contents": {
+            "pass": 2
+          },
+          "json_envelope": {
+            "fenced:pass": 1
+          }
+        },
+        "current-compact": {
+          "json_envelope": {
+            "fenced:pass": 1
+          },
+          "file_contents": {
+            "pass": 2
+          }
+        }
+      }
+    },
+    "measurements": [
+      {
+        "task_id": "T1",
+        "condition": "original-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "json_match"
+        },
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 246,
+          "cache_read_tokens": 14016,
+          "cache_creation_tokens": 2684,
+          "estimated_usd": 0.0080066,
+          "elapsed_seconds": 3.3850581250000005,
+          "tool_output_bytes": 2195,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "d2d0a7b533dca905903f57c87518de441a7e37bf90a1978434e1a24f388b0fc5",
+        "bash_calls": 1,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "T1",
+        "condition": "no-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "json_match"
+        },
+        "usage": {
+          "input_tokens": 19,
+          "output_tokens": 699,
+          "cache_read_tokens": 29411,
+          "cache_creation_tokens": 2393,
+          "estimated_usd": 0.0112411,
+          "elapsed_seconds": 9.156878375,
+          "tool_output_bytes": 1140,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "e3395e0b2f1db683409dfead08e04e0a30a4d66a32195496cc5542c70029c840",
+        "bash_calls": 3,
+        "bash_error_results": 1,
+        "bash_calls_after_first_error": 1
+      },
+      {
+        "task_id": "T1",
+        "condition": "current-compact",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "json_match"
+        },
+        "usage": {
+          "input_tokens": 7,
+          "output_tokens": 241,
+          "cache_read_tokens": 14025,
+          "cache_creation_tokens": 2026,
+          "estimated_usd": 0.0066665000000000006,
+          "elapsed_seconds": 3.3222197079999987,
+          "tool_output_bytes": 460,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "2e85e9abd6abf43207864c0e06e5ddbc03c96a75b25c647510c916df925813ef",
+        "bash_calls": 1,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "T2",
+        "condition": "no-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "declared_dimensions_match"
+        },
+        "usage": {
+          "input_tokens": 17,
+          "output_tokens": 367,
+          "cache_read_tokens": 29443,
+          "cache_creation_tokens": 2242,
+          "estimated_usd": 0.0092803,
+          "elapsed_seconds": 6.0817743329999985,
+          "tool_output_bytes": 413,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "e93a11da1ed2ad88a52ceb08a53b2bd6efb02a85bfb43de966bdd3b790b83f55",
+        "bash_calls": 3,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "T2",
+        "condition": "current-compact",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "declared_dimensions_match"
+        },
+        "usage": {
+          "input_tokens": 53,
+          "output_tokens": 1485,
+          "cache_read_tokens": 88428,
+          "cache_creation_tokens": 4773,
+          "estimated_usd": 0.0258668,
+          "elapsed_seconds": 20.945852041999995,
+          "tool_output_bytes": 2376,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "49019169bdcaaac8e5e8f4b3cc81c11db06ec6ae9a7d4219561b9f9fa2c2f09c",
+        "bash_calls": 9,
+        "bash_error_results": 3,
+        "bash_calls_after_first_error": 6
+      },
+      {
+        "task_id": "T2",
+        "condition": "original-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "declared_dimensions_match"
+        },
+        "usage": {
+          "input_tokens": 34,
+          "output_tokens": 677,
+          "cache_read_tokens": 58242,
+          "cache_creation_tokens": 3861,
+          "estimated_usd": 0.0169652,
+          "elapsed_seconds": 11.255062875,
+          "tool_output_bytes": 2389,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "234ff1eca3c7b82e0dc255af2dcc3751fb57b41c413b6527d660f67d935e3aca",
+        "bash_calls": 6,
+        "bash_error_results": 1,
+        "bash_calls_after_first_error": 4
+      },
+      {
+        "task_id": "T10",
+        "condition": "original-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 27,
+          "output_tokens": 716,
+          "cache_read_tokens": 52898,
+          "cache_creation_tokens": 5470,
+          "estimated_usd": 0.0198368,
+          "elapsed_seconds": 14.68801695900001,
+          "tool_output_bytes": 8186,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "ec3b34b0a60a5fa2cd0c27564f2768178819bf5b544acb11f290e3b4f386034b",
+        "bash_calls": 5,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "T10",
+        "condition": "current-compact",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 17,
+          "output_tokens": 390,
+          "cache_read_tokens": 31505,
+          "cache_creation_tokens": 3435,
+          "estimated_usd": 0.0119875,
+          "elapsed_seconds": 6.7284587500000015,
+          "tool_output_bytes": 3005,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "c8309796ce0e4e93fdc39a126a69b7f5a6115e8b449e3c9557d241bb9d3cb689",
+        "bash_calls": 3,
+        "bash_error_results": 0,
+        "bash_calls_after_first_error": 0
+      },
+      {
+        "task_id": "T10",
+        "condition": "no-md",
+        "repetition": 0,
+        "execution": {
+          "kind": "completed",
+          "reason": null
+        },
+        "grade": {
+          "kind": "pass",
+          "reason": "file_match"
+        },
+        "usage": {
+          "input_tokens": 39,
+          "output_tokens": 764,
+          "cache_read_tokens": 65350,
+          "cache_creation_tokens": 3213,
+          "estimated_usd": 0.01682,
+          "elapsed_seconds": 10.696343541999994,
+          "tool_output_bytes": 2202,
+          "source": "claude_terminal",
+          "completeness": "complete"
+        },
+        "evidence_complete": true,
+        "artifact_manifest_sha256": "5c8c1f89bb215a60255437057af3343fc8ee272c0e5096214ae9a83f221e518a",
+        "bash_calls": 7,
+        "bash_error_results": 1,
+        "bash_calls_after_first_error": 5
+      }
+    ]
+  }
+}
