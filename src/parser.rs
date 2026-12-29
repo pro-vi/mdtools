@@ -8,7 +8,7 @@ use comrak::{
     nodes::{AstNode, NodeValue, Sourcepos},
     parse_document, Arena, Options,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn source_position_error(line: usize, column: usize, reason: &'static str) -> CoreError {
     CoreError::InvalidSourcePosition {
@@ -162,20 +162,76 @@ fn line_text_start(line_index: &LineIndex, source: &str, line: usize) -> Option<
 
 fn parse_source<'a>(arena: &'a Arena<'a>, source: &str, opts: &Options) -> &'a AstNode<'a> {
     let root = parse_document(arena, source, opts);
-    remove_unrendered_footnotes(root);
+    // Every footnote definition is written with these two characters.
+    if source.contains("[^") {
+        mark_tasks_behind_footnotes(arena, source, opts, root);
+        remove_unrendered_footnotes(root);
+    }
     root
 }
 
+fn is_footnote_definition(node: &AstNode<'_>) -> bool {
+    matches!(node.data.borrow().value, NodeValue::FootnoteDefinition(_))
+}
+
+/// Comrak looks for a task marker only in the first child of a list item, after
+/// it has moved footnote definitions away. A definition that stays in front of
+/// the marker hides it, although the page shows a checkbox. Such an item takes
+/// its marker and first paragraph from a parse that does move definitions.
+fn mark_tasks_behind_footnotes<'a>(
+    arena: &'a Arena<'a>,
+    source: &str,
+    opts: &Options,
+    root: &'a AstNode<'a>,
+) {
+    let candidates: Vec<_> = root
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::Item(_)))
+        .filter(|item| item.first_child().is_some_and(is_footnote_definition))
+        .filter_map(|item| {
+            let first = item
+                .children()
+                .find(|child| !is_footnote_definition(child))?;
+            matches!(first.data.borrow().value, NodeValue::Paragraph).then_some((item, first))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut moving = opts.clone();
+    moving.parse.leave_footnote_definitions = false;
+    let start_of = |node: &AstNode<'a>| node.data.borrow().sourcepos.start;
+    let tasks: BTreeMap<_, _> = parse_document(arena, source, &moving)
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::TaskItem(_)))
+        .map(|task| (start_of(task), task))
+        .collect();
+    for (item, paragraph) in candidates {
+        let Some(task) = tasks.get(&start_of(item)) else {
+            continue;
+        };
+        item.data.borrow_mut().value = task.data.borrow().value.clone();
+        // Comrak drops the paragraph when it holds nothing but the marker.
+        if let Some(text) = task.first_child().filter(|child| {
+            matches!(child.data.borrow().value, NodeValue::Paragraph)
+                && start_of(child).line == start_of(paragraph).line
+        }) {
+            paragraph.insert_before(text);
+        }
+        paragraph.detach();
+    }
+}
+
 /// Takes the footnote definitions that are not rendered out of the tree, at any
-/// depth, so nothing in them is a block, a link or a task; their text stays
-/// reachable as a source gap. One that holds a rendered definition stays, with
-/// only that definition in it.
+/// depth, so nothing in them is a link or a task. One that stands on its own is
+/// not a block either, and its text is a source gap; inside another block its
+/// text stays part of that block's source. One that holds a rendered definition
+/// stays, with only that definition in it.
 fn remove_unrendered_footnotes<'a>(root: &'a AstNode<'a>) {
-    let is_definition =
-        |node: &AstNode<'a>| matches!(node.data.borrow().value, NodeValue::FootnoteDefinition(_));
     let definitions: Vec<_> = root
         .descendants()
-        .filter(|node| is_definition(node))
+        .filter(|node| is_footnote_definition(node))
         .collect();
     if definitions.is_empty() {
         return;
@@ -196,7 +252,7 @@ fn remove_unrendered_footnotes<'a>(root: &'a AstNode<'a>) {
     let mut rendered: HashSet<*const AstNode<'a>> = HashSet::new();
     let mut pending: Vec<_> = root.children().collect();
     while let Some(node) = pending.pop() {
-        if is_definition(node) {
+        if is_footnote_definition(node) {
             continue;
         }
         if let NodeValue::FootnoteReference(reference) = &node.data.borrow().value {
@@ -213,12 +269,12 @@ fn remove_unrendered_footnotes<'a>(root: &'a AstNode<'a>) {
         let kept: Vec<_> = definition
             .descendants()
             .skip(1)
-            .filter(|node| is_definition(node) && is_rendered(node))
+            .filter(|node| is_footnote_definition(node) && is_rendered(node))
             .filter(|node| {
                 node.ancestors()
                     .skip(1)
                     .take_while(|outer| !outer.same_node(definition))
-                    .all(|outer| !(is_definition(outer) && is_rendered(outer)))
+                    .all(|outer| !(is_footnote_definition(outer) && is_rendered(outer)))
             })
             .collect();
         for child in definition.children().collect::<Vec<_>>() {
@@ -799,12 +855,10 @@ fn collect_nested_task_items<'a>(
             depth,
         )?);
     }
-    for container in item.children().filter(|child| {
-        matches!(
-            child.data.borrow().value,
-            NodeValue::BlockQuote | NodeValue::FootnoteDefinition(_)
-        )
-    }) {
+    for container in item
+        .children()
+        .filter(|child| !matches!(child.data.borrow().value, NodeValue::List(_)))
+    {
         find_list_descendants(
             container,
             line_index,
@@ -873,9 +927,7 @@ fn find_list_descendants<'a>(
     list_counter: &mut u32,
 ) -> Result<(), CoreError> {
     for child in node.children() {
-        let data = child.data.borrow();
-        if matches!(data.value, NodeValue::List(_)) {
-            drop(data);
+        if matches!(child.data.borrow().value, NodeValue::List(_)) {
             let mut prefix = parent_path.to_vec();
             prefix.push(*list_counter);
             out.extend(collect_task_items(
@@ -883,7 +935,6 @@ fn find_list_descendants<'a>(
             )?);
             *list_counter += 1;
         } else {
-            drop(data);
             find_list_descendants(
                 child,
                 line_index,
@@ -1374,6 +1425,72 @@ mod projection_policy_tests {
                 column: end_column,
             },
         }
+    }
+
+    /// Every rendered checkbox is a task at the same byte with the same status,
+    /// and nothing else is, for each short document made of these lines.
+    #[test]
+    fn tasks_are_the_checkboxes_that_comrak_renders() {
+        const LINES: [&str; 12] = [
+            "- [ ] a[^1]",
+            "- b",
+            "  - [x] c[^2]",
+            "  [ ] d",
+            "    [x] e",
+            "> - [ ] f[^1]",
+            "  > - [x] g",
+            "[^1]: - [ ] h",
+            "- [^1]: i[^2]",
+            "  [^2]: - [x] j",
+            "    [^2]: k",
+            "",
+        ];
+        let render_opts = {
+            let mut opts = comrak_opts(None);
+            opts.parse.leave_footnote_definitions = false;
+            opts
+        };
+        let mut compared = 0;
+        for number in 0..LINES.len().pow(4) {
+            let mut source = String::new();
+            let mut rest = number;
+            for _ in 0..4 {
+                source.push_str(LINES[rest % LINES.len()]);
+                source.push('\n');
+                rest /= LINES.len();
+            }
+            let document_source =
+                DocumentSource::new(source.as_str().into(), ParsePolicy::StrictRead).unwrap();
+            let arena = Arena::new();
+            let mut rendered: Vec<_> = parse_document(&arena, &source, &render_opts)
+                .descendants()
+                .filter_map(|node| match &node.data.borrow().value {
+                    NodeValue::TaskItem(task) => {
+                        let at = task.symbol_sourcepos.start;
+                        let byte = document_source.lines().to_byte(at.line, at.column);
+                        Some((byte.unwrap() as u32, task.symbol.is_some()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            rendered.sort_unstable();
+
+            let facts = ParsedFacts::parse(&document_source)
+                .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            let mut listed: Vec<_> = facts
+                .blocks
+                .iter()
+                .flat_map(|block| &block.task_items)
+                .map(|task| (task.symbol_byte_offset, task.status == TaskStatus::Done))
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, rendered, "{source:?}");
+            compared += rendered.len();
+        }
+        assert!(
+            compared > 10_000,
+            "only {compared} checkboxes were compared"
+        );
     }
 
     #[test]

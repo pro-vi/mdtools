@@ -492,6 +492,20 @@ fn tasks_inside_list_item_containers_keep_distinct_edit_targets() {
             "- [ ] owner\n\n  [^n]: - [ ] hidden\n\n  - [ ] other\n",
             vec![("owner", vec![0]), ("other", vec![0, 0])],
         ),
+        (
+            "- [ ] parent\n  - [^u]: ignored\n\n    [ ] behind\n",
+            vec![("parent", vec![0]), ("behind", vec![0, 0])],
+        ),
+        (
+            "Text[^u]\n\n1. [^u]: note\n\n   [^u]: again\n\n   [ ] behind\n",
+            vec![("behind", vec![0])],
+        ),
+        (
+            "> - [^u]: ignored\n>\n>   [ ] behind\n",
+            vec![("behind", vec![0, 0])],
+        ),
+        ("- [^u]: ignored\n\n  \\[ ] escaped\n", vec![]),
+        ("- [^u]: ignored\n\n  text\n\n  [ ] second\n", vec![]),
     ] {
         let document = Document::parse(source).unwrap();
         let targets = document.map().unwrap();
@@ -505,6 +519,11 @@ fn tasks_inside_list_item_containers_keep_distinct_edit_targets() {
                 unreachable!()
             };
             assert_eq!(path, &expected_path, "{source:?}: {label}");
+            assert!(
+                matches!(&task.summary, TargetSummary::Task { text, .. } if text.starts_with(label)),
+                "{source:?}: {label}: {:?}",
+                task.summary
+            );
             let edited = Patch {
                 base_revision: document.revision().clone(),
                 operations: vec![PatchOp::SetTaskStatus {
