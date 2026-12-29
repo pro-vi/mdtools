@@ -198,6 +198,76 @@ fn block_move_preserves_unindexed_content_in_the_moved_blocks_gap() {
 }
 
 #[test]
+fn block_move_writes_the_text_between_blocks_exactly_once() {
+    use RelativePosition::{After, Before};
+    for (source, moved, position, destination, expected) in [
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\nC\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "A",
+            After,
+            "B",
+            "B\n\n[r]: /u\n\nA\n\nC\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\nC\n",
+            "C",
+            Before,
+            "A",
+            "C\n\nA\n\nB\n\n[r]: /u\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n\nC [r]\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\nC [r]\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n",
+        ),
+        (
+            "A\n\n[^1]: note\n> Q\n\nC\n",
+            "A",
+            After,
+            "Q",
+            "> Q\n\nA\n\n[^1]: note\n\nC\n",
+        ),
+    ] {
+        for source_ending in ["\n", "\r\n"] {
+            let source = source.replace('\n', source_ending);
+            let document = Document::parse(source.clone()).unwrap();
+            let outcome = Patch {
+                base_revision: document.revision().clone(),
+                operations: vec![PatchOp::MoveBlock {
+                    source: ReplaceBlockTarget::try_from(&block_with(&document, moved)).unwrap(),
+                    destination: ReplaceBlockTarget::try_from(&block_with(&document, destination))
+                        .unwrap(),
+                    position,
+                }],
+            }
+            .apply(&document)
+            .unwrap_or_else(|error| panic!("{source:?}, {moved} to {destination}: {error}"));
+            assert_eq!(
+                outcome.document.source(),
+                expected.replace('\n', source_ending),
+                "{source:?}, {moved} to {destination}"
+            );
+        }
+    }
+}
+
+#[test]
 fn task_frontmatter_and_table_operations_use_semantic_targets() {
     let source = "---\na.b: old\n---\n\n# Work\n\n- [ ] task\n\n| Name | State |\n| --- | --- |\n| A | open |\n";
     let document = Document::parse_for_frontmatter_mutation(source).unwrap();

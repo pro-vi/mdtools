@@ -695,6 +695,7 @@ fn plan_move_block(
         .get(high + 1)
         .map(|node| document.index().entry(*node).node.span().byte_start as usize)
         .unwrap_or(document.source().len());
+    let follows = interval_end < document.source().len();
     let mut replacement = String::with_capacity(interval_end - interval_start);
     let mut moved_range = 0..0;
     let mut block_expectations = Vec::with_capacity(high - low + 1);
@@ -727,12 +728,26 @@ fn plan_move_block(
             replacement.push_str(newline(document.line_ending_style()));
             replacement.push_str(newline(document.line_ending_style()));
         } else if slot == high && gap.trim().is_empty() {
-            let terminal_owner = source_order[high];
-            if let Some(span) = document.index().owned_complement(terminal_owner) {
-                replacement.push_str(document.slice_unchecked(&span));
+            let terminal_gap = document
+                .index()
+                .owned_complement(source_order[high])
+                .map(|span| document.slice_unchecked(&span))
+                .unwrap_or("");
+            if terminal_gap.trim().is_empty() {
+                replacement.push_str(terminal_gap);
+            } else {
+                // Its text went along with its own block.
+                let breaks = if follows { 2 } else { 1 };
+                replacement.push_str(&newline(document.line_ending_style()).repeat(breaks));
             }
         } else {
             replacement.push_str(gap);
+            if low != high && (slot < high || follows) {
+                replacement.push_str(
+                    &newline(document.line_ending_style())
+                        .repeat(2usize.saturating_sub(trailing_line_breaks(gap))),
+                );
+            }
         }
     }
     let unchanged = replacement == document.source()[interval_start..interval_end];
