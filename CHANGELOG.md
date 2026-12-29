@@ -44,6 +44,8 @@ Fixed:
   footnote is rendered when the text refers to it, directly or through another
   rendered footnote. One that is rendered is read even when it is written inside
   one that is not.
+- A task in a quote or a visible footnote inside a list item now has its own
+  address. Tasks in the item's direct child lists keep their addresses.
 - Listing the targets of a table no longer hashes the whole table again for each
   of its rows.
 

@@ -454,3 +454,68 @@ fn nothing_in_a_footnote_that_is_not_rendered_is_a_target() {
         assert_eq!(targets(source), expected, "{source:?}");
     }
 }
+
+#[test]
+fn tasks_inside_list_item_containers_keep_distinct_edit_targets() {
+    for (source, expected) in [
+        (
+            "- item\n\n  > - [ ] inside\n",
+            vec![("inside", vec![0, 0, 0])],
+        ),
+        (
+            "- [ ] parent\n\n  > - [ ] inside\n\n  - [ ] first\n  - [ ] next\n",
+            vec![
+                ("parent", vec![0]),
+                ("inside", vec![0, 2, 0]),
+                ("first", vec![0, 0]),
+                ("next", vec![0, 1]),
+            ],
+        ),
+        (
+            "- [ ] parent\n  - [ ] nested\n  > - [ ] inside\n\n  1. [ ] sibling\n",
+            vec![
+                ("parent", vec![0]),
+                ("nested", vec![0, 0, 0]),
+                ("inside", vec![0, 2, 0]),
+                ("sibling", vec![0, 1, 0]),
+            ],
+        ),
+        (
+            "- [ ] owner[^n]\n\n  [^n]: - [ ] inside\n\n  - [ ] other\n",
+            vec![
+                ("owner", vec![0]),
+                ("inside", vec![0, 1, 0]),
+                ("other", vec![0, 0]),
+            ],
+        ),
+        (
+            "- [ ] owner\n\n  [^n]: - [ ] hidden\n\n  - [ ] other\n",
+            vec![("owner", vec![0]), ("other", vec![0, 0])],
+        ),
+    ] {
+        let document = Document::parse(source).unwrap();
+        let targets = document.map().unwrap();
+        let tasks: Vec<_> = targets
+            .iter()
+            .filter(|t| t.kind == TargetKind::Task)
+            .collect();
+        assert_eq!(tasks.len(), expected.len(), "{source:?}");
+        for (task, (label, expected_path)) in tasks.into_iter().zip(expected) {
+            let TargetAddress::Task { path, .. } = &task.address else {
+                unreachable!()
+            };
+            assert_eq!(path, &expected_path, "{source:?}: {label}");
+            let edited = Patch {
+                base_revision: document.revision().clone(),
+                operations: vec![PatchOp::SetTaskStatus {
+                    target: TaskPatchTarget::try_from(task).unwrap(),
+                    status: TaskStatus::Done,
+                }],
+            }
+            .apply(&document)
+            .unwrap();
+            let expected = source.replace(&format!("[ ] {label}"), &format!("[x] {label}"));
+            assert_eq!(edited.document.source(), expected, "{source:?}: {label}");
+        }
+    }
+}

@@ -1,33 +1,13 @@
-# List tasks inside a quote or a footnote definition in a list item
+# Tasks in lists inside a quote or footnote
 
-**Status:** deferred, non-blocking
+A task list in a quote or a visible footnote inside a list item has its own
+path. The next segment after the parent item keeps its old meaning for direct
+child lists. A single such list uses item ordinals. Several use list ordinals.
 
-## Problem
+Lists inside containers take the next available ordinals in source order.
+For example, if the only direct list has two items, their paths under parent
+`0` are `0.0` and `0.1`. The first item in the first quoted list has path
+`0.2.0`, even if that quote comes before the direct list.
 
-`collect_nested_task_items` in `src/parser.rs` looks for lists that are direct
-children of a list item. A task list inside a quote or a footnote definition in
-that item is skipped without a message.
-
-## Affected invariant
-
-The map and a task query list every task of a document, or say that they cannot.
-
-## Failure sequence
-
-`- item\n\n  > - [ ] inner\n` has one task, and neither `md map FILE` nor
-`md query FILE --query '{"type":"kind","kind":"task"}'` returns it. Both return
-it when the quote stands outside a list item.
-
-## Why this is separate
-
-A task's address is its path of ordinals through items and lists. A list inside
-another container needs a path segment that does not collide with the item's own
-lists and does not move the addresses of tasks that are listed today.
-
-## Signal
-
-None: the output does not show that a task was left out.
-
-## Promote when
-
-Someone reports a task that is not listed.
+The regression test in `tests/source_positions.rs` checks the paths and edits
+each checkbox separately.

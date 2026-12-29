@@ -774,6 +774,13 @@ fn collect_nested_task_items<'a>(
         .children()
         .filter(|child| matches!(child.data.borrow().value, NodeValue::List(_)))
         .collect::<Vec<_>>();
+    // Keep the paths of direct child lists. With one list, its item
+    // ordinals occupy the next path segment. With several, their list
+    // ordinals occupy it. Allocate lists inside other containers after them.
+    let mut next_list = match nested_lists.as_slice() {
+        [list] => list.children().count(),
+        lists => lists.len(),
+    } as u32;
     let needs_list_ordinal = nested_lists.len() > 1;
     let mut items = Vec::new();
     for (list_ordinal, nested_list) in nested_lists.into_iter().enumerate() {
@@ -791,6 +798,22 @@ fn collect_nested_task_items<'a>(
             &prefix,
             depth,
         )?);
+    }
+    for container in item.children().filter(|child| {
+        matches!(
+            child.data.borrow().value,
+            NodeValue::BlockQuote | NodeValue::FootnoteDefinition(_)
+        )
+    }) {
+        find_list_descendants(
+            container,
+            line_index,
+            source,
+            item_path,
+            depth,
+            &mut items,
+            &mut next_list,
+        )?;
     }
     Ok(items)
 }
@@ -818,7 +841,15 @@ fn collect_all_task_items<'a>(
     // path prefixes (e.g. first list → prefix [0], second → prefix [1]).
     let mut items = Vec::new();
     let mut list_counter = 0u32;
-    find_list_descendants(node, line_index, source, &mut items, &mut list_counter)?;
+    find_list_descendants(
+        node,
+        line_index,
+        source,
+        &[],
+        0,
+        &mut items,
+        &mut list_counter,
+    )?;
     Ok(clamp_task_spans(items, block_span))
 }
 
@@ -836,6 +867,8 @@ fn find_list_descendants<'a>(
     node: &'a AstNode<'a>,
     line_index: &LineIndex,
     source: &str,
+    parent_path: &[u32],
+    depth: u32,
     out: &mut Vec<TaskItemFact>,
     list_counter: &mut u32,
 ) -> Result<(), CoreError> {
@@ -843,12 +876,23 @@ fn find_list_descendants<'a>(
         let data = child.data.borrow();
         if matches!(data.value, NodeValue::List(_)) {
             drop(data);
-            let prefix = [*list_counter];
-            out.extend(collect_task_items(child, line_index, source, &prefix, 0)?);
+            let mut prefix = parent_path.to_vec();
+            prefix.push(*list_counter);
+            out.extend(collect_task_items(
+                child, line_index, source, &prefix, depth,
+            )?);
             *list_counter += 1;
         } else {
             drop(data);
-            find_list_descendants(child, line_index, source, out, list_counter)?;
+            find_list_descendants(
+                child,
+                line_index,
+                source,
+                parent_path,
+                depth,
+                out,
+                list_counter,
+            )?;
         }
     }
     Ok(())
