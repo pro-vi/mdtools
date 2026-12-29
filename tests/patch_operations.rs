@@ -992,6 +992,99 @@ fn block_replacement_rejects_multiple_body_blocks_with_operation_specific_error(
 }
 
 #[test]
+fn a_block_fragment_cannot_hide_the_code_that_follows_it() {
+    for (payload, code) in [("- A", "[r]: /u"), ("A\n\n[^1]: note", "code")] {
+        for ending in ["\n", "\r\n"] {
+            let source = format!("B{ending}{ending}    {code}{ending}");
+            let document = Document::parse(&source).unwrap();
+            let first = ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap();
+            let last = ReplaceBlockTarget::try_from(&block_with(&document, code)).unwrap();
+            let operations = [
+                PatchOp::ReplaceBlock {
+                    target: first.clone(),
+                    markdown: payload.into(),
+                },
+                PatchOp::InsertBlock {
+                    target: BlockInsertionTarget::After { anchor: first },
+                    markdown: payload.into(),
+                },
+                PatchOp::InsertBlock {
+                    target: BlockInsertionTarget::Before {
+                        anchor: last.clone(),
+                    },
+                    markdown: payload.into(),
+                },
+            ];
+            for operation in operations {
+                let patch = Patch {
+                    base_revision: document.revision().clone(),
+                    operations: vec![operation],
+                };
+                assert!(
+                    matches!(
+                        patch.apply(&document),
+                        Err(mdtools::core_error::CoreError::PatchInvariant(message))
+                            if message.contains("source-block closure")
+                    ),
+                    "{patch:?}"
+                );
+                assert_eq!(document.source(), source);
+            }
+            let updated = apply(
+                &document,
+                vec![
+                    PatchOp::ReplaceBlock {
+                        target: ReplaceBlockTarget::try_from(&block_with(&document, "B")).unwrap(),
+                        markdown: payload.into(),
+                    },
+                    PatchOp::ReplaceBlock {
+                        target: last,
+                        markdown: "C".into(),
+                    },
+                ],
+            );
+            assert_eq!(
+                updated.source(),
+                format!("{}{ending}{ending}C{ending}", payload.replace('\n', ending))
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unused_footnote_cannot_absorb_the_next_paragraph() {
+    for next in ["D", "Title\n===", "| h |\n| --- |\n| row |"] {
+        let document = Document::parse(format!("***\n{next}\n\n    code\n")).unwrap();
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&block_with(&document, "***")).unwrap(),
+                markdown: "A\n\n[^n]: note".into(),
+            }],
+        };
+        assert!(matches!(
+            patch.apply(&document),
+            Err(mdtools::core_error::CoreError::PatchInvariant(message))
+                if message.contains("source-block closure")
+        ));
+    }
+}
+
+#[test]
+fn a_replacement_can_remove_the_last_reference_to_a_footnote() {
+    let document = Document::parse("A[^n]\n\n[^n]: note\n\nB\n").unwrap();
+    let updated = apply(
+        &document,
+        vec![PatchOp::ReplaceBlock {
+            target: ReplaceBlockTarget::try_from(&block_with(&document, "A")).unwrap(),
+            markdown: "A".into(),
+        }],
+    );
+    assert_eq!(updated.source(), "A\n\n[^n]: note\n\nB\n");
+    assert_eq!(snapshots(&updated, TargetKind::Block).len(), 2);
+}
+
+#[test]
 fn block_insertion_retains_reference_definitions_owned_by_the_fragment() {
     let document = Document::parse("one\n").unwrap();
     let markdown = "[label][ref]\n\n[ref]: https://example.com\n";

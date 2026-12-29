@@ -177,6 +177,7 @@ enum ResultExpectation {
     BlockFragment {
         location: ResultLocation,
         fragment: BlockFragmentShape,
+        following: Option<SourceBlockExpectation>,
     },
     Preamble {
         location: ResultLocation,
@@ -434,6 +435,10 @@ fn plan_operation(
                                 range: 0..len,
                             },
                             fragment,
+                            following: following_block(
+                                document,
+                                target.guard.span.byte_end as usize,
+                            ),
                         },
                     )
                 }
@@ -618,12 +623,31 @@ fn plan_insert_block(
                 range: payload_start..payload_end,
             },
             fragment,
+            following: following_block(document, insert_byte),
         },
         ReceiptDraft::InsertBlock {
             target: BlockInsertionEvidence::from(target),
             disposition: MutationDisposition::Inserted,
         },
     ))
+}
+
+// A fragment can keep its own shape while a list or an unused footnote
+// absorbs the block behind it. A definition itself can legitimately drop
+// out of the index when the edit removes its last reference.
+fn following_block(document: &Document, at: usize) -> Option<SourceBlockExpectation> {
+    document.index().source_blocks().find_map(|entry| {
+        let span = entry.node.span();
+        if (span.byte_start as usize) < at {
+            return None;
+        }
+        let kind = document.index().source_block_kind(entry.id)?;
+        (kind != BlockKind::FootnoteDefinition).then_some(SourceBlockExpectation {
+            kind,
+            source_span: span,
+            location: ResultLocation::Base(span),
+        })
+    })
 }
 
 fn parse_block_fragment(
@@ -1629,11 +1653,22 @@ fn verify_result(
             verify_source_blocks(base, mutation, edits, operations, targets, blocks)?;
             Ok(VerifiedResult::None)
         }
-        ResultExpectation::BlockFragment { location, fragment } => {
+        ResultExpectation::BlockFragment {
+            location,
+            fragment,
+            following,
+        } => {
             let (start, end) = resolve_location(mutation, edits, location)?;
-            Ok(VerifiedResult::Target(
-                targets.block_fragment(start, end, fragment)?,
-            ))
+            let snapshot = targets.block_fragment(start, end, fragment)?;
+            verify_source_blocks(
+                base,
+                mutation,
+                edits,
+                operations,
+                targets,
+                following.as_slice(),
+            )?;
+            Ok(VerifiedResult::Target(snapshot))
         }
         ResultExpectation::Preamble { location } => {
             let (start, end) = resolve_location(mutation, edits, location)?;
