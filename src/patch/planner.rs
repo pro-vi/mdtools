@@ -745,19 +745,7 @@ fn plan_move_block(
     let mut replacement = String::with_capacity(interval_end - interval_start);
     let mut moved_range = 0..0;
     let mut block_expectations = Vec::with_capacity(high - low + 2);
-    // A list or a footnote that now ends right in front of the next block can
-    // take an indented code block in.
-    if let Some(next) = source_order.get(high + 1).copied() {
-        let span = document.index().entry(next).node.span();
-        block_expectations.push(SourceBlockExpectation {
-            kind: document
-                .index()
-                .source_block_kind(next)
-                .expect("source ordered node has a block kind"),
-            source_span: span,
-            location: ResultLocation::Base(span),
-        });
-    }
+    block_expectations.extend(following_block(document, interval_end));
     for (slot, node) in order.iter().copied().enumerate().take(high + 1).skip(low) {
         let span = document.index().entry(node).node.span();
         let kind = document

@@ -292,6 +292,27 @@ fn a_block_move_is_refused_when_the_block_behind_it_would_disappear() {
 }
 
 #[test]
+fn moving_a_block_allows_a_separate_edit_to_remove_the_last_reference() {
+    let document = Document::parse("A\n\nB\n\n[^n]: note\n\nC[^n]\n").unwrap();
+    let target = |text| ReplaceBlockTarget::try_from(&block_with(&document, text)).unwrap();
+    let updated = apply(
+        &document,
+        vec![
+            PatchOp::MoveBlock {
+                source: target("A"),
+                destination: target("B"),
+                position: RelativePosition::After,
+            },
+            PatchOp::ReplaceBlock {
+                target: target("C[^n]"),
+                markdown: "C".into(),
+            },
+        ],
+    );
+    assert_eq!(updated.source(), "B\n\nA\n\n[^n]: note\n\nC\n");
+}
+
+#[test]
 fn block_move_writes_the_text_between_blocks_exactly_once() {
     use RelativePosition::{After, Before};
     for (source, moved, position, destination, expected) in [
