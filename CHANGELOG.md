@@ -35,10 +35,10 @@ Fixed:
   it, and edits keep it first.
 - Moving a block no longer writes a definition or a footnote between two blocks a
   second time. It goes along with the block in front of it.
-- Block moves keep the indentation of each block. Losing the spaces before a
-  code fence could change the code it displays.
-- A block move is refused when the block behind it would become part of a list or
-  a footnote.
+- Moving a block, or inserting one in front of it, keeps its indentation. Losing
+  those spaces could change the code in a fence or put a task under its neighbor.
+- Moving, inserting or replacing a block is refused when the block behind it would
+  become part of a list or a footnote.
 - A carriage return without a following line feed is refused, including in
   frontmatter and replacement Markdown. Previously an edit could change the wrong
   task. The parse error gives its line and byte column. LF and CRLF still work.
