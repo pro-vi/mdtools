@@ -220,25 +220,21 @@ pub(crate) fn byte_order_mark_len(source: &str) -> usize {
 /// Comrak starts a line at a bare CR, but our byte index only advances at LF.
 /// Check the original bytes before parsing or normalizing a Markdown fragment.
 pub(crate) fn checked_line_endings(source: &str) -> Result<LineEndingStyle, CoreError> {
-    let mut has_crlf = false;
+    let mut crlf = 0;
     for (at, _) in source.match_indices('\r') {
         if source.as_bytes().get(at + 1) != Some(&b'\n') {
             let before = &source[..at];
             return Err(CoreError::InvalidSourcePosition {
-                line: before.bytes().filter(|&b| b == b'\n').count() + 1,
-                column: before.rsplit('\n').next().unwrap().len() + 1,
+                line: before.matches('\n').count() + 1,
+                column: at - before.rfind('\n').map_or(0, |line_feed| line_feed + 1) + 1,
                 reason: "a carriage return must be followed by a line feed",
             });
         }
-        has_crlf = true;
+        crlf += 1;
     }
-    if !has_crlf {
-        return Ok(LineEndingStyle::Lf);
-    }
-    let has_bare_lf = source.bytes().enumerate().any(|(index, byte)| {
-        byte == b'\n' && (index == 0 || source.as_bytes()[index - 1] != b'\r')
-    });
-    Ok(if has_bare_lf {
+    Ok(if crlf == 0 {
+        LineEndingStyle::Lf
+    } else if source.matches('\n').count() > crlf {
         LineEndingStyle::Mixed
     } else {
         LineEndingStyle::Crlf
