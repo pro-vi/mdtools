@@ -1,7 +1,6 @@
 //! Immutable, source-ordered structural index for one Markdown document.
 //!
-//! Parser traversal order is deliberately not observable here. Comrak can move
-//! footnote definitions away from their source position, while structural
+//! Parser traversal order is deliberately not observable here: structural
 //! ownership and later target addresses must follow the source bytes.
 
 use std::collections::HashMap;
@@ -12,7 +11,7 @@ use crate::model::{
     BlockKind, ColumnAlignment, FrontmatterFormat, LinkKind, SourceSpan, TaskStatus,
 };
 use crate::parser::{HeadingCodeSpan, HeadingLineBreak, HeadingSourceKind, ParsedFacts, TableFact};
-use crate::source::DocumentSource;
+use crate::source::{byte_order_mark_len, DocumentSource};
 use crate::target::TargetAddress;
 
 /// Public structural kinds without exposing the index's internal node identity.
@@ -311,7 +310,7 @@ impl DocumentIndex {
             .frontmatter
             .as_ref()
             .map(|frontmatter| frontmatter.span.byte_end)
-            .unwrap_or(0);
+            .unwrap_or(byte_order_mark_len(source.text()) as u32);
         let preamble_span = source.span_for_byte_range(preamble_start, first_heading_start);
         let preamble = builder.push(
             Some(root),

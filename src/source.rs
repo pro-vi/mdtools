@@ -187,10 +187,6 @@ impl LineIndex {
             .filter(|offset| *offset <= physical_end)
     }
 
-    pub(crate) fn source_len(&self) -> usize {
-        self.source_len
-    }
-
     pub(crate) fn line_count(&self) -> u32 {
         self.starts.len() as u32
     }
@@ -207,6 +203,17 @@ impl LineIndex {
             Ok(index) => index + 1,
             Err(index) => index,
         }
+    }
+}
+
+/// Length of the byte order mark that may open a document. The mark stays in
+/// the source, but no Markdown element starts on it.
+pub(crate) fn byte_order_mark_len(source: &str) -> usize {
+    const BYTE_ORDER_MARK: char = '\u{feff}';
+    if source.starts_with(BYTE_ORDER_MARK) {
+        BYTE_ORDER_MARK.len_utf8()
+    } else {
+        0
     }
 }
 

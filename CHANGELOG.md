@@ -15,6 +15,26 @@ and error-envelope outputs identify that version explicitly. It moves
 independently of the crate version. Before 1.0, a breaking library change bumps
 the minor.
 
+## v0.4.1 — Unreleased
+
+- Upgrade the parser from comrak 0.51.0 to 1.5.0. A document is no longer refused
+  because a link, its label or its address continues on the next line, or because
+  a paragraph with links directly follows a link definition. The old parser could
+  also return the wrong bytes for such links without an error. A paragraph now
+  starts after the definitions above it instead of including them. A pipe in a
+  table row is a delimiter after an even run of backslashes; a task marker needs a
+  space after it; a bare `http://localhost` address is a link; of two footnote
+  definitions with one label only the first is a block; an indented code block and
+  an unclosed fence end at their text; two delimiter lines in a row are empty
+  frontmatter, and the closing one may end in spaces. References saved for such
+  blocks need a fresh read. A consumer that also renders with comrak should move
+  to the same version, so both agree on blocks.
+- Read a document with a footnote definition inside a list or a quote instead of
+  refusing it.
+- Read a file that opens with a byte order mark: headings and frontmatter behind
+  the mark are recognized, only the whole-document span includes it, and edits
+  keep it first.
+
 ## v0.4.0 — 2026-09-01
 
 This is a breaking library and wire release.
