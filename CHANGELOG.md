@@ -34,6 +34,8 @@ the minor.
 - Read a file that opens with a byte order mark: headings and frontmatter behind
   the mark are recognized, only the whole-document span includes it, and edits
   keep it first.
+- List the targets of a long table in time proportional to its rows. Each row used
+  to hash the whole table again.
 
 ## v0.4.0 — 2026-09-01
 
