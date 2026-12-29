@@ -27,7 +27,7 @@ impl DocumentSource {
         // the worst-case line count representable by SourceSpan's u32 fields.
         validate_source_len(text.len())?;
 
-        let lines = LineIndex::new(&text);
+        let lines = LineIndex::new(&text)?;
         let revision = DocumentRevision::for_source(&text);
         let line_endings = detect_line_endings(&text);
         Ok(Self {
@@ -131,11 +131,21 @@ pub(crate) struct LineIndex {
 }
 
 impl LineIndex {
-    fn new(source: &str) -> Self {
+    fn new(source: &str) -> Result<Self, CoreError> {
         let mut starts = vec![0usize];
         for (index, byte) in source.bytes().enumerate() {
-            if byte == b'\n' {
-                starts.push(index + 1);
+            match byte {
+                b'\n' => starts.push(index + 1),
+                // Comrak also starts a line at a bare CR. Reject it before
+                // parsing, even in metadata, so every reader agrees on lines.
+                b'\r' if source.as_bytes().get(index + 1) != Some(&b'\n') => {
+                    return Err(CoreError::InvalidSourcePosition {
+                        line: starts.len(),
+                        column: index - starts[starts.len() - 1] + 1,
+                        reason: "a carriage return must be followed by a line feed",
+                    });
+                }
+                _ => {}
             }
         }
         let content_ends = starts
@@ -152,11 +162,11 @@ impl LineIndex {
                 end
             })
             .collect();
-        Self {
+        Ok(Self {
             starts,
             content_ends,
             source_len: source.len(),
-        }
+        })
     }
 
     pub(crate) fn to_byte(&self, line: usize, column: usize) -> Option<usize> {

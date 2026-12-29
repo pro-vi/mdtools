@@ -1,12 +1,12 @@
-# Read a document with a lone carriage return in its body
+# Read a document with a lone carriage return
 
 **Status:** deferred, non-blocking
 
 ## Problem
 
 CommonMark ends a line at `\n`, `\r\n` or a lone `\r`, and comrak numbers lines
-that way. `LineIndex` in `src/source.rs` starts a new line only after `\n`. A
-document whose body holds a lone `\r` is therefore refused.
+that way. `LineIndex` in `src/source.rs` starts a new line only after `\n`. The
+reader refuses a lone `\r` before parsing the document or any edit fragment.
 
 ## Affected invariant
 
@@ -15,10 +15,11 @@ span is computed from a parser line and column.
 
 ## Why it is refused
 
-Without the refusal an edit can change the wrong task. Giving the parser another
-character in place of `\r` keeps the positions right, but it then reads other
-Markdown than a renderer does: `-\r[ ] x` becomes a task that no page shows.
-Frontmatter is not Markdown, so a lone `\r` there is accepted.
+Substituting a space for `\r` can turn `- [\r] x` into a task absent from
+the rendered page. A lone carriage return between YAML fields also shifts every
+rendered line below the metadata. Selecting a task by that line can resolve to
+the next task. Even the closing delimiter can move if the parser substitutes a
+space before looking for it.
 
 ## What reading it takes
 
@@ -32,7 +33,7 @@ change together, and edits need a rule for which line ending to write.
 
 ## Signal
 
-"a carriage return without a line feed is not supported here".
+"a carriage return must be followed by a line feed".
 
 ## Promote when
 

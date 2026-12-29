@@ -198,6 +198,22 @@ fn block_move_preserves_unindexed_content_in_the_moved_blocks_gap() {
 }
 
 #[test]
+fn a_replacement_cannot_introduce_an_unindexed_line_break() {
+    let document = Document::parse("Before\n\nAfter\n").unwrap();
+    for markdown in ["text\r# H", "text\r- [ ] task", "text\r"] {
+        let patch = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::ReplaceBlock {
+                target: ReplaceBlockTarget::try_from(&block_with(&document, "Before")).unwrap(),
+                markdown: markdown.into(),
+            }],
+        };
+        let error = patch.apply(&document).err().expect(markdown);
+        assert!(error.to_string().contains("carriage return"), "{error}");
+    }
+}
+
+#[test]
 fn block_move_writes_the_text_between_blocks_exactly_once() {
     use RelativePosition::{After, Before};
     for (source, moved, position, destination, expected) in [

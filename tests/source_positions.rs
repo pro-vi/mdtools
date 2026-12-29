@@ -297,14 +297,14 @@ fn footnote_definitions_stay_inside_the_block_they_are_written_in() {
 }
 
 #[test]
-fn a_carriage_return_in_frontmatter_does_not_move_what_comes_after_it() {
+fn valid_frontmatter_line_endings_preserve_the_following_task_targets() {
     let tail = "- [ ] a\n- [ ] b\n\n[one](u) `two` [three](v)\n\n[^a]: x\n";
     for head in [
         "---\nk: v\n---\n",
-        "---\n#\r#\n---\n",
-        "---\r\nk: v\rj: w # c\r\n---\r\n",
+        "---\n#\r\n#\n---\n",
+        "---\r\nk: v\r\nj: w # c\r\n---\r\n",
         "+++\nk = \"v\"\n\r\n+++\n",
-        "\u{feff}---\n#\r#\n---\n",
+        "\u{feff}---\n#\r\n#\n---\n",
     ] {
         let source = format!("{head}{tail}");
         assert_eq!(
@@ -315,6 +315,7 @@ fn a_carriage_return_in_frontmatter_does_not_move_what_comes_after_it() {
         assert_eq!(link_sources(&source), ["[one](u)", "[three](v)"]);
 
         let document = Document::parse(source.clone()).unwrap();
+        assert!(document.has_frontmatter(), "{source:?}");
         let first_task = document
             .map()
             .unwrap()
@@ -338,7 +339,7 @@ fn a_carriage_return_in_frontmatter_does_not_move_what_comes_after_it() {
 }
 
 #[test]
-fn a_document_with_a_lone_carriage_return_in_its_body_is_refused() {
+fn a_lone_carriage_return_is_refused_before_frontmatter_or_body_parsing() {
     for (source, place) in [
         ("x\ry\n\n- [ ] a\n- [ ] b\n[^a]: x\n", "line 1, column 2"),
         ("-\r[ ] TODO\n", "line 1, column 2"),
@@ -347,19 +348,35 @@ fn a_document_with_a_lone_carriage_return_in_its_body_is_refused() {
         ("---\nk: v\n---\n\none\rtwo\n", "line 5, column 4"),
         ("one\r\n\rtwo\r\n", "line 2, column 1"),
         ("one\rtwo\rthree", "line 1, column 4"),
+        ("one\n\ntwo\r", "line 3, column 4"),
+        (
+            "---\na: 1\rb: 2\n---\n- [ ] a\n- [ ] b\n",
+            "line 2, column 5",
+        ),
+        ("---\n#\n---\r# B\n---\n", "line 3, column 4"),
+        ("\u{feff}---\n#\r#\n---\n", "line 2, column 2"),
+        ("+++\na = 1\rb = 2\n+++\n", "line 2, column 6"),
+        ("- [\r] combine\n", "line 1, column 4"),
+        ("a|b\n-|-\nx|y\ru|v\n", "line 3, column 4"),
+        ("é\r\r\n", "line 1, column 3"),
     ] {
-        let error = Document::parse(source).err().expect(source).to_string();
-        assert!(
-            error.contains(place) && error.contains("carriage return"),
-            "{source:?}: {error}"
-        );
+        for result in [
+            Document::parse(source),
+            Document::parse_for_frontmatter(source),
+            Document::parse_for_frontmatter_mutation(source),
+        ] {
+            let error = result.err().expect(source).to_string();
+            assert!(
+                error.contains(place) && error.contains("carriage return"),
+                "{source:?}: {error}"
+            );
+        }
     }
-    assert_eq!(block_sources("one\n\ntwo\r"), ["one", "two"]);
 }
 
 #[test]
-fn frontmatter_keeps_the_carriage_return_that_ends_its_line_in_yaml() {
-    let document = Document::parse("---\na: 1\rb: 2\n---\n\ntext\n").unwrap();
+fn yaml_fields_can_be_separated_by_crlf() {
+    let document = Document::parse("---\na: 1\r\nb: 2\n---\n\ntext\n").unwrap();
     let field = document
         .resolve(&TargetAddress::FrontmatterField {
             path: vec!["b".into()],

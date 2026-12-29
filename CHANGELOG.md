@@ -35,10 +35,9 @@ Fixed:
   it, and edits keep it first.
 - Moving a block no longer writes a definition or a footnote between two blocks a
   second time. It goes along with the block in front of it.
-- A document whose body holds a carriage return with no line feed after it is
-  refused with its place. Positions behind it were a line off, so most such
-  documents were refused with a less clear message, and in others an edit could
-  change the wrong task.
+- A carriage return without a following line feed now gives a parse error with
+  its line and byte column, including in frontmatter and replacement Markdown.
+  Previously an edit could change the wrong task. LF and CRLF still work.
 - Nothing inside a footnote that is not rendered is a link, a task or a block. A
   footnote is rendered when the text refers to it, directly or through another
   rendered footnote. One that is rendered is read even when it is written inside

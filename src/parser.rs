@@ -8,7 +8,6 @@ use comrak::{
     nodes::{AstNode, NodeValue, Sourcepos},
     parse_document, Arena, Options,
 };
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 fn source_position_error(line: usize, column: usize, reason: &'static str) -> CoreError {
@@ -161,45 +160,8 @@ fn line_text_start(line_index: &LineIndex, source: &str, line: usize) -> Option<
     })
 }
 
-/// Byte positions of the carriage returns that no line feed follows. Those at
-/// the very end are left out: nothing stands behind them.
-fn lone_carriage_returns(source: &str) -> impl Iterator<Item = usize> + '_ {
-    let end = source.trim_end_matches(['\r', '\n']).len();
-    source[..end]
-        .match_indices('\r')
-        .map(|(at, _)| at)
-        .filter(|at| source.as_bytes().get(at + 1) != Some(&b'\n'))
-}
-
-/// Comrak ends a line at a lone carriage return and the line index does not, so
-/// every position behind one would name other text. Refuse such a document
-/// instead of reading or editing the wrong place.
-fn reject_lone_carriage_return(
-    document_source: &DocumentSource,
-    body_start: usize,
-) -> Result<(), CoreError> {
-    let Some(at) = lone_carriage_returns(document_source.text()).find(|at| *at >= body_start)
-    else {
-        return Ok(());
-    };
-    let line = document_source.byte_to_line(at as u32);
-    let line_start = document_source.line_to_byte(line).unwrap_or(0) as usize;
-    Err(source_position_error(
-        line as usize,
-        at - line_start + 1,
-        "a carriage return without a line feed is not supported here",
-    ))
-}
-
-/// Parses `source` into the tree that is rendered. Frontmatter may hold a lone
-/// carriage return: comrak only counts its lines, so it is given a space there,
-/// which has the same length. The caller rejects one in the body.
 fn parse_source<'a>(arena: &'a Arena<'a>, source: &str, opts: &Options) -> &'a AstNode<'a> {
-    let mut text = Cow::Borrowed(source);
-    for at in lone_carriage_returns(source) {
-        text.to_mut().replace_range(at..=at, " ");
-    }
-    let root = parse_document(arena, &text, opts);
+    let root = parse_document(arena, source, opts);
     remove_unrendered_footnotes(root);
     root
 }
@@ -418,14 +380,12 @@ impl ParsedFacts {
         let mut has_frontmatter_node = false;
         let mut frontmatter_raw: Option<&str> = None;
         let mut frontmatter_format = FrontmatterFormat::Yaml;
-        let mut body_start = 0;
 
         for node in root.children() {
             let data = node.data.borrow();
             if let NodeValue::FrontMatter(_) = &data.value {
                 let span = frontmatter_sourcepos_to_span(line_index, source, data.sourcepos)?;
                 has_frontmatter_node = true;
-                body_start = span.byte_end as usize;
                 frontmatter_raw = Some(&source[span.byte_start as usize..span.byte_end as usize]);
                 frontmatter_format = match delimiter {
                     Some("+++") => FrontmatterFormat::Toml,
@@ -453,7 +413,6 @@ impl ParsedFacts {
             let _ = root;
             return Self::parse_without_frontmatter(document_source);
         }
-        reject_lone_carriage_return(document_source, body_start)?;
 
         let mut blocks = Vec::new();
         let mut frontmatter = None;
@@ -540,7 +499,6 @@ impl ParsedFacts {
     ) -> Result<Self, CoreError> {
         let source = document_source.text();
         let line_index = document_source.lines();
-        reject_lone_carriage_return(document_source, 0)?;
         let opts = comrak_opts(None); // No frontmatter delimiter
         let arena = Arena::new();
         let root = parse_source(&arena, source, &opts);
@@ -1276,7 +1234,6 @@ pub fn extract_table_projection(
     block_span: SourceSpan,
 ) -> Result<TableFact, CoreError> {
     let temporary_source = DocumentSource::new(table_source.into(), ParsePolicy::Lenient)?;
-    reject_lone_carriage_return(&temporary_source, 0)?;
     let line_index = temporary_source.lines();
     let arena = Arena::new();
     let opts = comrak_opts(None);
