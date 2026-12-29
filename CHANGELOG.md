@@ -61,7 +61,7 @@ Read differently:
 - A task marker needs a space, a tab or the end of the line after it.
 - A bare address is a link even when its host has no dot or its scheme is in
   capitals, such as `http://localhost` or `HTTP://example.com`. Links behind one
-  count from a later occurrence.
+  in the same heading or block count from a later occurrence.
 - A link inside another link's text is the link; the outer one is text.
 - A list marker at the end of the file is a list.
 - Of two footnote definitions with one label, only the first is a block.
