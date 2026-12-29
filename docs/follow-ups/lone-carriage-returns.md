@@ -1,26 +1,26 @@
-# Count a lone carriage return as a line ending
+# Read a document with a lone carriage return in its body
 
 **Status:** deferred, non-blocking
 
 ## Problem
 
 CommonMark ends a line at `\n`, `\r\n` or a lone `\r`, and comrak numbers lines
-that way. `LineIndex` in `src/source.rs` starts a new line only after `\n`.
+that way. `LineIndex` in `src/source.rs` starts a new line only after `\n`. A
+document whose body holds a lone `\r` is therefore refused.
 
 ## Affected invariant
 
-The parser and `LineIndex` must agree on line numbers, because every span is
-computed from a parser line and column.
+The parser, the line index and the renderer must agree on lines, because every
+span is computed from a parser line and column.
 
-## Failure sequence
+## Why it is refused
 
-A file holds a `\r` that no `\n` follows. Every position after it is a line too
-high for `LineIndex`, so the document is usually refused with "end is outside
-the source" or "start is outside the source". Where the later lines are long
-enough, a span covers the wrong bytes instead. Since comrak 1.5.0 this also
-holds for a lone `\r` inside frontmatter, which 0.51.0 did not count.
+Without the refusal an edit can change the wrong task. Giving the parser another
+character in place of `\r` keeps the positions right, but it then reads other
+Markdown than a renderer does: `-\r[ ] x` becomes a task that no page shows.
+Frontmatter is not Markdown, so a lone `\r` there is accepted.
 
-## Why this is separate
+## What reading it takes
 
 Counting `\r` in `LineIndex` is one line, but the code that looks for the end of
 a line next to a span also assumes `\n`: `section_span` in `src/index.rs`,
@@ -32,10 +32,9 @@ change together, and edits need a rule for which line ending to write.
 
 ## Signal
 
-An `invalid parser source position` error, or a span that reads the wrong text,
-on a file that contains a lone `\r`.
+"a carriage return without a line feed is not supported here".
 
 ## Promote when
 
-One such file turns up that someone needs to read or edit. None did among the
-10,380 Markdown files checked on 2026-12-28.
+Someone needs to read or edit such a file. None was among the 10,380 Markdown
+files checked on 2026-12-28.

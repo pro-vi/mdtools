@@ -4,11 +4,11 @@
 use mdtools::document::Document;
 use mdtools::patch::{
     BlockInsertionTarget, DocumentEdge, FrontmatterPatchTarget, HeadingPatchTarget, Patch, PatchOp,
-    PreamblePatchTarget, SectionMovePosition,
+    PreamblePatchTarget, SectionMovePosition, TaskPatchTarget,
 };
 use mdtools::read::{LinkRead, TargetRead};
 use mdtools::target::{TargetAddress, TargetKind, TargetSummary};
-use mdtools::LinkKind;
+use mdtools::{LinkKind, TaskStatus};
 
 fn links(document: &Document) -> Vec<LinkRead> {
     document
@@ -293,5 +293,147 @@ fn footnote_definitions_stay_inside_the_block_they_are_written_in() {
     ] {
         assert_eq!(block_sources(source), blocks, "{source:?}");
         assert_eq!(link_sources(source), ["[n](v)"], "{source:?}");
+    }
+}
+
+#[test]
+fn a_carriage_return_in_frontmatter_does_not_move_what_comes_after_it() {
+    let tail = "- [ ] a\n- [ ] b\n\n[one](u) `two` [three](v)\n\n[^a]: x\n";
+    for head in [
+        "---\nk: v\n---\n",
+        "---\n#\r#\n---\n",
+        "---\r\nk: v\rj: w # c\r\n---\r\n",
+        "+++\nk = \"v\"\n\r\n+++\n",
+        "\u{feff}---\n#\r#\n---\n",
+    ] {
+        let source = format!("{head}{tail}");
+        assert_eq!(
+            block_sources(&source),
+            ["- [ ] a\n- [ ] b", "[one](u) `two` [three](v)"],
+            "{source:?}"
+        );
+        assert_eq!(link_sources(&source), ["[one](u)", "[three](v)"]);
+
+        let document = Document::parse(source.clone()).unwrap();
+        let first_task = document
+            .map()
+            .unwrap()
+            .into_iter()
+            .find(|snapshot| snapshot.kind == TargetKind::Task)
+            .unwrap();
+        let edited = Patch {
+            base_revision: document.revision().clone(),
+            operations: vec![PatchOp::SetTaskStatus {
+                target: TaskPatchTarget::try_from(&first_task).unwrap(),
+                status: TaskStatus::Done,
+            }],
+        }
+        .apply(&document)
+        .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        assert_eq!(
+            edited.document.source(),
+            source.replace("- [ ] a", "- [x] a")
+        );
+    }
+}
+
+#[test]
+fn a_document_with_a_lone_carriage_return_in_its_body_is_refused() {
+    for (source, place) in [
+        ("x\ry\n\n- [ ] a\n- [ ] b\n[^a]: x\n", "line 1, column 2"),
+        ("-\r[ ] TODO\n", "line 1, column 2"),
+        ("# A\r# B\n", "line 1, column 4"),
+        ("```\n10%\r20%\n```\n", "line 2, column 4"),
+        ("---\nk: v\n---\n\none\rtwo\n", "line 5, column 4"),
+        ("one\r\n\rtwo\r\n", "line 2, column 1"),
+        ("one\rtwo\rthree", "line 1, column 4"),
+    ] {
+        let error = Document::parse(source).err().expect(source).to_string();
+        assert!(
+            error.contains(place) && error.contains("carriage return"),
+            "{source:?}: {error}"
+        );
+    }
+    assert_eq!(block_sources("one\n\ntwo\r"), ["one", "two"]);
+}
+
+#[test]
+fn frontmatter_keeps_the_carriage_return_that_ends_its_line_in_yaml() {
+    let document = Document::parse("---\na: 1\rb: 2\n---\n\ntext\n").unwrap();
+    let field = document
+        .resolve(&TargetAddress::FrontmatterField {
+            path: vec!["b".into()],
+        })
+        .unwrap();
+    match document.read_target(&field).unwrap() {
+        TargetRead::FrontmatterField(read) => assert_eq!(read.value, Some(serde_json::json!(2))),
+        other => panic!("field read as {other:?}"),
+    }
+}
+
+#[test]
+fn a_definition_in_use_is_read_inside_one_that_is_not() {
+    let source = "A[^b]\n\n[^a]: outer\n\n    [^b]: needle [n](v)\n";
+    assert_eq!(link_sources(source), ["[n](v)"]);
+    assert_eq!(
+        block_sources(source),
+        ["A[^b]", "[^a]: outer\n\n    [^b]: needle [n](v)"]
+    );
+    assert_eq!(block_sources("A\n\n[^a]: outer [n](v)\n"), ["A"]);
+}
+
+#[test]
+fn nothing_in_a_footnote_that_is_not_rendered_is_a_target() {
+    let targets = |source: &str| -> Vec<String> {
+        let document =
+            Document::parse(source).unwrap_or_else(|error| panic!("{source:?}: {error}"));
+        document
+            .map()
+            .unwrap()
+            .iter()
+            .filter(|snapshot| matches!(snapshot.kind, TargetKind::Task | TargetKind::Link))
+            .map(|snapshot| {
+                let span = snapshot.selection_span.unwrap();
+                let place = match &snapshot.address {
+                    TargetAddress::Task { path, .. } => format!("{path:?} "),
+                    _ => String::new(),
+                };
+                format!("{place}{}", document.slice(&span).unwrap().trim_end())
+            })
+            .collect()
+    };
+    for (source, expected) in [
+        (
+            "> [^u]: note\n>\n>     - [ ] unseen [n](v)\n>\n> - [ ] seen\n\nend\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "> - [ ] seen\n>\n> [^u]: note\n>\n>     - [ ] unseen [n](v)\n\nend\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "[^u]: note\n\n    - [ ] unseen [n](v)\n\n- [ ] seen\n",
+            vec!["[0] - [ ] seen"],
+        ),
+        (
+            "A[^b]\n\n[^a]: - [ ] unseen [n](v)\n\n    [^b]: - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        ("[^a]: see[^b]\n[^b]: - [ ] unseen [n](v)\n", vec![]),
+        ("[^a]: see[^b]\n[^b]: see[^a] [n](v)\n", vec![]),
+        (
+            "> [^a]: see[^b]\n>\n> [^b]: - [ ] unseen\n>\n> - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "A[^a]\n\n[^a]: see[^b]\n[^b]: - [ ] seen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+        (
+            "A[^a]\n\n[^a]: - [ ] seen\n\n[^a]: - [ ] unseen\n",
+            vec!["[0, 0] - [ ] seen"],
+        ),
+    ] {
+        assert_eq!(targets(source), expected, "{source:?}");
     }
 }

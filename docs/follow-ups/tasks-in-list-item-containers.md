@@ -10,12 +10,13 @@ that item is skipped without a message.
 
 ## Affected invariant
 
-`md tasks` lists every task of a document, or says that it cannot.
+The map and a task query list every task of a document, or say that they cannot.
 
 ## Failure sequence
 
-`- item\n\n  > - [ ] inner\n` has one task and `md tasks` returns none. The same
-quote outside a list item returns it.
+`- item\n\n  > - [ ] inner\n` has one task, and neither `md map FILE` nor
+`md query FILE --query '{"type":"kind","kind":"task"}'` returns it. Both return
+it when the quote stands outside a list item.
 
 ## Why this is separate
 
@@ -29,4 +30,4 @@ None: the output does not show that a task was left out.
 
 ## Promote when
 
-Someone reports a task that `md tasks` does not list.
+Someone reports a task that is not listed.

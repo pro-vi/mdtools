@@ -8,6 +8,8 @@ use comrak::{
     nodes::{AstNode, NodeValue, Sourcepos},
     parse_document, Arena, Options,
 };
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 fn source_position_error(line: usize, column: usize, reason: &'static str) -> CoreError {
     CoreError::InvalidSourcePosition {
@@ -159,6 +161,117 @@ fn line_text_start(line_index: &LineIndex, source: &str, line: usize) -> Option<
     })
 }
 
+/// Byte positions of the carriage returns that no line feed follows. Those at
+/// the very end are left out: nothing stands behind them.
+fn lone_carriage_returns(source: &str) -> impl Iterator<Item = usize> + '_ {
+    let end = source.trim_end_matches(['\r', '\n']).len();
+    source[..end]
+        .match_indices('\r')
+        .map(|(at, _)| at)
+        .filter(|at| source.as_bytes().get(at + 1) != Some(&b'\n'))
+}
+
+/// Comrak ends a line at a lone carriage return and the line index does not, so
+/// every position behind one would name other text. Refuse such a document
+/// instead of reading or editing the wrong place.
+fn reject_lone_carriage_return(
+    document_source: &DocumentSource,
+    body_start: usize,
+) -> Result<(), CoreError> {
+    let Some(at) = lone_carriage_returns(document_source.text()).find(|at| *at >= body_start)
+    else {
+        return Ok(());
+    };
+    let line = document_source.byte_to_line(at as u32);
+    let line_start = document_source.line_to_byte(line).unwrap_or(0) as usize;
+    Err(source_position_error(
+        line as usize,
+        at - line_start + 1,
+        "a carriage return without a line feed is not supported here",
+    ))
+}
+
+/// Parses `source` into the tree that is rendered. Frontmatter may hold a lone
+/// carriage return: comrak only counts its lines, so it is given a space there,
+/// which has the same length. The caller rejects one in the body.
+fn parse_source<'a>(arena: &'a Arena<'a>, source: &str, opts: &Options) -> &'a AstNode<'a> {
+    let mut text = Cow::Borrowed(source);
+    for at in lone_carriage_returns(source) {
+        text.to_mut().replace_range(at..=at, " ");
+    }
+    let root = parse_document(arena, &text, opts);
+    remove_unrendered_footnotes(root);
+    root
+}
+
+/// Takes the footnote definitions that are not rendered out of the tree, at any
+/// depth, so nothing in them is a block, a link or a task; their text stays
+/// reachable as a source gap. One that holds a rendered definition stays, with
+/// only that definition in it.
+fn remove_unrendered_footnotes<'a>(root: &'a AstNode<'a>) {
+    let is_definition =
+        |node: &AstNode<'a>| matches!(node.data.borrow().value, NodeValue::FootnoteDefinition(_));
+    let definitions: Vec<_> = root
+        .descendants()
+        .filter(|node| is_definition(node))
+        .collect();
+    if definitions.is_empty() {
+        return;
+    }
+
+    // A definition is rendered when the text outside all definitions refers to
+    // it, directly or through others that are rendered. Comrak's own count also
+    // holds the references made in definitions that are not. Of several with
+    // one label it counts only the first.
+    let mut unreached: HashMap<String, &'a AstNode<'a>> = HashMap::new();
+    for definition in &definitions {
+        if let NodeValue::FootnoteDefinition(value) = &definition.data.borrow().value {
+            if value.total_references > 0 {
+                unreached.insert(value.name.clone(), definition);
+            }
+        }
+    }
+    let mut rendered: HashSet<*const AstNode<'a>> = HashSet::new();
+    let mut pending: Vec<_> = root.children().collect();
+    while let Some(node) = pending.pop() {
+        if is_definition(node) {
+            continue;
+        }
+        if let NodeValue::FootnoteReference(reference) = &node.data.borrow().value {
+            if let Some(definition) = unreached.remove(&reference.name) {
+                rendered.insert(definition);
+                pending.extend(definition.children());
+            }
+        }
+        pending.extend(node.children());
+    }
+    let is_rendered = |node: &AstNode<'a>| rendered.contains(&std::ptr::from_ref(node));
+
+    for definition in definitions.into_iter().filter(|node| !is_rendered(node)) {
+        let kept: Vec<_> = definition
+            .descendants()
+            .skip(1)
+            .filter(|node| is_definition(node) && is_rendered(node))
+            .filter(|node| {
+                node.ancestors()
+                    .skip(1)
+                    .take_while(|outer| !outer.same_node(definition))
+                    .all(|outer| !(is_definition(outer) && is_rendered(outer)))
+            })
+            .collect();
+        for child in definition.children().collect::<Vec<_>>() {
+            child.detach();
+        }
+        if kept.is_empty() {
+            definition.detach();
+        }
+        for inner in kept {
+            inner.detach();
+            definition.append(inner);
+        }
+    }
+}
+
 // --- Comrak options ---
 
 fn comrak_opts(delimiter: Option<&str>) -> Options<'static> {
@@ -298,19 +411,22 @@ impl ParsedFacts {
         let line_index = document_source.lines();
         let opts = comrak_opts(delimiter);
         let arena = Arena::new();
-        let root = parse_document(&arena, source, &opts);
+        let root = parse_source(&arena, source, &opts);
         reject_excessive_ast_depth(root)?;
 
         // Check if frontmatter exists and is valid
         let mut has_frontmatter_node = false;
-        let mut frontmatter_raw: Option<String> = None;
+        let mut frontmatter_raw: Option<&str> = None;
         let mut frontmatter_format = FrontmatterFormat::Yaml;
+        let mut body_start = 0;
 
         for node in root.children() {
             let data = node.data.borrow();
-            if let NodeValue::FrontMatter(raw) = &data.value {
+            if let NodeValue::FrontMatter(_) = &data.value {
+                let span = frontmatter_sourcepos_to_span(line_index, source, data.sourcepos)?;
                 has_frontmatter_node = true;
-                frontmatter_raw = Some(raw.clone());
+                body_start = span.byte_end as usize;
+                frontmatter_raw = Some(&source[span.byte_start as usize..span.byte_end as usize]);
                 frontmatter_format = match delimiter {
                     Some("+++") => FrontmatterFormat::Toml,
                     _ => FrontmatterFormat::Yaml,
@@ -329,7 +445,7 @@ impl ParsedFacts {
 
         if matches!(mode, ParsePolicy::Lenient)
             && has_frontmatter_node
-            && frontmatter_raw.as_ref().is_some_and(|raw| {
+            && frontmatter_raw.is_some_and(|raw| {
                 !frontmatter_content_is_semantically_valid(raw, frontmatter_format)
             })
         {
@@ -337,6 +453,7 @@ impl ParsedFacts {
             let _ = root;
             return Self::parse_without_frontmatter(document_source);
         }
+        reject_lone_carriage_return(document_source, body_start)?;
 
         let mut blocks = Vec::new();
         let mut frontmatter = None;
@@ -354,7 +471,6 @@ impl ParsedFacts {
                     });
                     // Frontmatter is NOT a block — no index increment
                 }
-                value if is_unreferenced_footnote_definition(value) => {}
                 _ => {
                     let heading_meta = if let NodeValue::Heading(h) = &data.value {
                         Some((h.level, h.setext, sp.start.line, sp.end.line))
@@ -424,18 +540,16 @@ impl ParsedFacts {
     ) -> Result<Self, CoreError> {
         let source = document_source.text();
         let line_index = document_source.lines();
+        reject_lone_carriage_return(document_source, 0)?;
         let opts = comrak_opts(None); // No frontmatter delimiter
         let arena = Arena::new();
-        let root = parse_document(&arena, source, &opts);
+        let root = parse_source(&arena, source, &opts);
         reject_excessive_ast_depth(root)?;
 
         let mut blocks = Vec::new();
 
         for node in root.children() {
             let data = node.data.borrow();
-            if is_unreferenced_footnote_definition(&data.value) {
-                continue;
-            }
             let sp = data.sourcepos;
             let heading_meta = if let NodeValue::Heading(h) = &data.value {
                 Some((h.level, h.setext, sp.start.line, sp.end.line))
@@ -797,12 +911,6 @@ fn collect_task_item_text<'a>(node: &'a AstNode<'a>) -> String {
 }
 
 // --- Node projection helpers ---
-
-/// A footnote definition that nothing refers to is not rendered, so at the top
-/// level it is not a block; its text stays reachable as a source gap.
-fn is_unreferenced_footnote_definition(value: &NodeValue) -> bool {
-    matches!(value, NodeValue::FootnoteDefinition(definition) if definition.total_references == 0)
-}
 
 /// Keep this projection exhaustive with the top-level nodes enabled by
 /// [`comrak_opts`]. Unknown nodes are an options/projection contract failure.
@@ -1168,10 +1276,11 @@ pub fn extract_table_projection(
     block_span: SourceSpan,
 ) -> Result<TableFact, CoreError> {
     let temporary_source = DocumentSource::new(table_source.into(), ParsePolicy::Lenient)?;
+    reject_lone_carriage_return(&temporary_source, 0)?;
     let line_index = temporary_source.lines();
     let arena = Arena::new();
     let opts = comrak_opts(None);
-    let root = parse_document(&arena, table_source, &opts);
+    let root = parse_source(&arena, table_source, &opts);
     reject_excessive_ast_depth(root)?;
 
     for node in root.children() {
