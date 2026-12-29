@@ -3,11 +3,12 @@
 
 use crate::core_error::CoreError;
 use crate::model::*;
-use crate::source::{DocumentSource, LineIndex, ParsePolicy};
+use crate::source::{byte_order_mark_len, DocumentSource, LineIndex, ParsePolicy};
 use comrak::{
     nodes::{AstNode, NodeValue, Sourcepos},
     parse_document, Arena, Options,
 };
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn source_position_error(line: usize, column: usize, reason: &'static str) -> CoreError {
     CoreError::InvalidSourcePosition {
@@ -120,6 +121,7 @@ fn frontmatter_sourcepos_to_span(
     sourcepos: Sourcepos,
 ) -> Result<SourceSpan, CoreError> {
     let mut span = sourcepos_to_span(line_index, source, sourcepos)?;
+    span.byte_start = span.byte_start.max(byte_order_mark_len(source) as u32);
     let suffix = &source[span.byte_end as usize..];
     if suffix.starts_with("\r\n") {
         span.byte_end += 2;
@@ -129,96 +131,163 @@ fn frontmatter_sourcepos_to_span(
     Ok(span)
 }
 
-fn sourcepos_to_span_fixup(
+/// Span of a top-level block. Comrak starts headings and indented code after
+/// their indentation; their spans start where the line does.
+fn block_span(
     line_index: &LineIndex,
     source: &str,
     sourcepos: Sourcepos,
     kind: BlockKind,
-    heading_line: Option<usize>,
 ) -> Result<SourceSpan, CoreError> {
-    let mut span = if kind == BlockKind::IndentedCode {
-        let byte_start = line_index.to_byte(sourcepos.start.line, 1).ok_or_else(|| {
-            source_position_error(sourcepos.start.line, 1, "start line is outside the source")
-        })?;
-        let (line_end, byte_end) = if sourcepos.end.column == 0 && sourcepos.end.line > 1 {
-            let content_line = sourcepos.end.line - 1;
-            let next_line = u32::try_from(content_line + 1).map_err(|_| {
-                source_position_error(content_line, 1, "line cannot be represented")
-            })?;
-            (
-                content_line,
-                line_index
-                    .line_start_byte(next_line)
-                    .unwrap_or(line_index.source_len()),
-            )
-        } else {
-            (
-                sourcepos.end.line,
-                line_index
-                    .to_byte_end(sourcepos.end.line, sourcepos.end.column)
-                    .ok_or_else(|| {
-                        source_position_error(
-                            sourcepos.end.line,
-                            sourcepos.end.column,
-                            "end is outside the source",
-                        )
-                    })?,
-            )
-        };
-        let adjusted = Sourcepos {
-            start: comrak::nodes::LineColumn {
-                line: sourcepos.start.line,
-                column: 1,
-            },
-            end: comrak::nodes::LineColumn {
-                line: line_end,
-                column: sourcepos.end.column.max(1),
-            },
-        };
-        validate_parser_span(source, adjusted, byte_start, byte_end)?
-    } else {
-        sourcepos_to_span(line_index, source, sourcepos)?
-    };
-
-    if kind == BlockKind::ThematicBreak && sourcepos.end.column == 0 && sourcepos.end.line > 1 {
-        let content_line = sourcepos.start.line;
-        span.line_end = content_line as u32;
-        span.byte_end = line_content_end(line_index, source, content_line)? as u32;
+    let mut span = sourcepos_to_span(line_index, source, sourcepos)?;
+    if matches!(kind, BlockKind::Heading | BlockKind::IndentedCode) {
+        let line = sourcepos.start.line;
+        span.byte_start = line_text_start(line_index, source, line)
+            .ok_or_else(|| source_position_error(line, 1, "start line is outside the source"))?
+            as u32;
     }
-
-    if let Some(line) = heading_line {
-        span.byte_start = heading_line_start(line_index, source, line)?;
-    }
-
     Ok(span)
 }
 
-fn line_content_end(line_index: &LineIndex, source: &str, line: usize) -> Result<usize, CoreError> {
-    let start = line_index
-        .to_byte(line, 1)
-        .ok_or_else(|| source_position_error(line, 1, "content line is outside the source"))?;
-    let mut end = source.as_bytes()[start..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map_or(source.len(), |offset| start + offset);
-    if end > start && source.as_bytes()[end - 1] == b'\r' {
-        end -= 1;
-    }
-    Ok(end)
+/// First byte of a line's Markdown text: past a byte order mark on the first
+/// line, the line's own start otherwise.
+fn line_text_start(line_index: &LineIndex, source: &str, line: usize) -> Option<usize> {
+    let start = line_index.to_byte(line, 1)?;
+    Some(if line == 1 {
+        start + byte_order_mark_len(source)
+    } else {
+        start
+    })
 }
 
-fn heading_line_start(line_index: &LineIndex, source: &str, line: usize) -> Result<u32, CoreError> {
-    let line_start = line_index
-        .to_byte(line, 1)
-        .ok_or_else(|| source_position_error(line, 1, "heading line is outside the source"))?;
-    if line_start >= source.len() {
-        return Err(source_position_error(
-            line,
-            1,
-            "heading line has no source bytes",
-        ));
+fn parse_source<'a>(arena: &'a Arena<'a>, source: &str, opts: &Options) -> &'a AstNode<'a> {
+    let root = parse_document(arena, source, opts);
+    // Every footnote definition is written with these two characters.
+    if source.contains("[^") {
+        mark_tasks_behind_footnotes(arena, source, opts, root);
+        remove_unrendered_footnotes(root);
     }
-    Ok(line_start as u32)
+    root
+}
+
+fn is_footnote_definition(node: &AstNode<'_>) -> bool {
+    matches!(node.data.borrow().value, NodeValue::FootnoteDefinition(_))
+}
+
+/// Comrak looks for a task marker only in the first child of a list item, after
+/// it has moved footnote definitions away. A definition that stays in front of
+/// the marker hides it, although the page shows a checkbox. Such an item takes
+/// its marker and first paragraph from a parse that does move definitions.
+fn mark_tasks_behind_footnotes<'a>(
+    arena: &'a Arena<'a>,
+    source: &str,
+    opts: &Options,
+    root: &'a AstNode<'a>,
+) {
+    let candidates: Vec<_> = root
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::Item(_)))
+        .filter(|item| item.first_child().is_some_and(is_footnote_definition))
+        .filter_map(|item| {
+            let first = item
+                .children()
+                .find(|child| !is_footnote_definition(child))?;
+            matches!(first.data.borrow().value, NodeValue::Paragraph).then_some((item, first))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut moving = opts.clone();
+    moving.parse.leave_footnote_definitions = false;
+    let start_of = |node: &AstNode<'a>| node.data.borrow().sourcepos.start;
+    let tasks: BTreeMap<_, _> = parse_document(arena, source, &moving)
+        .descendants()
+        .filter(|node| matches!(node.data.borrow().value, NodeValue::TaskItem(_)))
+        .map(|task| (start_of(task), task))
+        .collect();
+    for (item, paragraph) in candidates {
+        let Some(task) = tasks.get(&start_of(item)) else {
+            continue;
+        };
+        item.data.borrow_mut().value = task.data.borrow().value.clone();
+        // Comrak drops the paragraph when it holds nothing but the marker.
+        if let Some(text) = task.first_child().filter(|child| {
+            matches!(child.data.borrow().value, NodeValue::Paragraph)
+                && start_of(child).line == start_of(paragraph).line
+        }) {
+            paragraph.insert_before(text);
+        }
+        paragraph.detach();
+    }
+}
+
+/// Takes the footnote definitions that are not rendered out of the tree, at any
+/// depth, so nothing in them is a link or a task. One that stands on its own is
+/// not a block either, and its text is a source gap; inside another block its
+/// text stays part of that block's source. One that holds a rendered definition
+/// stays, with only that definition in it.
+fn remove_unrendered_footnotes<'a>(root: &'a AstNode<'a>) {
+    let definitions: Vec<_> = root
+        .descendants()
+        .filter(|node| is_footnote_definition(node))
+        .collect();
+    if definitions.is_empty() {
+        return;
+    }
+
+    // A definition is rendered when the text outside all definitions refers to
+    // it, directly or through others that are rendered. Comrak's own count also
+    // holds the references made in definitions that are not. Of several with
+    // one label it counts only the first.
+    let mut unreached: HashMap<String, &'a AstNode<'a>> = HashMap::new();
+    for definition in &definitions {
+        if let NodeValue::FootnoteDefinition(value) = &definition.data.borrow().value {
+            if value.total_references > 0 {
+                unreached.insert(value.name.clone(), definition);
+            }
+        }
+    }
+    let mut rendered: HashSet<*const AstNode<'a>> = HashSet::new();
+    let mut pending: Vec<_> = root.children().collect();
+    while let Some(node) = pending.pop() {
+        if is_footnote_definition(node) {
+            continue;
+        }
+        if let NodeValue::FootnoteReference(reference) = &node.data.borrow().value {
+            if let Some(definition) = unreached.remove(&reference.name) {
+                rendered.insert(definition);
+                pending.extend(definition.children());
+            }
+        }
+        pending.extend(node.children());
+    }
+    let is_rendered = |node: &AstNode<'a>| rendered.contains(&std::ptr::from_ref(node));
+
+    for definition in definitions.into_iter().filter(|node| !is_rendered(node)) {
+        let kept: Vec<_> = definition
+            .descendants()
+            .skip(1)
+            .filter(|node| is_footnote_definition(node) && is_rendered(node))
+            .filter(|node| {
+                node.ancestors()
+                    .skip(1)
+                    .take_while(|outer| !outer.same_node(definition))
+                    .all(|outer| !(is_footnote_definition(outer) && is_rendered(outer)))
+            })
+            .collect();
+        for child in definition.children().collect::<Vec<_>>() {
+            child.detach();
+        }
+        if kept.is_empty() {
+            definition.detach();
+        }
+        for inner in kept {
+            inner.detach();
+            definition.append(inner);
+        }
+    }
 }
 
 // --- Comrak options ---
@@ -233,6 +302,9 @@ fn comrak_opts(delimiter: Option<&str>) -> Options<'static> {
     options.extension.autolink = true;
     options.extension.tasklist = true;
     options.extension.footnotes = true;
+    // Definitions stay where they are written. Moved to the end of the document,
+    // one written inside another block would overlap that block.
+    options.parse.leave_footnote_definitions = true;
     if let Some(d) = delimiter {
         options.extension.front_matter_delimiter = Some(d.to_string());
     }
@@ -253,7 +325,8 @@ pub fn strip_frontmatter_delimiters(raw: &str) -> String {
 
 /// Detect which frontmatter delimiter to use by inspecting the first line.
 pub(crate) fn detect_frontmatter_delimiter(source: &str) -> Option<&'static str> {
-    let first_line = source.lines().next().unwrap_or("");
+    let text = &source[byte_order_mark_len(source)..];
+    let first_line = text.lines().next().unwrap_or("");
     if first_line == "---" {
         Some("---")
     } else if first_line == "+++" {
@@ -356,19 +429,20 @@ impl ParsedFacts {
         let line_index = document_source.lines();
         let opts = comrak_opts(delimiter);
         let arena = Arena::new();
-        let root = parse_document(&arena, source, &opts);
+        let root = parse_source(&arena, source, &opts);
         reject_excessive_ast_depth(root)?;
 
         // Check if frontmatter exists and is valid
         let mut has_frontmatter_node = false;
-        let mut frontmatter_raw: Option<String> = None;
+        let mut frontmatter_raw: Option<&str> = None;
         let mut frontmatter_format = FrontmatterFormat::Yaml;
 
         for node in root.children() {
             let data = node.data.borrow();
-            if let NodeValue::FrontMatter(raw) = &data.value {
+            if let NodeValue::FrontMatter(_) = &data.value {
+                let span = frontmatter_sourcepos_to_span(line_index, source, data.sourcepos)?;
                 has_frontmatter_node = true;
-                frontmatter_raw = Some(raw.clone());
+                frontmatter_raw = Some(&source[span.byte_start as usize..span.byte_end as usize]);
                 frontmatter_format = match delimiter {
                     Some("+++") => FrontmatterFormat::Toml,
                     _ => FrontmatterFormat::Yaml,
@@ -387,7 +461,7 @@ impl ParsedFacts {
 
         if matches!(mode, ParsePolicy::Lenient)
             && has_frontmatter_node
-            && frontmatter_raw.as_ref().is_some_and(|raw| {
+            && frontmatter_raw.is_some_and(|raw| {
                 !frontmatter_content_is_semantically_valid(raw, frontmatter_format)
             })
         {
@@ -419,8 +493,7 @@ impl ParsedFacts {
                         None
                     };
                     let kind = node_value_to_block_kind(&data.value)?;
-                    let heading_line = heading_meta.map(|(_, _, line, _)| line);
-                    let span = sourcepos_to_span_fixup(line_index, source, sp, kind, heading_line)?;
+                    let span = block_span(line_index, source, sp, kind)?;
                     drop(data);
 
                     let heading = heading_meta
@@ -484,12 +557,12 @@ impl ParsedFacts {
         let line_index = document_source.lines();
         let opts = comrak_opts(None); // No frontmatter delimiter
         let arena = Arena::new();
-        let root = parse_document(&arena, source, &opts);
+        let root = parse_source(&arena, source, &opts);
         reject_excessive_ast_depth(root)?;
 
         let mut blocks = Vec::new();
 
-        for (block_index, node) in root.children().enumerate() {
+        for node in root.children() {
             let data = node.data.borrow();
             let sp = data.sourcepos;
             let heading_meta = if let NodeValue::Heading(h) = &data.value {
@@ -498,8 +571,7 @@ impl ParsedFacts {
                 None
             };
             let kind = node_value_to_block_kind(&data.value)?;
-            let heading_line = heading_meta.map(|(_, _, line, _)| line);
-            let span = sourcepos_to_span_fixup(line_index, source, sp, kind, heading_line)?;
+            let span = block_span(line_index, source, sp, kind)?;
             drop(data);
 
             let heading = heading_meta
@@ -538,7 +610,7 @@ impl ParsedFacts {
             let table = project_table_node(node, line_index, source, None)?;
 
             blocks.push(BlockFact {
-                index: block_index as u32,
+                index: blocks.len() as u32,
                 kind,
                 span,
                 heading,
@@ -594,7 +666,7 @@ fn compute_atx_marker_span(
     source: &str,
     line: usize,
 ) -> Result<Option<SourceSpan>, CoreError> {
-    let line_start_byte = line_index.to_byte(line, 1).ok_or_else(|| {
+    let line_start_byte = line_text_start(line_index, source, line).ok_or_else(|| {
         source_position_error(line, 1, "heading marker line is outside the source")
     })?;
     let bytes = source.as_bytes();
@@ -758,6 +830,13 @@ fn collect_nested_task_items<'a>(
         .children()
         .filter(|child| matches!(child.data.borrow().value, NodeValue::List(_)))
         .collect::<Vec<_>>();
+    // Keep the paths of direct child lists. With one list, its item
+    // ordinals occupy the next path segment. With several, their list
+    // ordinals occupy it. Allocate lists inside other containers after them.
+    let mut next_list = match nested_lists.as_slice() {
+        [list] => list.children().count(),
+        lists => lists.len(),
+    } as u32;
     let needs_list_ordinal = nested_lists.len() > 1;
     let mut items = Vec::new();
     for (list_ordinal, nested_list) in nested_lists.into_iter().enumerate() {
@@ -775,6 +854,20 @@ fn collect_nested_task_items<'a>(
             &prefix,
             depth,
         )?);
+    }
+    for container in item
+        .children()
+        .filter(|child| !matches!(child.data.borrow().value, NodeValue::List(_)))
+    {
+        find_list_descendants(
+            container,
+            line_index,
+            source,
+            item_path,
+            depth,
+            &mut items,
+            &mut next_list,
+        )?;
     }
     Ok(items)
 }
@@ -802,7 +895,15 @@ fn collect_all_task_items<'a>(
     // path prefixes (e.g. first list → prefix [0], second → prefix [1]).
     let mut items = Vec::new();
     let mut list_counter = 0u32;
-    find_list_descendants(node, line_index, source, &mut items, &mut list_counter)?;
+    find_list_descendants(
+        node,
+        line_index,
+        source,
+        &[],
+        0,
+        &mut items,
+        &mut list_counter,
+    )?;
     Ok(clamp_task_spans(items, block_span))
 }
 
@@ -820,19 +921,29 @@ fn find_list_descendants<'a>(
     node: &'a AstNode<'a>,
     line_index: &LineIndex,
     source: &str,
+    parent_path: &[u32],
+    depth: u32,
     out: &mut Vec<TaskItemFact>,
     list_counter: &mut u32,
 ) -> Result<(), CoreError> {
     for child in node.children() {
-        let data = child.data.borrow();
-        if matches!(data.value, NodeValue::List(_)) {
-            drop(data);
-            let prefix = [*list_counter];
-            out.extend(collect_task_items(child, line_index, source, &prefix, 0)?);
+        if matches!(child.data.borrow().value, NodeValue::List(_)) {
+            let mut prefix = parent_path.to_vec();
+            prefix.push(*list_counter);
+            out.extend(collect_task_items(
+                child, line_index, source, &prefix, depth,
+            )?);
             *list_counter += 1;
         } else {
-            drop(data);
-            find_list_descendants(child, line_index, source, out, list_counter)?;
+            find_list_descendants(
+                child,
+                line_index,
+                source,
+                parent_path,
+                depth,
+                out,
+                list_counter,
+            )?;
         }
     }
     Ok(())
@@ -864,7 +975,7 @@ fn node_value_to_block_kind(value: &NodeValue) -> Result<BlockKind, CoreError> {
         NodeValue::BlockQuote => BlockKind::BlockQuote,
         NodeValue::CodeBlock(cb) if cb.fenced => BlockKind::CodeFence,
         NodeValue::CodeBlock(_) => BlockKind::IndentedCode,
-        NodeValue::ThematicBreak => BlockKind::ThematicBreak,
+        NodeValue::ThematicBreak(_) => BlockKind::ThematicBreak,
         NodeValue::Table(_) => BlockKind::Table,
         NodeValue::HtmlBlock(_) => BlockKind::HtmlBlock,
         NodeValue::FootnoteDefinition(_) => BlockKind::FootnoteDefinition,
@@ -940,7 +1051,7 @@ fn collect_multiline_heading_code_spans<'a>(
         if span.line_start != span.line_end {
             spans.push(HeadingCodeSpan {
                 span,
-                literal: normalize_inline_code_literal(&code.literal),
+                literal: code.literal.clone(),
             });
         }
     }
@@ -952,7 +1063,7 @@ fn collect_text_recursive<'a>(node: &'a AstNode<'a>, out: &mut String) {
         let data = child.data.borrow();
         match &data.value {
             NodeValue::Text(t) => out.push_str(t),
-            NodeValue::Code(c) => out.push_str(&normalize_inline_code_literal(&c.literal)),
+            NodeValue::Code(c) => out.push_str(&c.literal),
             NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
             NodeValue::HtmlInline(html) if is_html_line_break(html) => out.push(' '),
             _ => {
@@ -961,10 +1072,6 @@ fn collect_text_recursive<'a>(node: &'a AstNode<'a>, out: &mut String) {
             }
         }
     }
-}
-
-fn normalize_inline_code_literal(literal: &str) -> String {
-    literal.replace('\r', "")
 }
 
 fn is_html_line_break(html: &str) -> bool {
@@ -1118,9 +1225,10 @@ fn project_table_node<'a>(
     let mut rows = Vec::new();
     for row_node in node.children() {
         let row_data = row_node.data.borrow();
-        let NodeValue::TableRow(is_header) = row_data.value else {
+        let NodeValue::TableRow(row) = &row_data.value else {
             continue;
         };
+        let is_header = row.header;
         let local_span = physical_table_row_span(line_index, source, row_data.sourcepos)?;
         let row_span = block_span.map_or(local_span, |span| offset_span(local_span, span));
         drop(row_data);
@@ -1186,14 +1294,15 @@ fn count_table_row_columns(payload: &str) -> (usize, bool) {
     // outer pipe is cell content and must not turn that pipe into a boundary.
     let trimmed = payload.trim_matches(|ch| ch == ' ' || ch == '\t');
     let mut unescaped_pipes = Vec::new();
-    for (byte_index, ch) in trimmed.char_indices() {
-        // Match comrak 0.51's table-cell scanner: an ASCII pipe is literal
-        // whenever its immediately preceding byte is a backslash. This is not
-        // odd/even Markdown escape parity; a run of backslashes keeps the pipe
-        // inside the cell. Backticks do not suppress table delimiters.
-        if ch == '|' && (byte_index == 0 || trimmed.as_bytes()[byte_index - 1] != b'\\') {
+    // Comrak 1.5.0's table-cell scanner pairs backslashes from the left, so a pipe is
+    // cell content after an odd run of them and a delimiter after an even one.
+    // Backticks do not suppress table delimiters.
+    let mut backslashes = 0usize;
+    for (byte_index, byte) in trimmed.bytes().enumerate() {
+        if byte == b'|' && backslashes.is_multiple_of(2) {
             unescaped_pipes.push(byte_index);
         }
+        backslashes = if byte == b'\\' { backslashes + 1 } else { 0 };
     }
 
     let leading = (unescaped_pipes.first() == Some(&0)) as usize;
@@ -1223,7 +1332,7 @@ pub fn extract_table_projection(
     let line_index = temporary_source.lines();
     let arena = Arena::new();
     let opts = comrak_opts(None);
-    let root = parse_document(&arena, table_source, &opts);
+    let root = parse_source(&arena, table_source, &opts);
     reject_excessive_ast_depth(root)?;
 
     for node in root.children() {
@@ -1318,6 +1427,72 @@ mod projection_policy_tests {
         }
     }
 
+    /// Every rendered checkbox is a task at the same byte with the same status,
+    /// and nothing else is, for each short document made of these lines.
+    #[test]
+    fn tasks_are_the_checkboxes_that_comrak_renders() {
+        const LINES: [&str; 12] = [
+            "- [ ] a[^1]",
+            "- b",
+            "  - [x] c[^2]",
+            "  [ ] d",
+            "    [x] e",
+            "> - [ ] f[^1]",
+            "  > - [x] g",
+            "[^1]: - [ ] h",
+            "- [^1]: i[^2]",
+            "  [^2]: - [x] j",
+            "    [^2]: k",
+            "",
+        ];
+        let render_opts = {
+            let mut opts = comrak_opts(None);
+            opts.parse.leave_footnote_definitions = false;
+            opts
+        };
+        let mut compared = 0;
+        for number in 0..LINES.len().pow(4) {
+            let mut source = String::new();
+            let mut rest = number;
+            for _ in 0..4 {
+                source.push_str(LINES[rest % LINES.len()]);
+                source.push('\n');
+                rest /= LINES.len();
+            }
+            let document_source =
+                DocumentSource::new(source.as_str().into(), ParsePolicy::StrictRead).unwrap();
+            let arena = Arena::new();
+            let mut rendered: Vec<_> = parse_document(&arena, &source, &render_opts)
+                .descendants()
+                .filter_map(|node| match &node.data.borrow().value {
+                    NodeValue::TaskItem(task) => {
+                        let at = task.symbol_sourcepos.start;
+                        let byte = document_source.lines().to_byte(at.line, at.column);
+                        Some((byte.unwrap() as u32, task.symbol.is_some()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            rendered.sort_unstable();
+
+            let facts = ParsedFacts::parse(&document_source)
+                .unwrap_or_else(|error| panic!("{source:?}: {error}"));
+            let mut listed: Vec<_> = facts
+                .blocks
+                .iter()
+                .flat_map(|block| &block.task_items)
+                .map(|task| (task.symbol_byte_offset, task.status == TaskStatus::Done))
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, rendered, "{source:?}");
+            compared += rendered.len();
+        }
+        assert!(
+            compared > 10_000,
+            "only {compared} checkboxes were compared"
+        );
+    }
+
     #[test]
     fn unclassified_parser_nodes_fail_instead_of_becoming_paragraphs() {
         let error = node_value_to_block_kind(&NodeValue::Text("inline".into())).unwrap_err();
@@ -1344,6 +1519,20 @@ mod projection_policy_tests {
             validate_table_row_payload(&payload, 1),
             Err(CoreError::ParseFailed(message)) if message.contains("AST exceeds")
         ));
+    }
+
+    #[test]
+    fn row_payload_columns_agree_with_the_parser_about_escaped_pipes() {
+        for (payload, columns) in [
+            (r"a|b", 2),
+            (r"a\|b", 1),
+            (r"a\\|b", 2),
+            (r"a\\\|b", 1),
+            (r"| a\\|b |", 2),
+        ] {
+            assert_eq!(validate_table_row_payload(payload, columns), Ok(()));
+            assert!(validate_table_row_payload(payload, 3 - columns).is_err());
+        }
     }
 
     #[test]

@@ -33,9 +33,10 @@ not contain Markdown traversal or mutation semantics.
 
 ## Parser boundary
 
-`comrak = "=0.51.0"` is exact-pinned. Comrak types stay inside `src/parser.rs`.
+`comrak = "=1.5.0"` is exact-pinned. Comrak types stay inside `src/parser.rs`.
 When upgrading, run all fixtures, especially CRLF, setext, footnotes,
-multiline code spans, frontmatter, tables, and multibyte source spans.
+multiline code spans, wrapped links, reference definitions, byte order marks,
+frontmatter, tables, and multibyte source spans.
 
 ## Verification
 

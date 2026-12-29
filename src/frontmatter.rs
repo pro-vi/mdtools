@@ -4,6 +4,7 @@ use crate::edit::{normalize_line_endings, SourceEdit};
 use crate::fingerprint::TargetEtag;
 use crate::model::{FrontmatterFormat, LineEndingStyle, MutationDisposition, SourceSpan};
 use crate::parser::strip_frontmatter_delimiters;
+use crate::source::byte_order_mark_len;
 
 #[derive(Clone, Debug)]
 pub(crate) struct FrontmatterRecord {
@@ -148,20 +149,21 @@ pub(crate) fn plan_path_batch(
     let edit = if has_changes {
         let block =
             normalize_line_endings(&serialize(&data, format)?, document.line_ending_style());
+        let text_start = byte_order_mark_len(document.source());
         Some(match state.span {
             Some(span) => SourceEdit {
                 start: span.byte_start as usize,
                 end: span.byte_end as usize,
                 replacement: block,
             },
-            None if document.source().is_empty() => SourceEdit {
-                start: 0,
-                end: 0,
+            None if document.source().len() == text_start => SourceEdit {
+                start: text_start,
+                end: text_start,
                 replacement: block,
             },
             None => SourceEdit {
-                start: 0,
-                end: 0,
+                start: text_start,
+                end: text_start,
                 replacement: format!("{block}{}", insertion_line_ending(document)),
             },
         })

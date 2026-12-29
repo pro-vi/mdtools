@@ -8,6 +8,7 @@ use crate::fragment::SectionFragment;
 use crate::index::IndexNode;
 use crate::model::{BlockKind, MutationDisposition, SourceSpan};
 use crate::revision::DocumentRevision;
+use crate::source::byte_order_mark_len;
 use crate::target::{
     BlockAddress, GuardAuthority, ResolvedLocator, TargetAddress, TargetKind, TargetSnapshot,
 };
@@ -1269,6 +1270,18 @@ fn resolve_section_snapshot(
     Ok(document.resolve(&address)?.snapshot().clone())
 }
 
+// A block's selection can start past its indentation. Separating the first
+// line from those spaces can nest a sibling item or change the code in a fence.
+fn block_start_with_indent(source: &str, at: usize) -> usize {
+    let prefix = source[..at].trim_end_matches([' ', '\t']);
+    if at < source.len() && (prefix.ends_with('\n') || prefix.len() == byte_order_mark_len(source))
+    {
+        prefix.len()
+    } else {
+        at
+    }
+}
+
 fn insertion_base_anchor(document: &Document, target: &BlockInsertionTarget) -> usize {
     match target {
         BlockInsertionTarget::Before { anchor } => anchor.guard.span.byte_start as usize,
@@ -1295,7 +1308,7 @@ fn document_start_anchor(document: &Document) -> usize {
                 .frontmatter_metadata()
                 .map(|(span, _)| span.byte_end as usize)
         })
-        .unwrap_or(0)
+        .unwrap_or_else(|| byte_order_mark_len(document.source()))
 }
 
 fn task_edit_site(

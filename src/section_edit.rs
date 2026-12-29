@@ -5,6 +5,7 @@ use crate::index::{DocumentIndex, IndexNode};
 use crate::model::{BlockKind, InsertMode, LineEndingStyle, SourceSpan};
 use crate::parser::HeadingSourceKind;
 use crate::section::{SectionPlanEntry, SectionPlanTarget};
+use crate::source::byte_order_mark_len;
 
 pub(crate) struct PlannedSectionMove {
     pub(crate) edits: Vec<SourceEdit>,
@@ -115,8 +116,9 @@ pub(crate) fn plan_section_move(
     } else {
         (insert_byte as usize, source_end as usize)
     };
-    let (preceding_breaks, has_preceding) =
+    let (preceding_breaks, preceding_end) =
         count_trailing_line_breaks(document.source().as_bytes(), walk_start, lower_bound);
+    let has_preceding = preceding_end > byte_order_mark_len(document.source());
     let moved_breaks = count_leading_line_breaks(moved.as_bytes());
     let leading_count = if starts_setext {
         preceding_block_kind(document, source_span, insert_byte)
@@ -235,13 +237,14 @@ fn following_setext_heading(
             return None;
         };
         (index.heading_source_kind(entry.id) == Some(HeadingSourceKind::Setext)
-            && line_start(source.as_bytes(), span.byte_start as usize) == following as usize)
+            && span.byte_start == following)
             .then(|| (text.clone(), *level))
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn count_trailing_line_breaks(bytes: &[u8], start: usize, lower: usize) -> (usize, bool) {
+/// The number of line breaks that end at `start`, and where the text before them
+/// ends.
+fn count_trailing_line_breaks(bytes: &[u8], start: usize, lower: usize) -> (usize, usize) {
     let mut count = 0;
     let mut position = start;
     while position > lower && bytes[position - 1] == b'\n' {
@@ -251,7 +254,7 @@ fn count_trailing_line_breaks(bytes: &[u8], start: usize, lower: usize) -> (usiz
             position -= 1;
         }
     }
-    (count, position > 0)
+    (count, position)
 }
 
 fn count_leading_line_breaks(bytes: &[u8]) -> usize {
@@ -272,15 +275,4 @@ fn count_leading_line_breaks(bytes: &[u8]) -> usize {
         }
     }
     count
-}
-
-fn line_start(bytes: &[u8], position: usize) -> usize {
-    if position >= bytes.len() {
-        return bytes.len();
-    }
-    let mut start = position;
-    while start > 0 && bytes[start - 1] != b'\n' {
-        start -= 1;
-    }
-    start
 }
