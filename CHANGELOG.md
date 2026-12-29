@@ -35,6 +35,8 @@ Fixed:
   it, and edits keep it first.
 - Moving a block no longer writes a definition or a footnote between two blocks a
   second time. It goes along with the block in front of it.
+- Block moves keep the indentation of each block. Losing the spaces before a
+  code fence could change the code it displays.
 - A carriage return without a following line feed now gives a parse error with
   its line and byte column, including in frontmatter and replacement Markdown.
   Previously an edit could change the wrong task. LF and CRLF still work.

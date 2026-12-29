@@ -302,6 +302,34 @@ fn block_move_writes_the_text_between_blocks_exactly_once() {
             "Q",
             "> Q\n\nA\n\n[^1]: note\n\nC\n",
         ),
+        (
+            "A\n\nB\n\n[r]: /u\n\n   ~~~python\n   print(1)\n   ~~~\n",
+            "B",
+            Before,
+            "A",
+            "B\n\n[r]: /u\n\nA\n\n   ~~~python\n   print(1)\n   ~~~\n",
+        ),
+        (
+            "A\n\nB\n\n[r]: /u\n\n   ~~~python\n   print(1)\n   ~~~\n",
+            "print(1)",
+            Before,
+            "A",
+            "   ~~~python\n   print(1)\n   ~~~\n\nA\n\nB\n\n[r]: /u\n\n",
+        ),
+        (
+            "\u{feff}   ~~~python\n   print(1)\n   ~~~\n\nB\n\nC\n",
+            "print(1)",
+            After,
+            "B",
+            "\u{feff}B\n\n   ~~~python\n   print(1)\n   ~~~\n\nC\n",
+        ),
+        (
+            "  A\n\n   B\n\n  C\n",
+            "B",
+            Before,
+            "A",
+            "   B\n\n  A\n\n  C\n",
+        ),
     ] {
         for source_ending in ["\n", "\r\n"] {
             let source = source.replace('\n', source_ending);

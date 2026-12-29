@@ -693,17 +693,34 @@ fn plan_move_block(
         .expect("moved block remains in order");
     let low = source_position.min(moved_position);
     let high = source_position.max(moved_position);
-    let interval_start = document
-        .index()
-        .entry(source_order[low])
-        .node
-        .span()
-        .byte_start as usize;
+    // A block's selection can start after its indentation. That indentation
+    // belongs with the block, not with a definition on the preceding lines.
+    // Moving it separately changes the text inside an indented code fence.
+    let text = document.source();
+    let with_indent = |at: usize| {
+        let prefix = text[..at].trim_end_matches([' ', '\t']);
+        if at < text.len() && (prefix.ends_with('\n') || prefix.len() == byte_order_mark_len(text))
+        {
+            prefix.len()
+        } else {
+            at
+        }
+    };
+    let start_of = |node| with_indent(document.index().entry(node).node.span().byte_start as usize);
+    let gap_after = |node| {
+        document
+            .index()
+            .owned_complement(node)
+            .map(|span| &text[span.byte_start as usize..with_indent(span.byte_end as usize)])
+            .unwrap_or("")
+    };
+    let interval_start = start_of(source_order[low]);
     let interval_end = source_order
         .get(high + 1)
-        .map(|node| document.index().entry(*node).node.span().byte_start as usize)
-        .unwrap_or(document.source().len());
-    let follows = interval_end < document.source().len();
+        .copied()
+        .map(start_of)
+        .unwrap_or(text.len());
+    let follows = interval_end < text.len();
     let mut replacement = String::with_capacity(interval_end - interval_start);
     let mut moved_range = 0..0;
     let mut block_expectations = Vec::with_capacity(high - low + 1);
@@ -713,6 +730,7 @@ fn plan_move_block(
             .index()
             .source_block_kind(node)
             .expect("source ordered node has a block kind");
+        replacement.push_str(&text[start_of(node)..span.byte_start as usize]);
         let block_start = replacement.len();
         replacement.push_str(document.slice_unchecked(&span));
         let block_end = replacement.len();
@@ -727,20 +745,12 @@ fn plan_move_block(
                 range: block_start..block_end,
             },
         });
-        let gap = document
-            .index()
-            .owned_complement(node)
-            .map(|span| document.slice_unchecked(&span))
-            .unwrap_or("");
+        let gap = gap_after(node);
         if slot < high && gap.trim().is_empty() && trailing_line_breaks(gap) < 2 {
             replacement.push_str(newline(document.line_ending_style()));
             replacement.push_str(newline(document.line_ending_style()));
         } else if slot == high && gap.trim().is_empty() {
-            let terminal_gap = document
-                .index()
-                .owned_complement(source_order[high])
-                .map(|span| document.slice_unchecked(&span))
-                .unwrap_or("");
+            let terminal_gap = gap_after(source_order[high]);
             if terminal_gap.trim().is_empty() {
                 replacement.push_str(terminal_gap);
             } else {
